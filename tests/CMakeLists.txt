@@ -104,7 +104,7 @@ endif()
 
 # test_CCore.{cpp,cu} pins aether's C reference core
 # (tests/c_core/aether_c_corpus.h and its parts under tests/c_core/corpus/,
-# minted from dsc/aether_dsc/c_core.py) bit
+# minted from dsc/aether_dsc/_numerics.py's rules as spelled by c_core.py) bit
 # for bit against the expression templates it transcribes. Both sides are
 # sums of products (dot/norm/sum folds, cross, M*v, A*B, quatMul,
 # quatRotate) that a host compiler contracts into FMAs at its own discretion,

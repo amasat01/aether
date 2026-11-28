@@ -24,6 +24,13 @@ the ``f``-suffixed libm and never promotes to ``double``. ``c_core.kinds()``
 lists the kinds. The format version tag is ``aether-c/1``
 (``c_core.CORE_VERSION``).
 
+What each kind computes lives in ``aether_dsc._numerics``, which knows no
+language: it builds every function body from the syntax C and C++ share and
+asks a *spelling* for the three things a language names differently (the real
+type, the struct type of a shape, and a math function). ``c_core`` is the C
+spelling and its registry; :doc:`msl_core` spells the same rules as Metal
+Shading Language, so the two cores cannot drift apart.
+
 The contract
 ------------
 

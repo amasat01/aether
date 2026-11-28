@@ -13,8 +13,9 @@ tests/c_core/check_c99.sh compiles the umbrella and every part alone as strict
 C99. A part is self-contained: it carries the typedefs and structs it needs
 behind include guards, and each function appears in exactly one part.
 
-It is regenerated only when the core changes (``aether_dsc.c_core``, or the
-shape corpus below); CI verifies the committed files, it never mints them.
+It is regenerated only when the core changes (the rules in ``aether_dsc._numerics``,
+their C spelling in ``aether_dsc.c_core``, or the shape corpus below); CI verifies
+the committed files, it never mints them.
 
 Usage (from anywhere; paths resolve from this script's location):
     python3 tools/c_core/mint_golden.py            # write the corpus (deliberate act)
@@ -59,27 +60,35 @@ BEGIN_RE = re.compile(r"^// ---8<--- CORE BEGIN \(md5 = ([0-9a-f]{32})\) ---8<--
 END_RE = re.compile(r"^// ---8<--- CORE END ---8<---\n", re.M)
 
 
-def names_for(width: str) -> list[str]:
-    """Every corpus entry of one width, in the documented order."""
-    names = [c_core.real_typedef(width).name]
-    for shape in VECTORS + MATRICES:
-        names.append(c_core.struct(shape, width).name)
+def corpus_calls() -> list[tuple[str, tuple | None, tuple | None]]:
+    """Every corpus function as ``(kind, shape, shape2)``, in the documented order (any width)."""
+    calls: list[tuple[str, tuple | None, tuple | None]] = []
     vec_kinds = [k for k in c_core.kinds() if k.startswith("vec_") and k != "vec_outer"]
     for shape in VECTORS:
         for kind in vec_kinds:
             if kind == "vec_cross" and shape != (3,):
                 continue
-            names.append(c_core.function(kind, shape=shape, width=width).name)
+            calls.append((kind, shape, None))
     mat_kinds = [k for k in c_core.kinds() if k.startswith("mat_") and k != "mat_mm"]
     for shape in MATRICES:
         for kind in mat_kinds:
-            names.append(c_core.function(kind, shape=shape, width=width).name)
+            calls.append((kind, shape, None))
     for a, b in MM_PAIRS:
-        names.append(c_core.function("mat_mm", shape=a, shape2=b, width=width).name)
+        calls.append(("mat_mm", a, b))
     for a, b in OUTER_PAIRS:
-        names.append(c_core.function("vec_outer", shape=a, shape2=b, width=width).name)
+        calls.append(("vec_outer", a, b))
     for kind in QUAT_KINDS + SCALAR_KINDS + RAY_KINDS:
-        names.append(c_core.function(kind, width=width).name)
+        calls.append((kind, None, None))
+    return calls
+
+
+def names_for(width: str) -> list[str]:
+    """Every corpus entry of one width, in the documented order."""
+    names = [c_core.real_typedef(width).name]
+    for shape in VECTORS + MATRICES:
+        names.append(c_core.struct(shape, width).name)
+    for kind, shape, shape2 in corpus_calls():
+        names.append(c_core.function(kind, shape=shape, shape2=shape2, width=width).name)
     return names
 
 

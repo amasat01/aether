@@ -77,3 +77,4 @@ Embedded C
    banded_emulated_real
    interop
    c_core
+   msl_core

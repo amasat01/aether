@@ -216,7 +216,9 @@ gate-lint: gate-venv gate-need-cxx
 	$(gate_py) -m ruff check
 	PYTHONPATH=dsc $(gate_py) tools/c_core/mint_golden.py --check
 	tests/c_core/check_c99.sh
-	PYTHONPATH=dsc $(gate_py) -m pytest -q -p no:cacheprovider dsc/tests/test_c_core.py $(PYTEST_ARGS)
+	# the shared rules, the C and MSL renderers (Metal compile tests skip off macOS; host compiles use $$CC/$$CXX)
+	PYTHONPATH=dsc $(gate_py) -m pytest -q -p no:cacheprovider dsc/tests/test_c_core.py dsc/tests/test_numerics.py dsc/tests/test_msl_core.py $(PYTEST_ARGS)
+	PYTHONPATH=dsc:tools/msl_core $(gate_py) -m pytest -q -p no:cacheprovider tools/msl_core/test_mint_msl_check.py $(PYTEST_ARGS)
 
 # The CPP_MODE suite, debug on and off, warnings as errors, through the manifest gate
 gate-cpp: gate-need-cxx

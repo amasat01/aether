@@ -150,12 +150,16 @@ Language cores
 
 A target whose language cannot compile aether's C++23 templates needs a
 language core: the contract above written out in that language. A core is
-generated, so one source states each rule, and it is checked against the same
-reference set as every other core. :doc:`c_core` is the first.
+generated from one language-neutral source, ``aether_dsc._numerics``, so each
+rule is stated once, and it is checked against the same reference set as
+every other core. :doc:`c_core` is the first and :doc:`msl_core` the second.
 
 The reference set is the committed corpus under ``tests/c_core/`` (the
 umbrella ``aether_c_corpus.h`` and the md5-fenced parts in ``corpus/``). The
 ``CCore`` gtest suite (``tests/test_CCore.cpp``, ``tests/test_CCore.cu``)
 checks every generated function against the template expression it mirrors.
-A future core (C++17 for older toolchains and MSL, OpenCL C) adds its
-generator next to ``c_core`` and runs the same check.
+The MSL core is checked against the C core instead: ``tests/msl_core/``
+requires its host build to give the C core's bits on every corpus function,
+then measures it on the GPU (see :doc:`msl_core`). A future core (C++17 for
+older toolchains, OpenCL C) adds its spelling next to ``c_core`` and
+``msl_core``.

@@ -52,6 +52,15 @@ returns one function (its name, text, `deps` and `libm`), and
 everything they depend on as one block of C text. Compile it with
 `-ffp-contract=off`.
 
+`aether_dsc.msl_core` spells the same functions as Metal Shading Language
+(f32 only): request functions with `msl_core.function(kind, shape=...)`, then
+paste `msl_core.emit(names)` into a Metal kernel source. Only `emit`'s text is
+pasteable: it adds the prelude (the pragmas that pin bit identity), the structs
+and `namespace aether::msl` (`aether_c_f32_vec3_dot` is `aether::msl::vec3_dot`).
+What each kind computes lives once, in `aether_dsc._numerics`; the two cores
+only spell it. See `docs/content/msl_core.rst`, including how Apple GPUs
+differ from the host.
+
 ## Threading
 
 Free-threaded CPython (3.14t/3.15t) is supported: the compiled modules declare GIL-free operation and the GIL stays disabled after import. Any number of threads may call module-level functions, build, compile, plan and cache concurrently. Distinct objects may be used from distinct threads without synchronisation. One stateful object (a stream, capture, launcher, graph, composer, plan, pipeline, active set, host kernel or arg block) shared by several threads is memory-safe — its calls serialise and a consumed object raises — but the ORDER of those calls is the caller's responsibility, exactly as for a NumPy array or a CuPy stream. CUDA adds two rules of its own: a stream capture is begun, filled and ended by one thread, and while any capture is open no thread may synchronise the whole device (stream-level synchronisation is fine). GPU routes are supported on free-threaded 3.14; the CPU route runs elsewhere.
