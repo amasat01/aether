@@ -64,18 +64,27 @@ headers such as ``<metal_stdlib>`` resolve, a file of ours does not), and the
 pragmas must be in the same translation unit as the kernel. The ``<metal_stdlib>``
 include, every struct and every function carries its own include guard, so
 several ``emit`` results can be pasted into one source. The two pragmas are
-deliberately outside any guard: every paste re-pins them. No compile flags are
-needed on Metal;
-a GCC host build gets neither pragma and needs ``-ffp-contract=off``.
+deliberately outside any guard: every paste re-pins them. The core functions
+need no compile flags on Metal; a GCC host build gets neither pragma and needs
+``-ffp-contract=off``.
 
-Both pragmas are file-scoped, so they also govern whatever the caller writes
-after the paste. A kernel that wants Metal's default fast math for its own
-arithmetic restores it with ``#pragma METAL fp math_mode(fast)`` and
+The pragmas keep the core functions' own bodies strict, and that is all they
+are relied on for. They do not keep the code the caller writes after the paste
+strict when the kernel compiles with Metal's default fast math. Measured on an
+M5 Pro (offline compiler and ``newLibrary``): a negation in the kernel body
+keeps its ``fast`` flags, and ``-(x * 0.0f)`` folds to the constant ``+0.0``,
+where IEEE gives NaN for an infinite ``x`` and ``-0.0`` for a positive one.
+A kernel whose own arithmetic must be exact compiles with fast math off:
+``MTL::CompileOptions::setFastMathEnabled(false)`` (or ``MTL::MathModeSafe``)
+at runtime, ``-fno-fast-math`` offline. eagle's Metal backend compiles every
+library that way. A kernel that wants Metal's fast math for its own
+arithmetic, and the core's strict bits, compiles with the default options and
+may restore fast math explicitly with ``#pragma METAL fp math_mode(fast)`` and
 ``#pragma clang fp contract(on)`` after the pasted text; the core functions
 already defined keep their strict bits (checked in IR: the caller's
-arithmetic regains its fast-math flags and fused multiply-adds, the core
+arithmetic carries fast-math flags and fused multiply-adds, the core
 functions' bodies do not). A later ``emit`` pasted after such a restore turns
-strict math back on for the functions it adds, and for whatever follows it.
+strict math back on for the functions it adds.
 
 One thing the source cannot pin: without ``-fno-fast-math`` (or
 ``MTL::MathModeSafe`` at runtime) the compiler still marks the

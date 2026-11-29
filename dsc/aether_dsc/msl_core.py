@@ -21,7 +21,12 @@ contraction. So ``emit``'s text is pasted into a kernel source, never
 ``#include``d. The prelude's include, every struct and every function carries
 its own include guard, so several ``emit`` results may be pasted into one
 source; the two pragmas sit outside any guard on purpose, so every paste
-re-pins them, even after the caller restored fast math between pastes.
+re-pins them, even after the caller restored fast math between pastes. The
+pragmas keep the core functions' own bodies strict; they do not keep the
+caller's kernel code strict under Metal's default fast math (a negation keeps
+its fast flags, ``-(x * 0.0f)`` folds to ``+0.0``), so a kernel whose own
+arithmetic must be exact compiles with fast math off (``setFastMathEnabled(false)``
+at runtime, ``-fno-fast-math`` offline).
 Every result is memoised by name in one registry, which ``emit`` reads. The
 module only uses the standard library.
 """
