@@ -93,8 +93,11 @@ inline void copy(Chunk& dst, const Chunk& src)
 
     const auto path = detail::classify(src.device().type(), dst.device().type());
     if (path == detail::CopyPath::Illegal) {
+        const bool cpuCuda = (src.device().is_cpu() && dst.device().is_cuda())
+            || (src.device().is_cuda() && dst.device().is_cpu());
         err::fail("copy", detail::pathLabel(src, dst), src.size(),
-            "illegal device pair (CPU<->CUDA direct is not supported; stage through CUDAHost)");
+            cpuCuda ? "illegal device pair (CPU<->CUDA direct is not supported; stage through CUDAHost)"
+                    : "illegal device pair (aether has no copy path for it; the device's backend copies it)");
     }
 
     const std::size_t bytes = src.size();
