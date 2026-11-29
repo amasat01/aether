@@ -44,6 +44,7 @@ inline std::string device_type_name(DLDeviceType type)
     case kDLCPU: return "CPU";
     case kDLCUDA: return "CUDA";
     case kDLCUDAHost: return "CUDAHost";
+    case kDLMetal: return "Metal";
     default: return "Device(type=" + std::to_string(static_cast<int>(type)) + ")";
     }
 }
