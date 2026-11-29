@@ -411,6 +411,7 @@ ContractionGuard.ThisTuContracts
 ContractionGuard.TwoSumResidualOfARoundedProductIsExact
 CopyTest.CpuToCpuBlockingIsBitExact
 CopyTest.IllegalCpuCudaDirectPathThrows
+CopyTest.MetalPairIsRefusedNamingMetal
 CopyTest.SizeMismatchThrows
 CopyTest.ZeroByteCopyIsANoOp
 DLPackBufferTest.AccessNamesAreTheSharedSpelling

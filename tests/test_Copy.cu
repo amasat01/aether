@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstring>
+#include <string>
 
 #include <gtest/gtest.h>
 
@@ -35,6 +36,23 @@ TEST_F(CopyTest, IllegalCpuCudaDirectPathThrows)
     auto dev = aether::Chunk::allocate(aether::Device(kDLCUDA), 64);
     EXPECT_THROW(aether::copy(dev, cpu), aether::Error);
     EXPECT_THROW(aether::copy(cpu, dev), aether::Error);
+}
+
+TEST_F(CopyTest, MetalPairIsRefusedNamingMetal)
+{
+    // A kDLMetal record is a device record: aether has no Metal runtime, so a copy touching one is
+    // refused by name, and the CUDA staging hint is not offered for it.
+    static_assert(aether::Device(kDLMetal, 1).is_metal() && !aether::Device(kDLCUDA).is_metal());
+    auto cpu = aether::Chunk::allocate(aether::Device(kDLCPU), 0);
+    auto metal = aether::Chunk::allocate(aether::Device(kDLMetal), 0);
+    try {
+        aether::copy(metal, cpu);
+        FAIL() << "a CPU -> Metal copy was not refused";
+    } catch (const aether::Error& e) {
+        const std::string what = e.what();
+        EXPECT_NE(what.find("CPU[0] -> Metal[0]"), std::string::npos) << what;
+        EXPECT_EQ(what.find("CUDAHost"), std::string::npos) << what;
+    }
 }
 
 TEST_F(CopyTest, IllegalCpuCudaDirectAsyncPathThrows)
