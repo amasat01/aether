@@ -53,6 +53,8 @@ struct Device {
     AETHER_DEVICEHOST() constexpr bool is_cuda() const { return raw.device_type == kDLCUDA; }
     /** @brief `true` for `kDLCUDAHost` (pinned host memory). */
     AETHER_DEVICEHOST() constexpr bool is_cuda_host() const { return raw.device_type == kDLCUDAHost; }
+    /** @brief `true` for `kDLMetal` (a Metal device buffer: a record on the host, operated on by a Metal backend). */
+    AETHER_DEVICEHOST() constexpr bool is_metal() const { return raw.device_type == kDLMetal; }
 };
 
 AETHER_DEVICEHOST() constexpr bool operator==(const Device& a, const Device& b)
