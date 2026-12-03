@@ -6,6 +6,8 @@
 #         cargo      for the statement reader and the raise driver
 # option  PYTHON     an interpreter that imports hawk with a cpu backend: adds the build-and-run legs
 #         LDLIBS     extra link libraries for the trace arm
+#         NVCC       a CUDA compiler: adds the legs of the group kernels launched on the device
+#         DEVICE_RUN a command put before each run of a device program (a lock on the card)
 # Every leg prints one line that starts with LEG; the last line is ALL OK or the count of red legs.
 cd "$(dirname "$0")" || exit 2
 : "${CXX:?set CXX to a C++20 compiler}" "${RAPTOR_IR:?set RAPTOR_IR to a raptor checkout with a built libraptor_ir.a}"
@@ -122,6 +124,44 @@ if [ -n "${PYTHON:-}" ]; then
         && [ "$(grep -c 'within the bound$' out/group_native_check.log)" = 3 ] \
         && [ "$(grep -c 'equal the reference$' out/group_native_check.log)" = 4 ]
     leg "the six group kernels run natively: sums within their bound, the rest equal their NumPy references" $?
+fi
+
+if [ -n "${NVCC:-}" ]; then
+    # Contraction is off as the host arm has no product to fuse; the example's kernels take their axes
+    # and sample index whether the body reads them or not, which the host build only warns about.
+    $NVCC -x cu -std=c++20 -O2 -arch=native -Wno-deprecated-gpu-targets -fmad=false \
+        -Xcompiler=-ffp-contract=off,-Wall,-Wextra,-Wno-unused-parameter --Werror all-warnings "-ccbin=$CXX" \
+        -DAETHER_HAS_CUDA=1 "-I$aether" -I$example/physics/include group_device.cu -o out/group_device > out/group_device_build.log 2>&1
+    leg "the six group kernels, unchanged, build for the device with the device launcher and no warning" $?
+    ${DEVICE_RUN:-} ./out/group_device out/group_native_values.txt > out/group_device_values.txt \
+        && cmp out/group_native_values.txt out/group_device_values.txt
+    leg "the six group kernels launched on the device print the bytes of the host native run" $?
+    ${DEVICE_RUN:-} ./out/group_device combines > out/group_device_combines.log 2>&1
+    leg "on the device the combines, a scratch plane asked for twice, uneven groups, spanned axes and a strided key give their closed forms" $?
+    for misuse in mismatch:"the body declares lanes(4) and the launcher was given lanes(8)" \
+        twice:"the body declares its group twice" \
+        limit:"a group of 1025 lanes is above the block limit" \
+        otheraxis:"the body declares over(row) and the launcher was given over(col)" \
+        noaxis:"the grid has no axis row" \
+        nogrid:"needs the extents of the launch's axes" \
+        maxsize:"above maxSize(3)" \
+        badkey:"lane 4 holds key 1 outside [0, 1)" \
+        otherlargest:"the body declares key(plane, 2), maxSize(8) and the launcher was given key(plane, 2), maxSize(16)" \
+        twotypes:"the plane t is declared with two element types" \
+        room:"does not fit the block" \
+        outside:"Scratch::operator[]: place 2 is outside the group of 2" \
+        unruled:"place 2 is outside the group of 2 under the rule given"; do
+        name=${misuse%%:*}; message=${misuse#*:}
+        ${DEVICE_RUN:-} ./out/group_device misuse "$name" > out/group_device_$name.log 2>&1
+        [ $? != 0 ] && grep -qF "$message" out/group_device_$name.log
+        leg "the device launcher stops a group misuse ($name) with its message" $?
+    done
+    if [ -n "${PYTHON:-}" ]; then
+        "$PYTHON" group_native_check.py out/group_device_values.txt > out/group_device_check.log 2>&1 \
+            && [ "$(grep -c 'within the bound$' out/group_device_check.log)" = 3 ] \
+            && [ "$(grep -c 'equal the reference$' out/group_device_check.log)" = 4 ]
+        leg "the six group kernels launched on the device: sums within their bound, the rest equal their NumPy references" $?
+    fi
 fi
 
 if [ -n "${PYTHON:-}" ]; then
