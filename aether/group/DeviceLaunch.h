@@ -28,11 +28,16 @@
  * device by a `__host__ __device__` declaration ahead of the header that
  * defines it.
  *
- * A launch the device cannot run (a group above the block limit) stops before
- * it starts. A misuse only the lanes can see (a membership other than the
- * launch's, a second declaration, a scratch misuse) is recorded by the first
- * lane that sees it, and the launch stops by name after its blocks have run:
- * what they wrote is then not to be used.
+ * Under `key(plane, keys)` the keys are read back to the host, the lanes are
+ * ordered by key there, and the groups of one size make one grid of blocks of
+ * that size. The plane is a view of one integer per lane that the device reads.
+ *
+ * A launch the device cannot run (a group above the block limit or above its
+ * `maxSize`, a key out of range) stops before it starts. A misuse only the
+ * lanes can see (a membership other than the launch's, a second declaration, a
+ * scratch misuse) is recorded by the first lane that sees it, and the launch
+ * stops by name after its blocks have run: what they wrote is then not to be
+ * used.
  */
 
 #if !defined(__CUDACC__) || !defined(AETHER_HAS_CUDA)
@@ -44,6 +49,8 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
+#include <map>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -51,6 +58,7 @@
 #include "aether/backend/cuda/Launch.h"
 #include "aether/chunk/Chunk.h"
 #include "aether/group/Group.h"
+#include "aether/index/Offset.h"
 #include "aether/macros.h"
 
 #include <cuda_runtime.h>
@@ -104,13 +112,23 @@ inline constexpr std::size_t labelBytes = 64;
 /** @brief How the lanes of a launch are put into groups, as a launcher is given
  * it and as a kernel's body declares it. */
 struct Membership {
-    enum class Kind { count, axes };
+    enum class Kind { count, axes, key };
 
     Kind kind = Kind::count;
     /** @brief `count`: the lanes of one group. */
     long count = -1;
     /** @brief `axes`: the labels of the axes one group spans. */
     char labels[labelBytes] = {};
+    /** @brief `key`: every key lies in `[0, keys)`. */
+    long keys = -1;
+    /** @brief `key`: the largest group, or -1 when not stated. */
+    long maxSize = -1;
+    /** @brief `key`: the data of the plane of keys (the plane's identity). */
+    const void* planeData = nullptr;
+    /** @brief `key`, as the launcher is given it on the host: the plane and
+     * the reader of the keys of its first lanes. */
+    const void* plane                                 = nullptr;
+    void (*readKeys)(const void*, std::size_t, long*) = nullptr;
 
     /** @brief Appends the axis `label` to the labels; false, leaving them as
      * they are, when there is no label or no room for it. */
@@ -146,18 +164,57 @@ struct Membership {
                 return false;
             }
         }
-        return kind == other.kind && count == other.count;
+        return kind == other.kind && count == other.count && keys == other.keys
+            && maxSize == other.maxSize && planeData == other.planeData;
     }
 
     /** @brief The membership as its author spells it, for a message. */
     AETHER_HOST() std::string spelled() const
     {
-        if (kind == Kind::axes) {
-            return std::string("over(") + labels + ")";
+        std::string text;
+        switch (kind) {
+        case Kind::count:
+            text = "lanes(" + std::to_string(count) + ")";
+            break;
+        case Kind::axes:
+            text = std::string("over(") + labels + ")";
+            break;
+        case Kind::key:
+            text = "key(plane, " + std::to_string(keys) + ")";
+            break;
         }
-        return "lanes(" + std::to_string(count) + ")";
+        if (maxSize >= 0) {
+            text += ", maxSize(" + std::to_string(maxSize) + ")";
+        }
+        return text;
     }
 };
+
+/** @brief Copies to `keys` the keys of the first `lanes` lanes of the plane
+ * `plane`, a view of one integer per lane that the device reads. */
+template<class Plane>
+void copyKeys(const void* plane, std::size_t lanes, long* keys)
+{
+    using Element = std::remove_cv_t<typename Plane::element_type>;
+    static_assert(std::is_integral_v<Element> && Plane::rank() == 1,
+        "aether::key takes a view of one integer per lane");
+    if (lanes == 0) {
+        return;
+    }
+    const Plane& view = *static_cast<const Plane*>(plane);
+    const auto offset = [&view](std::size_t lane) {
+        return static_cast<std::size_t>(
+            view.mapping()(static_cast<offset_t>(lane)));
+    };
+    // one copy of the stretch of memory the lanes' keys lie in, whatever the
+    // view's stride
+    std::vector<Element> held(offset(lanes - 1) - offset(0) + 1);
+    AETHER_CHECK_CUDA(cudaMemcpy(held.data(), view.data() + offset(0),
+        held.size() * sizeof(Element), cudaMemcpyDefault));
+    for (std::size_t lane = 0; lane < lanes; ++lane) {
+        keys[lane] = static_cast<long>(held[offset(lane) - offset(0)]);
+    }
+}
 
 /** @brief What a lane can find wrong while its launch runs. */
 enum class GroupStop : int {
@@ -524,6 +581,106 @@ inline void needGrid(const Membership& m, bool hasGrid)
     }
 }
 
+/** @brief The lanes of the groups of a `key` membership: `order` holds the
+ * lanes sorted by key, in lane order within a key, and the run of the group of
+ * block `block` starts at `starts[block]`. */
+struct KeyedLanes {
+    const std::size_t* order;
+    const std::size_t* starts;
+
+    /** @brief The lane of place `place` of the group of block `block`. */
+    AETHER_DEVICE()
+    std::size_t operator()(unsigned block, unsigned place) const
+    {
+        return order[starts[block] + place];
+    }
+};
+
+/** @brief The groups of a `key` membership as formed on the host. */
+struct KeyRuns {
+    /** @brief The lanes sorted by key, in lane order within a key. */
+    std::vector<std::size_t> order;
+    /** @brief Where the runs of each size start in `order`, the largest size
+     * first; a key no lane holds has no run. */
+    std::map<std::size_t, std::vector<std::size_t>, std::greater<>> starts;
+};
+
+/** @brief The groups of `laneCount` lanes under `key(plane, keys)`; stops on a
+ * key out of range and on a group above `maxSize`. */
+inline KeyRuns formByKey(const Membership& m, std::size_t laneCount)
+{
+    std::vector<long> keyOf(laneCount);
+    m.readKeys(m.plane, laneCount, keyOf.data());
+    std::vector<std::size_t> end(static_cast<std::size_t>(m.keys) + 1, 0);
+    for (std::size_t lane = 0; lane < laneCount; ++lane) {
+        if (keyOf[lane] < 0 || keyOf[lane] >= m.keys) {
+            stopGroup("launchGroups",
+                "lane " + std::to_string(lane) + " holds key "
+                    + std::to_string(keyOf[lane]) + " outside [0, "
+                    + std::to_string(m.keys) + ")",
+                "keep every key of the plane below the number of keys");
+        }
+        ++end[static_cast<std::size_t>(keyOf[lane]) + 1];
+    }
+    KeyRuns runs;
+    for (std::size_t k = 0; k + 1 < end.size(); ++k) {
+        const std::size_t size = end[k + 1];
+        if (m.maxSize >= 0 && size > static_cast<std::size_t>(m.maxSize)) {
+            stopGroup("launchGroups",
+                "the group of key " + std::to_string(k) + " holds "
+                    + std::to_string(size) + " lanes, above maxSize("
+                    + std::to_string(m.maxSize) + ")",
+                "raise the maxSize or give the lanes more keys");
+        }
+        end[k + 1] += end[k];
+        if (size > 0) {
+            runs.starts[size].push_back(end[k]);
+        }
+    }
+    runs.order.resize(laneCount);
+    for (std::size_t lane = 0; lane < laneCount; ++lane) {
+        runs.order[end[static_cast<std::size_t>(keyOf[lane])]++] = lane;
+    }
+    return runs;
+}
+
+/** @brief A copy of `values` in the memory of the current device. */
+inline Chunk onDevice(const void* values, std::size_t bytes)
+{
+    int device = 0;
+    AETHER_CHECK_CUDA(cudaGetDevice(&device));
+    Chunk held = Chunk::allocate(Device{ kDLCUDA, device }, bytes);
+    AETHER_CHECK_CUDA(
+        cudaMemcpy(held.data(), values, bytes, cudaMemcpyHostToDevice));
+    return held;
+}
+
+/** @brief Runs the groups of `laneCount` lanes under `key(plane, keys)`, the
+ * groups of one size together, the largest first. */
+template<class Body>
+void runByKey(const Membership& m, std::size_t laneCount, const Body& body,
+    GroupStatus* status)
+{
+    if (laneCount == 0) {
+        return;
+    }
+    const KeyRuns runs = formByKey(m, laneCount);
+    std::vector<std::size_t> starts;
+    for (const auto& [size, ofSize] : runs.starts) {
+        starts.insert(starts.end(), ofSize.begin(), ofSize.end());
+    }
+    const Chunk order
+        = onDevice(runs.order.data(), laneCount * sizeof(std::size_t));
+    const Chunk firsts
+        = onDevice(starts.data(), starts.size() * sizeof(std::size_t));
+    KeyedLanes lanesOf{ reinterpret_cast<const std::size_t*>(order.data()),
+        reinterpret_cast<const std::size_t*>(firsts.data()) };
+    for (const auto& [size, ofSize] : runs.starts) {
+        runBlocks(ofSize.size(), size, lanesOf, body, status);
+        lanesOf.starts += ofSize.size();
+    }
+}
+
 /** @brief The kernel of a launch: each block is one group, each thread the lane
  * `lanesOf(block, place)`, and runs `body(lane)`. */
 template<class Lanes, class Body>
@@ -623,18 +780,13 @@ inline void stopOnMisuse(const GroupStatus& status)
 template<class Launch>
 void underStatus(const Membership& given, const Launch& launch)
 {
-    int device = 0;
-    AETHER_CHECK_CUDA(cudaGetDevice(&device));
-    const Chunk held
-        = Chunk::allocate(Device{ kDLCUDA, device }, sizeof(GroupStatus));
-    auto* onDevice = reinterpret_cast<GroupStatus*>(held.data());
     GroupStatus status{};
-    status.given = given;
+    status.given      = given;
+    const Chunk held  = onDevice(&status, sizeof(GroupStatus));
+    auto* const there = reinterpret_cast<GroupStatus*>(held.data());
+    launch(there);
     AETHER_CHECK_CUDA(cudaMemcpy(
-        onDevice, &status, sizeof(GroupStatus), cudaMemcpyHostToDevice));
-    launch(onDevice);
-    AETHER_CHECK_CUDA(cudaMemcpy(
-        &status, onDevice, sizeof(GroupStatus), cudaMemcpyDeviceToHost));
+        &status, there, sizeof(GroupStatus), cudaMemcpyDeviceToHost));
     stopOnMisuse(status);
 }
 
@@ -789,6 +941,23 @@ AETHER_DEVICEHOST() inline detail::Membership lanes(long count)
     return m;
 }
 
+/** @brief Membership: the lanes whose integer `plane` value is equal make a
+ * group; every value lies in `[0, keys)`. */
+template<class Plane, class Keys>
+AETHER_DEVICEHOST()
+detail::Membership key(const Plane& plane, Keys keys)
+{
+    detail::Membership m;
+    m.kind      = detail::Membership::Kind::key;
+    m.keys      = static_cast<long>(keys);
+    m.planeData = plane.data();
+#if !defined(__CUDA_ARCH__)
+    m.plane    = &plane;
+    m.readKeys = &detail::copyKeys<Plane>;
+#endif
+    return m;
+}
+
 /** @brief The group of the calling block. The first statement of a kernel's
  * body, once; the membership must be the one the launcher was given. */
 AETHER_DEVICEHOST()
@@ -836,15 +1005,30 @@ detail::Membership over(const Axis<Extents>&... axes)
     return m;
 }
 
+/** @brief The group a `key` membership and its `maxSize` describe. */
+AETHER_DEVICEHOST()
+inline Group group(detail::Membership membership, const MaxSize& largest)
+{
+    membership.maxSize = largest.lanes;
+    return group(membership);
+}
+
 /** @brief Runs `body(lane)` on the device for each of `laneCount` lanes under
- * the membership `lanes(n)`, one block per group (the last may be partial and
- * has its real size), and returns when they have run. `body` is a copyable
+ * the membership `lanes(n)` (the last group may be partial and has its real
+ * size) or `key(plane, keys)` (a key no lane holds is an empty group), one
+ * block per group, and returns when they have run. `body` is a copyable
  * object whose `operator()(std::size_t) const` is device code. */
 template<class Body>
 void launchGroups(const detail::Membership& membership, std::size_t laneCount,
     const Body& body)
 {
     detail::needGrid(membership, false);
+    if (membership.kind == detail::Membership::Kind::key) {
+        detail::underStatus(membership, [&](detail::GroupStatus* status) {
+            detail::runByKey(membership, laneCount, body, status);
+        });
+        return;
+    }
     if (membership.count < 1) {
         detail::stopGroup("launchGroups", membership.spelled() + " is empty",
             "give a group at least one lane");
@@ -858,6 +1042,15 @@ void launchGroups(const detail::Membership& membership, std::size_t laneCount,
         detail::runBlocks(rest > 0 ? 1 : 0, rest,
             detail::ConsecutiveLanes{ full * size }, body, status);
     });
+}
+
+/** @brief The same under `key(plane, keys)` with the largest group stated. */
+template<class Body>
+void launchGroups(detail::Membership membership, const MaxSize& largest,
+    std::size_t laneCount, const Body& body)
+{
+    membership.maxSize = largest.lanes;
+    launchGroups(membership, laneCount, body);
 }
 
 /** @brief Runs `body(lane)` on the device for each lane of the launch shape

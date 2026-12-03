@@ -3,6 +3,7 @@
 // kernels on them and prints the lines in the same form, so the two outputs can
 // be compared byte for byte and checked against NumPy by group_native_check.py.
 // With `misuse <name>` it runs that misuse, which the launcher stops by name.
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -13,8 +14,10 @@
 
 #include "aether/chunk/Chunk.h"
 #include "aether/group/DeviceLaunch.h"
+#include "aether/index/SampleIndex.h"
 #include "aether/raise/real.h"
 #include "aether/view/Edge.h"
+#include "aether/view/View.h"
 
 // The example's kernels carry no execution-space annotation: declaring them
 // device callable ahead of their header leaves the header as its author wrote
@@ -31,6 +34,10 @@ __host__ __device__ void groupRing(
 __host__ __device__ void groupRows(aether::Axis<aether::dyn> row,
     aether::Axis<4> col, aether::PerSample<aether::Real> x,
     aether::Mutable<aether::Real> y);
+__host__ __device__ void groupKeyed(
+    const aether::View<const std::int32_t, aether::extents<aether::dyn>> cell,
+    aether::Mutable<aether::Int> place, aether::Mutable<aether::Int> count,
+    aether::SampleIndex i);
 } // namespace physics
 
 #include "physics/groups.h"
@@ -140,6 +147,41 @@ void inRows(const std::vector<Real>& x)
     print("groupRows", out.back());
 }
 
+using CellView = aether::View<const std::int32_t, aether::extents<aether::dyn>>;
+
+CellView cellsOver(const std::int32_t* data, std::size_t lanes)
+{
+    return CellView(data, CellView::mapping_type(CellView::extents_type(lanes)),
+        aether::Device{ kDLCUDA, 0 });
+}
+
+struct Keyed {
+    CellView cell;
+    Int* place;
+    Int* count;
+    AETHER_DEVICE() void operator()(std::size_t lane) const
+    {
+        physics::groupKeyed(
+            cell, place[lane], count[lane], aether::SampleIndex::make(lane));
+    }
+};
+
+/// Prints the place and the group size of each lane under the keys `cells`
+/// holds.
+void byCell(const std::vector<double>& cells)
+{
+    const std::vector<std::int32_t> held(cells.begin(), cells.end());
+    const OnDevice<std::int32_t> cell(held);
+    const OnDevice<Int> place(std::vector<Int>(held.size(), 0)),
+        count(std::vector<Int>(held.size(), 0));
+    const CellView view = cellsOver(cell.data(), held.size());
+    aether::launchGroups(aether::key(view, 4), aether::maxSize(16), held.size(),
+        Keyed{ view, place.data(), count.data() });
+    print("cell", held);
+    print("place", place.back());
+    print("count", count.back());
+}
+
 int printValues(const char* hostRun)
 {
     Arrays host                = read(hostRun);
@@ -150,6 +192,7 @@ int printValues(const char* hostRun)
     inEights<physics::groupBefore>("groupBefore", x);
     inEights<physics::groupRing>("groupRing", x);
     inRows(host.at("gridX"));
+    byCell(host.at("cell"));
     return 0;
 }
 
@@ -202,6 +245,55 @@ struct Combines {
     }
 };
 
+/// Groups by a key read through a strided view (every second element of its
+/// memory): each lane stores its place and its group's sum of lane numbers.
+using StridedKeys = aether::View<const std::int32_t,
+    aether::extents<aether::dyn>, aether::layout_stride>;
+
+struct Strided {
+    StridedKeys keys;
+    Int* place;
+    Int* total;
+    AETHER_DEVICE() void operator()(std::size_t lane) const
+    {
+        aether::Group g = aether::group(aether::key(keys, 5));
+        place[lane]     = g.rank();
+        total[lane]     = g.sum(static_cast<Int>(lane));
+    }
+};
+
+/// The lanes of the strided launch whose place or sum differs from a count over
+/// the keys made here.
+int stridedLanesWrong()
+{
+    constexpr std::size_t n = 300;
+    std::vector<std::int32_t> memory(2 * n, -1);
+    // uneven groups, interleaved; no lane holds key 1
+    for (std::size_t i = 0; i < n; ++i)
+        memory[2 * i] = i % 11 == 0 ? 0 : 2 + static_cast<std::int32_t>(i % 3);
+    const OnDevice<std::int32_t> held(memory);
+    const OnDevice<Int> place(std::vector<Int>(n, -1)),
+        total(std::vector<Int>(n, -1));
+    using Map = StridedKeys::mapping_type;
+    const StridedKeys keys(held.data(),
+        Map(StridedKeys::extents_type(n), { 2 }), aether::Device{ kDLCUDA, 0 });
+    aether::launchGroups(
+        aether::key(keys, 5), n, Strided{ keys, place.data(), total.data() });
+    const std::vector<Int> places = place.back(), totals = total.back();
+    int wrong = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        int earlier = 0, sum = 0;
+        for (std::size_t j = 0; j < n; ++j) {
+            if (memory[2 * j] != memory[2 * i])
+                continue;
+            earlier += j < i;
+            sum += static_cast<int>(j);
+        }
+        wrong += places[i] != earlier || totals[i] != sum;
+    }
+    return wrong;
+}
+
 int checkCombines()
 {
     const OnDevice<int> bad(std::vector<int>(1, 0));
@@ -214,8 +306,9 @@ int checkCombines()
     const aether::Axis<5> c("c");
     aether::launchGroups(aether::over(a, c),
         { { "a", 2 }, { "b", 3 }, { "c", 5 } }, Spanned{ bad.data() });
-    std::printf("combines: %d lanes differ\n", bad.back()[0]);
-    return bad.back()[0] == 0 ? 0 : 1;
+    const int strided = stridedLanesWrong();
+    std::printf("combines: %d lanes differ\n", bad.back()[0] + strided);
+    return bad.back()[0] + strided == 0 ? 0 : 1;
 }
 
 struct Mismatch {
@@ -236,6 +329,13 @@ struct OtherAxis {
     {
         const aether::Axis<2> row("row");
         aether::group(aether::over(row));
+    }
+};
+struct OtherLargest {
+    CellView cell;
+    AETHER_DEVICE() void operator()(std::size_t) const
+    {
+        aether::group(aether::key(cell, 2), aether::maxSize(8));
     }
 };
 struct Nothing {
@@ -278,6 +378,24 @@ struct Unruled {
 int misuse(const char* which)
 {
     const aether::Axis<2> row("row"), col("col");
+    // four lanes of key 0 and one of key 1
+    const OnDevice<std::int32_t> cell(
+        std::vector<std::int32_t>{ 0, 0, 0, 0, 1 });
+    const CellView cells = cellsOver(cell.data(), 5);
+    if (!std::strcmp(which, "maxsize")) {
+        aether::launchGroups(
+            aether::key(cells, 2), aether::maxSize(3), 5, Nothing{});
+        return 0;
+    }
+    if (!std::strcmp(which, "badkey")) {
+        aether::launchGroups(aether::key(cells, 1), 5, Nothing{});
+        return 0;
+    }
+    if (!std::strcmp(which, "otherlargest")) {
+        aether::launchGroups(aether::key(cells, 2), aether::maxSize(16), 5,
+            OtherLargest{ cells });
+        return 0;
+    }
     if (!std::strcmp(which, "otheraxis")) {
         aether::launchGroups(
             aether::over(col), { { "row", 2 }, { "col", 2 } }, OtherAxis{});
