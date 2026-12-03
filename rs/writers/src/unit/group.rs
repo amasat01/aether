@@ -60,8 +60,8 @@ pub(crate) enum Lanes {
     Count(i64),
     /// The lanes along the spanned axes of the grid.
     Axes(Vec<Axis>),
-    /// The lanes of one key, found through the runtime's order of the lanes by key.
-    Key,
+    /// The lanes of one key, found through the runtime's order of the lanes by key; the largest run the group states, if any.
+    Key(Option<i64>),
 }
 
 /// Why a unit's group is not written for its backend.
@@ -124,6 +124,17 @@ fn grid_axes(ctx: *mut RxCtx, group: u32, unit: &Unit) -> Result<(Vec<Axis>, Str
     Ok((axes, size))
 }
 
+/// The statements that set `hawk_base` (the first place of the key's run in the order) and `hawk_size` for the group `hawk_g` of
+/// a group by key.
+pub(crate) fn key_run_lines() -> Vec<String> {
+    vec![
+        format!("{GROUP_INDENT}const std::int64_t hawk_base = {KEY_STARTS}[hawk_g];"),
+        format!(
+            "{GROUP_INDENT}const std::int64_t hawk_size = {KEY_STARTS}[hawk_g + 1] - hawk_base;"
+        ),
+    ]
+}
+
 /// The statements that set `hawk_base` (the lane of rank 0) and `hawk_size` for the group `hawk_g` of an `axes` group.
 pub(crate) fn axes_group_lines(axes: &[Axis], size: &str) -> Vec<String> {
     let others: Vec<&Axis> = axes.iter().filter(|a| !a.spanned).collect();
@@ -157,7 +168,7 @@ pub(crate) fn axes_group_lines(axes: &[Axis], size: &str) -> Vec<String> {
 /// key group the lane the order holds at that place of the key's run (`hawk_base` is then the first place of the run).
 pub(crate) fn lane_expression(lanes: &Lanes) -> String {
     match lanes {
-        Lanes::Key => format!("{KEY_ORDER}[hawk_base + hawk_rank]"),
+        Lanes::Key(_) => format!("{KEY_ORDER}[hawk_base + hawk_rank]"),
         _ => format!("hawk_base + {}", lane_offset(lanes)),
     }
 }
@@ -795,7 +806,7 @@ fn combines_of(
 
 impl Plan {
     /// Reads the group `group` of the unit, refusing by name what no backend writes: a scratch plane or a reduce in a group
-    /// with no static size, and sinks beside the group that no order serves; and, on the device, a group by key.
+    /// with no static size, and sinks beside the group that no order serves.
     pub fn read(ctx: *mut RxCtx, unit: &Unit, group: u32) -> Result<Self, Refusal> {
         let membership = door::text_field(ctx, group, "membership")?;
         let (lanes, size, bound) = match membership.as_str() {
@@ -808,14 +819,10 @@ impl Plan {
                 let (axes, size) = grid_axes(ctx, group, unit)?;
                 (Lanes::Axes(axes), size, spanned_lanes(ctx, group)?)
             }
-            "key" if unit.target == Target::Device => {
-                return Err(unwritten(unit, "a group by key"))
+            "key" => {
+                let max = door::field_int(ctx, group, "max_size")?;
+                (Lanes::Key(max), "hawk_size".to_string(), max)
             }
-            "key" => (
-                Lanes::Key,
-                "hawk_size".to_string(),
-                door::field_int(ctx, group, "max_size")?,
-            ),
             other => return Err(fault(format!("a group of membership {other}"))),
         };
         let body = door::field_refs(ctx, group, "body_sinks")?.unwrap_or_default();
@@ -911,7 +918,7 @@ pub fn group_body(
     // the group's own index, as each of the two group loops spells it: a count group's function is given its first lane
     let group_index = match &plan.lanes {
         Lanes::Count(n) => format!("(hawk_base / {n})"),
-        Lanes::Axes(_) | Lanes::Key => "hawk_g".to_string(),
+        Lanes::Axes(_) | Lanes::Key(_) => "hawk_g".to_string(),
     };
     let (mut scratch, mut slices) = (vec![], vec![]);
     for combine in &plan.combines {
@@ -990,7 +997,7 @@ pub fn group_body(
             text.extend(per_group);
             text.push("    }".to_string());
         }
-        Lanes::Key => {
+        Lanes::Key(_) => {
             text.extend(key_runs_declarations()?);
             text.extend(scratch.iter().map(|line| format!("    {line}")));
             text.push(
@@ -998,12 +1005,7 @@ pub fn group_body(
                     .to_string(),
             );
             text.extend(slices.iter().map(|line| format!("{GROUP_INDENT}{line}")));
-            text.push(format!(
-                "{GROUP_INDENT}const std::int64_t hawk_base = {KEY_STARTS}[hawk_g];"
-            ));
-            text.push(format!(
-                "{GROUP_INDENT}const std::int64_t hawk_size = {KEY_STARTS}[hawk_g + 1] - hawk_base;"
-            ));
+            text.extend(key_run_lines());
             text.extend(per_group);
             text.push("    }".to_string());
         }

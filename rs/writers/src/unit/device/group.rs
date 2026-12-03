@@ -12,12 +12,14 @@ use crate::body::frame::needs::{Needs, Rendered};
 use crate::body::{render_phase_with_needs, PhaseForm};
 use crate::contract::types::Unit;
 use crate::ir::door::RxCtx;
-use crate::refuse::{fault, Refusal};
+use crate::refuse::Refusal;
 use crate::spell::group::{
-    lane_pointer_declarations, scratch_array, scratch_slice, scratch_type, work_array, work_slice,
+    key_runs_declarations, lane_pointer_declarations, scratch_array, scratch_slice, scratch_type,
+    work_array, work_slice,
 };
 use crate::unit::group::{
-    axes_group_lines, lane_binding, lane_expression, reach, Combine, Lanes, Plan, GROUP_INDENT,
+    axes_group_lines, key_run_lines, lane_binding, lane_expression, reach, Combine, Lanes, Plan,
+    GROUP_INDENT,
 };
 
 /// The indent of the statements inside a phase loop: the lane's binding and the phase's body.
@@ -156,7 +158,13 @@ fn group_lines(lanes: &Lanes, size: &str) -> Result<Vec<String>, Refusal> {
             format!("{GROUP_INDENT}const std::int64_t hawk_size = nSamples - hawk_base < {n} ? nSamples - hawk_base : {n};"),
         ],
         Lanes::Axes(axes) => axes_group_lines(axes, size),
-        Lanes::Key => return Err(fault("a group by key reached the device writer")),
+        Lanes::Key(max) => {
+            let mut lines = key_run_lines();
+            // the runtime refuses a run over the stated size; a replayed graph learns of it only after the replay, so the block
+            // leaves such a group alone: its shared arrays hold no more lanes
+            lines.extend(max.map(|max| format!("{GROUP_INDENT}if (hawk_size > {max}) return;")));
+            lines
+        }
     })
 }
 
@@ -177,6 +185,9 @@ pub fn group_body(
                 .into_iter()
                 .map(|line| format!("    {line}")),
         );
+    }
+    if matches!(plan.lanes, Lanes::Key(_)) {
+        text.extend(key_runs_declarations()?);
     }
     text.extend([
         "    const std::int64_t hawk_g = base + static_cast<std::int64_t>(blockIdx.x);".to_string(),
