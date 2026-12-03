@@ -56,7 +56,8 @@ public:
 
 private:
     friend class Group;
-    AETHER_DEVICEHOST() Scratch(T* elements, int size)
+    AETHER_DEVICEHOST()
+    Scratch(T* elements, int size)
         : elements_(elements)
         , size_(size)
     {
@@ -131,51 +132,61 @@ public:
     /** @brief Declares the scratch plane `name`, one `T` (a scalar) per place
      * of the group. Every lane of the group declares it, in the same order. */
     template<class T>
-    AETHER_DEVICEHOST() Scratch<T> scratch(const char* name) const;
+    AETHER_DEVICEHOST()
+    Scratch<T> scratch(const char* name) const;
 
     /** @brief The sum of `x` over the lanes of the group, the same on every
      * lane, added in a fixed tree: the two halves of the lanes are added, the
      * width halving down to one. */
     template<class V>
-    AETHER_DEVICEHOST() V sum(const V& x) const;
+    AETHER_DEVICEHOST()
+    V sum(const V& x) const;
 
     /** @brief The sum of `x` over the group, added one lane after the other in
      * rank order. */
     template<class V>
-    AETHER_DEVICEHOST() V sum(const V& x, order::Lane) const;
+    AETHER_DEVICEHOST()
+    V sum(const V& x, order::Lane) const;
 
     /** @brief The minimum of `x` over the group. */
     template<class V>
-    AETHER_DEVICEHOST() V min(const V& x) const;
+    AETHER_DEVICEHOST()
+    V min(const V& x) const;
 
     /** @brief The maximum of `x` over the group. */
     template<class V>
-    AETHER_DEVICEHOST() V max(const V& x) const;
+    AETHER_DEVICEHOST()
+    V max(const V& x) const;
 
     /** @brief Whether `flag` holds on any lane of the group. */
     template<class B>
-    AETHER_DEVICEHOST() B any(const B& flag) const;
+    AETHER_DEVICEHOST()
+    B any(const B& flag) const;
 
     /** @brief Whether `flag` holds on every lane of the group. */
     template<class B>
-    AETHER_DEVICEHOST() B all(const B& flag) const;
+    AETHER_DEVICEHOST()
+    B all(const B& flag) const;
 
     /** @brief The running sum of `x` over the lanes in rank order, the lane's
      * own value included. */
     template<class V>
-    AETHER_DEVICEHOST() V scan(const V& x) const;
+    AETHER_DEVICEHOST()
+    V scan(const V& x) const;
 
     /** @brief The running sum of `x` over the lanes in rank order, the lane's
      * own value left out. */
     template<class V>
-    AETHER_DEVICEHOST() V scan(const V& x, Exclusive) const;
+    AETHER_DEVICEHOST()
+    V scan(const V& x, Exclusive) const;
 
 private:
     /** @brief The value of every lane, stored at its place, met at the
      * barrier, folded by `fold` from the values in rank order, and met again so
      * that no lane stores into the slots before every lane has read them. */
     template<class V, class Fold>
-    AETHER_DEVICEHOST() V combine(const V& x, Fold fold) const;
+    AETHER_DEVICEHOST()
+    V combine(const V& x, Fold fold) const;
 
     int rank_               = 0;
     int size_               = 1;
@@ -189,12 +200,14 @@ AETHER_DEVICEHOST() detail::Membership lanes(long count);
 /** @brief Membership: the lanes along the named axes make a group; the other
  * axes of the launch tell the groups apart. */
 template<std::size_t... Extents>
-AETHER_DEVICEHOST() detail::Membership over(const Axis<Extents>&... axes);
+AETHER_DEVICEHOST()
+detail::Membership over(const Axis<Extents>&... axes);
 
 /** @brief Membership: the lanes whose integer `plane` value is equal make a
  * group; every value lies in `[0, keys)`. */
 template<class Plane, class Keys>
-AETHER_DEVICEHOST() detail::Membership key(const Plane& plane, Keys keys);
+AETHER_DEVICEHOST()
+detail::Membership key(const Plane& plane, Keys keys);
 
 /** @brief The largest number of lanes of one group of a `key` membership;
  * needed when the body declares scratch. */
@@ -215,6 +228,7 @@ AETHER_DEVICEHOST() inline MaxSize maxSize(long lanes)
 AETHER_DEVICEHOST() Group group(const detail::Membership& membership);
 
 /** @brief The group a `key` membership and its `maxSize` describe. */
-AETHER_DEVICEHOST() Group group(detail::Membership membership, const MaxSize& largest);
+AETHER_DEVICEHOST()
+Group group(detail::Membership membership, const MaxSize& largest);
 
 } // namespace aether

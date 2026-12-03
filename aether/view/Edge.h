@@ -46,6 +46,14 @@ AETHER_DEVICEHOST() constexpr bool inside(Index index, std::size_t extent)
     return value >= 0 && static_cast<std::uint64_t>(value) < extent;
 }
 
+/** @brief The index when it lies within `[0, extent)`, otherwise `extent`: the one place no element holds, which the
+ *         reader of a table or of a scratch plane turns into a zero element. */
+template<class Index>
+AETHER_DEVICEHOST() constexpr std::size_t zero(Index index, std::size_t extent)
+{
+    return inside(index, extent) ? static_cast<std::size_t>(index) : extent;
+}
+
 /** @brief The index as it is: the caller states it is valid, and the extent is not read. */
 template<class Index>
 AETHER_DEVICEHOST() constexpr std::size_t unchecked(Index index, std::size_t)

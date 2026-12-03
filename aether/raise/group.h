@@ -192,8 +192,8 @@ struct ScratchPlane {
     }
 };
 
-/** @brief `t[place]`: reads as the element (an index outside the plane is
- * clamped into it) or is assigned. */
+/** @brief `t[place]`: reads as the element (the place is taken as inside the
+ * plane, as a normal build takes it) or is assigned. */
 template<class T>
 class ScratchSlot {
 public:
@@ -205,7 +205,7 @@ public:
 
     operator T() const
     { // NOLINT(google-explicit-constructor): a slot reads as its value
-        return T(plane_.read(place_, "clamp"));
+        return T(plane_.read(place_, "unchecked"));
     }
     ScratchSlot& operator=(const T& value)
     {

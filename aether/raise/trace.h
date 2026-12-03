@@ -43,6 +43,12 @@ struct Tape {
     std::vector<rx_node> finishes;
     int loopDepth   = 0;
     int branchDepth = 0; // traced branches being recorded now
+    /// Loops among `loopDepth` that run once per iteration at trace time: a
+    /// store by key there commits per iteration, as in an unrolled loop.
+    int unrolledDepth = 0;
+    /// Whether the body of a loop is being run only to find what it carries
+    /// and whether it stores: its stores are not kept.
+    bool discovering = false;
     const char* stackBase
         = nullptr; // above the kernel's frames: set by whoever calls the kernel
 };
@@ -547,15 +553,16 @@ struct Index {
     rx_node node;
     long value;
     bool* readPlain;
+    bool unrolled; // the loop runs once per iteration: the index is a constant
     operator int() const
     { // NOLINT(google-explicit-constructor)
         *readPlain = true;
         return static_cast<int>(value);
     }
     operator Int() const
-    {
-        return Int(node);
-    } // NOLINT(google-explicit-constructor)
+    { // NOLINT(google-explicit-constructor)
+        return unrolled ? Int(static_cast<int>(value)) : Int(node);
+    }
 };
 
 /** @brief A variable of the enclosing scope and the name it has in the source.
@@ -569,7 +576,9 @@ struct Named {
 /**
  * @brief `for` with a trip count known at trace time, over a body that may
  * assign traced variables: the body runs once to find the variables it carries,
- * then once more against carry nodes.
+ * then once more against carry nodes. A body that reads the index as a plain
+ * integer, or that stores into a plane by key, runs once per iteration instead:
+ * each iteration's store is its own commit at the index of that iteration.
  */
 template<class Body>
 __attribute__((noinline)) void loop(long start, long stop, long step,
@@ -584,21 +593,27 @@ __attribute__((noinline)) void loop(long start, long stop, long step,
         "(('depth', " + std::to_string(depth) + "), ('name', '" + indexName
             + "'), ('bounds', " + bounds + "))");
 
-    const auto before = snapshot();
-    bool readPlain    = false;
+    const auto before      = snapshot();
+    const auto sinksBefore = t.sinks.size();
+    bool readPlain         = false;
     Exit discovery;
     const PlainStateGuard guard(__builtin_frame_address(0));
-    body(Index{ index, start, &readPlain }, discovery);
+    const bool outerDiscovering = std::exchange(t.discovering, true);
+    body(Index{ index, start, &readPlain, false }, discovery);
+    t.discovering = outerDiscovering;
     if (!readPlain)
         guard.check("a loop body");
     const auto after = snapshot();
     restore(before);
-    if (readPlain) { // the body needs the index as a number: one run per
-                     // iteration
+    const bool stores = t.sinks.size() > sinksBefore;
+    t.sinks.resize(sinksBefore); // the discovery run commits nothing
+    if (readPlain || stores) {   // one run per iteration, each at its own index
         Exit unrolled;
         unrolled.pass = Pass::Unroll;
+        ++t.unrolledDepth;
         for (long at = start; at < stop; at += step)
-            body(Index{ index, at, &readPlain }, unrolled);
+            body(Index{ index, at, &readPlain, true }, unrolled);
+        --t.unrolledDepth;
         --t.loopDepth;
         return;
     }
@@ -622,7 +637,7 @@ __attribute__((noinline)) void loop(long start, long stop, long step,
         variable->rebind(carries.back());
         exit.carried.push_back(variable);
     }
-    body(Index{ index, start, &readPlain }, exit);
+    body(Index{ index, start, &readPlain, false }, exit);
     std::vector<rx_node> nexts;
     for (Var* v : exit.carried)
         nexts.push_back(v->node());

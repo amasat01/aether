@@ -10,7 +10,7 @@
  *        one call. Includes nothing a runtime-compiled unit lacks.
  *
  * Every helper takes the element by reference and returns the value the element held before the update. The folds
- * (`minAt`, `maxAt`, `andAt`, `xorAt`, and the sum of `fetchAddAt`) leave the element at the same value in any order the
+ * (`minAt`, `maxAt`, `andAt`, `orAt`, `xorAt`, and the sum of `fetchAddAt`) leave the element at the same value in any order the
  * threads arrive in; the old values, and which thread wins an `exchangeAt` or a `compareExchangeAt`, depend on that order.
  */
 
@@ -159,6 +159,19 @@ AETHER_DEVICEHOST() inline E andAt(E& slot, T bits)
     return static_cast<E>(atomicAnd(reinterpret_cast<W*>(&slot), static_cast<W>(static_cast<E>(bits))));
 #else
     return std::atomic_ref<E>(slot).fetch_and(static_cast<E>(bits), std::memory_order_relaxed);
+#endif
+}
+
+/** @brief Atomic bitwise or of `bits` into the integer element `slot`: the twin of `andAt`. */
+template<class E, class T>
+AETHER_DEVICEHOST() inline E orAt(E& slot, T bits)
+{
+    static_assert(std::is_integral_v<E>, "aether::accum::atomic::orAt: a bitwise update acts on an integer element");
+#if defined(__CUDA_ARCH__)
+    using W = detail::WordOf_<E>;
+    return static_cast<E>(atomicOr(reinterpret_cast<W*>(&slot), static_cast<W>(static_cast<E>(bits))));
+#else
+    return std::atomic_ref<E>(slot).fetch_or(static_cast<E>(bits), std::memory_order_relaxed);
 #endif
 }
 

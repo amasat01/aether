@@ -7,6 +7,7 @@
 #include "aether/expr/Assign.h"
 #include "aether/expr/nodes/Constant.h"
 #include "aether/index/SampleIndex.h"
+#include "aether/view/Edge.h"
 #include "aether/view/View.h"
 #include "aether/raise/real.h"
 
@@ -27,13 +28,14 @@ inline void vscale(const View<const double, extents<3, dyn>> vec, View<double, e
     scaled[i].at(2) = vec[i].eval<2>() * gain;
 }
 
-/// A per-sample index plane selects entries of a uniform lookup plane.
+/// A per-sample index plane selects entries of a uniform lookup plane; an index outside it reads the
+/// nearest entry.
 inline void gather(const View<const std::int32_t, extents<dyn>> row,
                    const View<const double, extents<dyn>> table, View<double, extents<dyn>> out,
                    SampleIndex i) {
     Int r = row[i].eval<>();
-    Real first = table(r);
-    Real second = table(r + 1);
+    Real first = table.at(r, aether::edge::clamp);
+    Real second = table.at(r + 1, aether::edge::clamp);
     out[i] = first + second;
 }
 

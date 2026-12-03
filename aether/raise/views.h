@@ -53,8 +53,8 @@ namespace trace::planes {
 }
 
 /** @brief The IR text of the edge rule `rule` of an indexed read
- * (`aether::edge::clamp`, `wrap` or `unchecked`); any other function is
- * refused. The parameter is the type of `aether::EdgeRule`, which
+ * (`aether::edge::clamp`, `wrap`, `zero` or `unchecked`); any other function
+ * is refused. The parameter is the type of `aether::EdgeRule`, which
  * `aether/group/Tags.h` declares after it includes this header's.
  */
 inline const char* edgeName(std::size_t (*rule)(int, std::size_t))
@@ -63,11 +63,13 @@ inline const char* edgeName(std::size_t (*rule)(int, std::size_t))
         return "clamp";
     if (rule == &edge::wrap<int>)
         return "wrap";
+    if (rule == &edge::zero<int>)
+        return "zero";
     if (rule == &edge::unchecked<int>)
         return "unchecked";
     refuse(4,
         "an edge rule is aether::edge::clamp, aether::edge::wrap or "
-        "aether::edge::unchecked");
+        "aether::edge::unchecked, or aether::edge::zero");
 }
 
 /** @brief The element type of a view: the traced value it reads as, and its
@@ -316,11 +318,15 @@ struct ViewPlane {
 
     /**
      * @brief A store or accumulate at a computed index commits at once, so it
-     * may not sit in a branch or a loop body.
+     * may not sit in a branch or in the body of a loop recorded as one loop.
+     * A loop that runs once per iteration commits each iteration's store, and
+     * the run that only discovers what a loop body carries keeps none.
      */
     void requireUnconditional(const char* what) const
     {
-        if (tape().branchDepth > 0 || tape().loopDepth > 0) {
+        const auto& t = tape();
+        if (t.branchDepth > 0
+            || (t.loopDepth > t.unrolledDepth && !t.discovering)) {
             refuse(6,
                 std::string(what) + " on plane " + name
                     + " sits in a branch or a loop body; it would commit "
@@ -385,9 +391,8 @@ struct ViewPlane {
             companionKey);
     }
 
-    /** @brief The read at a computed index under the edge rule `edge`; the
-     * element-wise form `plane(k)` clamps. */
-    rx_node gather(rx_node index, const char* edge = "clamp")
+    /** @brief The read at a computed index under the edge rule `edge`. */
+    rx_node gather(rx_node index, const char* edge)
     {
         return makeNode("At", dtype, { tableLeaf(), index },
             std::string("(('kind', 'at'), ('literal', None), ('edge', '") + edge
@@ -458,7 +463,7 @@ public:
             return Value(dynamic_ ? plane_.componentAt(index_)
                                   : plane_.component(literal_));
         }
-        return Value(plane_.valueOf(plane_.gather(index_)));
+        return Value(plane_.valueOf(plane_.gather(index_, "unchecked")));
     }
     Slot& operator=(const Value& v)
     {
@@ -602,7 +607,8 @@ public:
      * reaches it. */
     trace::planes::ViewPlane& plane() const { return *plane_; }
     /** @brief The element at a computed index under the edge rule `rule`
-     * (`aether::edge::clamp`, `wrap` or `unchecked`), read as a table. */
+     * (`aether::edge::clamp`, `wrap`, `zero` or `unchecked`), read as a
+     * table. */
     Value at(const Int& k, std::size_t (*rule)(int, std::size_t)) const
     {
         return Value(plane_->valueOf(

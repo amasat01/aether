@@ -77,6 +77,15 @@ if value_row group_check.py "groupTotal groupRunning groupBefore groupRing group
     echo "VALUE group kernels on the second IR: equal to their references (group_check.py)"
 else value_red=$((value_red + 1)); echo "VALUE group kernels on the second IR: RED (see $trips/value_group_check/values.log)"; fi
 
+# The written texts of a clamped gather and of the edge-rule kernel, built in a normal build: a clamped read
+# must clamp there too, not read outside the table.
+if $CXX -std=c++20 -O1 -DAETHER_CPP_MODE "-I$aether" -DROUND_TRIP_GATHER="\"$here/$trips/gather/source.h\"" \
+    -DROUND_TRIP_EDGES="\"$here/$trips/tableEdges/source.h\"" round_trip_native.cpp -o "$trips/native" > "$trips/native_build.log" 2>&1 \
+    && "$trips/native" > "$trips/native_values.txt" && "$PYTHON" round_trip_native_check.py "$trips/native_values.txt" > "$trips/native_check.log" 2>&1 \
+    && [ "$(grep -c 'written natively: equal to the reference$' "$trips/native_check.log")" = 2 ]; then
+    echo "VALUE written kernels built natively: equal to their references (round_trip_native_check.py)"
+else value_red=$((value_red + 1)); echo "VALUE written kernels built natively: RED (see $trips/native_build.log, $trips/native_check.log)"; fi
+
 different=0; [ -f "$trips/different.txt" ] && different=$(wc -l < "$trips/different.txt" | tr -d ' ')
 echo "covered $covered, refused $refused, different $different"
 if [ "$refused" != 0 ]; then

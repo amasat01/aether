@@ -14,6 +14,8 @@
 
 #include <cmath>
 
+#include "aether/macros.h"
+
 #ifdef AETHER_TRACE
 #include "aether/raise/overloads.h"
 #include "aether/raise/trace.h"
@@ -28,11 +30,13 @@ using Int  = trace::Int;
 using Real = double;
 using Int  = int;
 namespace math {
-inline Real abs(Real x)
+// Callable from device code as well: a kernel text built for a device sees
+// these beside the library's own templates, and a plain function wins the call.
+AETHER_DEVICEHOST() inline Real abs(Real x)
 {
     return std::fabs(x);
 }
-inline Real sqrt(Real x)
+AETHER_DEVICEHOST() inline Real sqrt(Real x)
 {
     return std::sqrt(x);
 }

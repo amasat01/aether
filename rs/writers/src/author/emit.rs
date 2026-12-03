@@ -459,9 +459,9 @@ impl<'g> Emitter<'g> {
         };
         let scratch = self.scratches.contains_key(&operands[0]);
         match (edge.as_str(), scratch) {
-            ("clamp", true) => Ok(format!("{source}[{place}]")),
-            ("clamp", false) => Ok(format!("{source}({place})")),
-            ("wrap" | "unchecked", _) => {
+            ("unchecked", true) => Ok(format!("{source}[{place}]")),
+            ("unchecked", false) => Ok(format!("{source}({place})")),
+            ("clamp" | "wrap" | "zero", _) => {
                 self.includes.insert("aether/view/Edge.h");
                 Ok(format!("{source}.at({place}, aether::edge::{edge})"))
             }

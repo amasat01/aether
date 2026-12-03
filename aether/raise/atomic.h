@@ -11,11 +11,10 @@
  *
  * The element is the traced slot `plane(k)` of a view. An update commits at
  * once, so it may not sit in a branch or a loop body. The folds (`minAt`,
- * `maxAt`, `andAt`, `xorAt`) return nothing, because the IR's update of those
- * operations has no old value; `fetchAddAt`, `exchangeAt` and
+ * `maxAt`, `andAt`, `orAt`, `xorAt`) return nothing, because the IR's update of
+ * those operations has no old value; `fetchAddAt`, `exchangeAt` and
  * `compareExchangeAt` return the value the element held, as the IR update does
- * with `returns_old`. The library has no `orAt`: an or is a different
- * statement, which this arm does not record.
+ * with `returns_old`.
  */
 
 #include <string>
@@ -81,6 +80,13 @@ template<class V, class T>
 void andAt(trace::planes::Slot<V> slot, T bits)
 {
     detail::record(slot, "and", false, { V(bits).node() });
+}
+
+/** @brief Atomic bitwise or of `bits` into the integer element `slot`. */
+template<class V, class T>
+void orAt(trace::planes::Slot<V> slot, T bits)
+{
+    detail::record(slot, "or", false, { V(bits).node() });
 }
 
 /** @brief Atomic bitwise xor of `bits` into the integer element `slot`. */

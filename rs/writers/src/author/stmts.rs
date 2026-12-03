@@ -194,6 +194,7 @@ impl Emitter<'_> {
                 ("min", "auto", "any", false) => self.atomic_call(&atomic("minAt"), &texts),
                 ("max", "auto", "any", false) => self.atomic_call(&atomic("maxAt"), &texts),
                 ("and", "auto", "any", false) => self.atomic_call(&atomic("andAt"), &texts),
+                ("or", "auto", "any", false) => self.atomic_call(&atomic("orAt"), &texts),
                 ("xor", "auto", "any", false) => self.atomic_call(&atomic("xorAt"), &texts),
                 ("exchange", "auto", "any", true) => {
                     self.atomic_call(&atomic("exchangeAt"), &texts)
@@ -349,13 +350,6 @@ impl Emitter<'_> {
                 .g
                 .refuse("a loop that stores or runs a count known at run time"));
         }
-        for (k, &next) in nexts.iter().enumerate().skip(1) {
-            if carries[..k].iter().any(|&c| self.g.depends_on(next, c)) {
-                return Err(self
-                    .g
-                    .refuse("carried values that read each other within one step"));
-            }
-        }
         let depth = self.variance(lp)?;
         let inits = self.g.operands(lp)?;
         let mut names = Vec::new();
@@ -372,12 +366,35 @@ impl Emitter<'_> {
         self.loops.insert(lp, names.clone());
         self.blocks.push(Vec::new());
         let header = self.loop_header(lp, &carries)?;
+        let coupled = nexts.iter().enumerate().any(|(k, &next)| {
+            carries[..k]
+                .iter()
+                .zip(&nexts)
+                .any(|(&carry, &earlier)| earlier != carry && self.g.depends_on(next, carry))
+        });
+        let inner = self.blocks.len() - 1;
+        let mut steps = Vec::new();
         for (k, &next) in nexts.iter().enumerate() {
-            if next != carries[k] {
-                let text = self.expr(next)?;
-                let inner = self.blocks.len() - 1;
-                self.push(inner, format!("{} = {};", names[k], unparen(&text)))?;
+            if next == carries[k] {
+                continue;
             }
+            let text = self.expr(next)?;
+            // Carried values that read each other move together: every new value is complete
+            // before any carried variable takes it.
+            let value = if coupled {
+                let staged = self.fresh("next");
+                self.push(
+                    inner,
+                    format!("{} {staged} = {};", self.scalar(next)?, unparen(&text)),
+                )?;
+                staged
+            } else {
+                unparen(&text).to_string()
+            };
+            steps.push((k, value));
+        }
+        for (k, value) in steps {
+            self.push(inner, format!("{} = {value};", names[k]))?;
         }
         let body = self.blocks.pop().unwrap_or_default();
         self.push(depth, header)?;

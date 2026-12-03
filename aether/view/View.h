@@ -252,13 +252,17 @@ public:
      * inside. The view is the lookup table the rule indexes.
      */
     AETHER_DEVICEHOST()
-    constexpr reference at(
+    constexpr std::remove_cv_t<T> at(
         int index, std::size_t (*rule)(int, std::size_t)) const
     {
         static_assert(Extents::Rank == 1,
             "View::at(index, rule): only a view of one mode is a table to "
             "index");
-        return (*this)(rule(index, static_cast<std::size_t>(extent(0))));
+        // A rule answers with the extent itself for an index that reads as
+        // zero (`edge::zero`); every other answer is a place of the table.
+        const auto length       = static_cast<std::size_t>(extent(0));
+        const std::size_t place = rule(index, length);
+        return place == length ? std::remove_cv_t<T>{ } : (*this)(place);
     }
 
     /** @brief A read-only view of the same data (Volatile- and ReadOnly-preserving). */

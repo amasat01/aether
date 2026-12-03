@@ -264,6 +264,18 @@ if [ -n "${PYTHON:-}" ]; then
         && [ "$(grep -c ': equal to the reference$' out/atomic_values.log)" = 3 ]
     leg "the three atomic-update kernels: digests equal their hawk twins, built units equal their NumPy references" $?
 fi
+# The atomic or.
+mkdir -p out/atomic_or_driver
+$raise --entry $example/physics/atomic_or_kernels.cpp --kernel physics::atomicOr --root $example/physics \
+    -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/atomic_or_driver $link \
+    > out/atomic_or_driver.log 2>&1 && [ "$(ls out/atomic_or_driver/*.ir | wc -l | tr -d ' ')" = 1 ] && [ ! -s out/atomic_or_driver/left.txt ]
+leg "raise driver raises the atomic-or kernel" $?
+
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" atomic_or_check.py > out/atomic_or_values.log 2>&1 && grep -q "^digest atomicOr equal True$" out/atomic_or_values.log \
+        && grep -q "^atomicOr: equal to the reference$" out/atomic_or_values.log
+    leg "the atomic-or kernel: digest equals its hawk twin, built unit equals its NumPy reference" $?
+fi
 # Edge rules and the extent of a plane: the library's own calls on a lookup plane are raised as the IR read and the axis extent.
 mkdir -p out/edges_driver
 $raise --entry $example/physics/edge_kernels.cpp --kernel physics::tableEdges --root $example/physics \
@@ -289,6 +301,46 @@ if [ -n "${PYTHON:-}" ]; then
     "$PYTHON" edge_native_check.py out/edges_native_values.txt > out/edges_native_check.log 2>&1 \
         && grep -q "^tableEdges native: equal to the reference$" out/edges_native_check.log
     leg "the edge-rule kernel run natively equals the NumPy reference of the raised unit" $?
+fi
+# The zero edge rule and the atomic or in a normal build, against their definitions.
+$CXX $flags "-I$aether" -I$example/physics/include zero_or_native.cpp -o out/zero_or_native > out/zero_or_native_build.log 2>&1 \
+    && ./out/zero_or_native > out/zero_or_native.log 2>&1 && grep -q "^zero edge and atomic or: equal to their definitions$" out/zero_or_native.log
+leg "the zero-edge kernels and the atomic or, built in a normal build, equal their definitions" $?
+# The zero edge rule.
+mkdir -p out/edge_zero_driver
+$raise --entry $example/physics/edge_zero_kernels.cpp --kernel physics::tableZero --kernel physics::groupZero --root $example/physics \
+    -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/edge_zero_driver $link \
+    > out/edge_zero_driver.log 2>&1 && [ "$(ls out/edge_zero_driver/*.ir | wc -l | tr -d ' ')" = 2 ] && [ ! -s out/edge_zero_driver/left.txt ]
+leg "raise driver raises the zero-edge kernels (a lookup plane and a group's scratch plane)" $?
+
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" edge_zero_check.py > out/edge_zero_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/edge_zero_values.log)" = 2 ] \
+        && [ "$(grep -c ': equal to the reference$' out/edge_zero_values.log)" = 2 ]
+    leg "the zero-edge kernels: digests equal their hawk twins, built units equal their NumPy references" $?
+fi
+# A loop whose body stores by key runs once per trip, each trip its own commit.
+mkdir -p out/loop_stores_driver
+$raise --entry $example/physics/loop_stores_kernels.cpp --kernel physics::loopStores --root $example/physics \
+    -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/loop_stores_driver $link \
+    > out/loop_stores_driver.log 2>&1 && [ "$(ls out/loop_stores_driver/*.ir | wc -l | tr -d ' ')" = 1 ] && [ ! -s out/loop_stores_driver/left.txt ]
+leg "raise driver raises the loop-store kernel (a bounded loop that folds into planes by key)" $?
+
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" loop_stores_check.py > out/loop_stores_values.log 2>&1 && grep -q "^digest loopStores equal True$" out/loop_stores_values.log \
+        && grep -q "^loopStores: equal to the reference$" out/loop_stores_values.log
+    leg "the loop-store kernel: digest equals its hawk twin, built unit equals its NumPy reference" $?
+fi
+# Carried values of a loop that read each other within one step.
+mkdir -p out/coupled_driver
+$raise --entry $example/physics/coupled_kernels.cpp --kernel physics::coupledPair --root $example/physics \
+    -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/coupled_driver $link \
+    > out/coupled_driver.log 2>&1 && [ "$(ls out/coupled_driver/*.ir | wc -l | tr -d ' ')" = 1 ] && [ ! -s out/coupled_driver/left.txt ]
+leg "raise driver raises the coupled-carry kernel (two carried values that read each other in one step)" $?
+
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" coupled_check.py > out/coupled_values.log 2>&1 && grep -q "^digest coupledPair equal True$" out/coupled_values.log \
+        && grep -q "^coupledPair: .*within the bound$" out/coupled_values.log
+    leg "the coupled-carry kernel: digest equals its hawk twin, built unit within its ulp bound of NumPy" $?
 fi
 # Vectors: the library's vector value is raised as one IR value, not unrolled into scalars.
 $CXX $flags -DAETHER_CPP_MODE -fsyntax-only "-I$aether" -I$example/physics/include $example/physics/vector_kernels.cpp > out/vectors_normal.log 2>&1

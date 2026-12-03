@@ -60,11 +60,16 @@ template<class T>
 T Scratch<T>::at(const Int& place, EdgeRule rule) const
 {
     const std::size_t index = rule(place, static_cast<std::size_t>(size_));
-    if (index >= static_cast<std::size_t>(size_)) {
+    // `edge::zero` answers with the size itself for a place outside the group.
+    if (index == static_cast<std::size_t>(size_)) {
+        return T{ };
+    }
+    if (index > static_cast<std::size_t>(size_)) {
         detail::stopGroup("Scratch::at",
             "place " + std::to_string(place) + " is outside the group of "
                 + std::to_string(size_) + " under the rule given",
-            "use edge::clamp or edge::wrap, or a place of the group");
+            "use edge::clamp, edge::wrap or edge::zero, or a place of the "
+            "group");
     }
     return elements_[index];
 }
