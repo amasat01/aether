@@ -1,0 +1,192 @@
+//! The author writer on small graphs built here: how it names the values a kernel reads more than
+//! once, and that a construct without an author spelling is refused by name.
+//!
+//! Runs only when RAPTOR_IR_LIB names the IR core's static library (see build.rs).
+#![cfg(raptor_ir_lib)]
+use aether_writers::author::kernel_text;
+use aether_writers::door::RxCtx;
+use aether_writers::RefusalKind;
+use std::ffi::{c_char, CString};
+
+extern "C" {
+    fn rx_ctx_new() -> *mut RxCtx;
+    fn rx_ctx_free(ctx: *mut RxCtx);
+    fn rx_make(
+        ctx: *mut RxCtx,
+        cls: *const c_char,
+        dtype: *const c_char,
+        shape: *const i64,
+        rank: usize,
+        tag: *const c_char,
+        ops: *const u32,
+        nops: usize,
+        fields_kt: *const c_char,
+        n: usize,
+        out: *mut u32,
+    ) -> i32;
+}
+
+/// A graph under construction in a context of its own.
+struct Graph(*mut RxCtx);
+
+impl Graph {
+    /// An empty graph.
+    fn new() -> Self {
+        // SAFETY: the context is freed when the graph drops.
+        Graph(unsafe { rx_ctx_new() })
+    }
+
+    /// A node of the class over the operands.
+    fn make(&self, class: &str, dtype: &str, ops: &[u32], fields: &str) -> u32 {
+        self.make_shaped(class, dtype, &[], ops, fields)
+    }
+
+    /// A node of the class and shape over the operands.
+    fn make_shaped(
+        &self,
+        class: &str,
+        dtype: &str,
+        shape: &[i64],
+        ops: &[u32],
+        fields: &str,
+    ) -> u32 {
+        let (class, dtype) = (CString::new(class).unwrap(), CString::new(dtype).unwrap());
+        let mut out = u32::MAX;
+        // SAFETY: the context is live and every pointer is valid for the length given beside it.
+        let status = unsafe {
+            rx_make(
+                self.0,
+                class.as_ptr(),
+                dtype.as_ptr(),
+                shape.as_ptr(),
+                shape.len(),
+                std::ptr::null(),
+                ops.as_ptr(),
+                ops.len(),
+                fields.as_ptr().cast(),
+                fields.len(),
+                &mut out,
+            )
+        };
+        assert_eq!(status, 0);
+        out
+    }
+
+    /// A plane read per sample, of 64-bit floats.
+    fn plane(&self, name: &str) -> u32 {
+        self.make(
+            "Leaf",
+            "f64",
+            &[],
+            &format!("(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', '{name}'), ('quantity', None), ('wire_index', 0), ('sorted', False), ('axes', ()))"),
+        )
+    }
+
+    /// An operation of the kind over float operands.
+    fn op(&self, kind: &str, ops: &[u32]) -> u32 {
+        self.make(
+            "Op",
+            "f64",
+            ops,
+            &format!("(('kind', '{kind}'), ('literal', None))"),
+        )
+    }
+
+    /// The store of a value into the written plane `y`.
+    fn store(&self, value: u32) -> u32 {
+        self.make(
+            "Assign",
+            "f64",
+            &[value],
+            "(('kind', 'assign'), ('role', 'mutable'), ('name', 'y'), ('axes', ()))",
+        )
+    }
+}
+
+impl Drop for Graph {
+    fn drop(&mut self) {
+        // SAFETY: the context is live and nothing reads it afterwards.
+        unsafe { rx_ctx_free(self.0) };
+    }
+}
+
+/// `y = ((a * b) + (a * b)) squared`: two values each read twice.
+fn squares_of_sums(names: (&str, &str)) -> (Graph, u32) {
+    let g = Graph::new();
+    let (a, b) = (g.plane(names.0), g.plane(names.1));
+    let product = g.op("mul", &[a, b]);
+    let twice = g.op("add", &[product, product]);
+    let root = g.store(g.op("mul", &[twice, twice]));
+    (g, root)
+}
+
+#[test]
+fn a_value_read_twice_is_one_local_and_the_names_count_up_in_order() {
+    let (g, root) = squares_of_sums(("a", "b"));
+    let text = kernel_text(g.0, &[root], "k").unwrap();
+    let body = [
+        "    aether::Real value0 = a * b;",
+        "    aether::Real value1 = value0 + value0;",
+        "    y = value1 * value1;",
+    ];
+    for line in body {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+    assert_eq!(text, kernel_text(g.0, &[root], "k").unwrap());
+}
+
+#[test]
+fn a_local_never_takes_the_name_of_a_parameter() {
+    let (g, root) = squares_of_sums(("value0", "b"));
+    let text = kernel_text(g.0, &[root], "k").unwrap();
+    assert!(text.contains("aether::Real value1 = value0 * b;"), "{text}");
+}
+
+#[test]
+fn a_construct_without_an_author_spelling_is_refused_by_the_kernel_and_the_construct() {
+    let g = Graph::new();
+    let root = g.store(g.op("sign", &[g.plane("a")]));
+    let why = kernel_text(g.0, &[root], "k").unwrap_err();
+    assert_eq!(why.kind, RefusalKind::NotWritten);
+    assert!(
+        why.reason.contains("kernel k") && why.reason.contains("sign"),
+        "{}",
+        why.reason
+    );
+}
+
+#[test]
+fn a_barrier_outside_a_group_is_refused_without_partial_text() {
+    let g = Graph::new();
+    let root = g.make("Barrier", "bool", &[], "()");
+    let why = kernel_text(g.0, &[root], "k").unwrap_err();
+    assert!(why.reason.contains("kernel k"), "{}", why.reason);
+}
+
+#[test]
+fn a_vector_computed_by_an_operation_is_one_local_of_the_library_vector_type() {
+    let g = Graph::new();
+    let read = g.make_shaped(
+        "Leaf",
+        "f64",
+        &[3],
+        &[],
+        "(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', 'v'), ('quantity', None), ('wire_index', 0), ('sorted', False), ('axes', ()))",
+    );
+    let gap = g.make_shaped(
+        "Op",
+        "f64",
+        &[3],
+        &[read, read],
+        "(('kind', 'sub'), ('literal', None))",
+    );
+    let root = g.store(g.op("norm", &[gap]));
+    let text = kernel_text(g.0, &[root], "k").unwrap();
+    for line in [
+        "    aether::Item<aether::Real, 3> value0 = v[i].get() - v[i].get();",
+        "    y = value0.norm();",
+        "#include \"aether/view/Item.h\"",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+}

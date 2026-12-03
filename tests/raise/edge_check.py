@@ -38,6 +38,13 @@ def tableEdges(row: Index, inside: Index, table: Table[Scalar], clamped: Mutable
 TWINS = {"tableEdges": tableEdges}
 
 
+def reference(row, inside, table):
+    """What the kernel must write (the oracle: fancy indexing with `np.clip` and the modulus): the
+    table read at `row` clamped, at `row + 1` wrapped and at `inside` as given, and the table's length."""
+    length = len(table)
+    return table[np.clip(row, 0, length - 1)], table[(row + 1) % length], table[inside], length
+
+
 def values_checks() -> list[str]:
     """The built unit on random inputs, against NumPy."""
     row = RNG.integers(-LENGTH, 2 * LENGTH, SIZE, dtype=np.int32)
@@ -46,9 +53,9 @@ def values_checks() -> list[str]:
     clamped, wrapped, raw = (np.zeros(SIZE) for _ in range(3))
     size = np.zeros(SIZE, dtype=np.int64)
     common.raised(out, "tableEdges")(row, inside, table, clamped, wrapped, raw, size)   # planes written are the arrays given
-    same = (np.array_equal(clamped, table[np.clip(row, 0, LENGTH - 1)])
-            and np.array_equal(wrapped, table[(row + 1) % LENGTH]) and np.array_equal(raw, table[inside])
-            and np.all(size == LENGTH))
+    want_clamped, want_wrapped, want_raw, length = reference(row, inside, table)
+    same = (np.array_equal(clamped, want_clamped) and np.array_equal(wrapped, want_wrapped)
+            and np.array_equal(raw, want_raw) and np.all(size == length))
     return [f"tableEdges: {'equal to' if same else 'DIFFERENT from'} the reference"]
 
 

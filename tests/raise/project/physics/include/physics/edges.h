@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include "aether/expr/Assign.h"
+#include "aether/expr/nodes/Constant.h"
 #include "aether/index/SampleIndex.h"
 #include "aether/raise/real.h"
 #include "aether/view/Edge.h"

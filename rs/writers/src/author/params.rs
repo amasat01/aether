@@ -1,0 +1,183 @@
+//! The parameters of an author-form kernel: for each plane, scalar, axis and mask the kernel
+//! touches, the role type an author declares it with, read from the facts the nodes state.
+use super::graph::Graph;
+use crate::ir::door;
+use crate::refuse::Refusal;
+
+/// How a parameter is declared.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Form {
+    /// An axis of the launch: its extent, none when it is known only at run time.
+    Axis(Option<i64>),
+    /// A value per sample, read: the scalar type.
+    PerSample(&'static str),
+    /// A value for the whole run, read: the scalar type.
+    Uniform(&'static str),
+    /// A view of integer indices, read at the sample.
+    IndexView,
+    /// A lookup plane read at a computed index.
+    Table,
+    /// A vector per sample, read or written: its length and whether it is written.
+    VectorView(i64, bool),
+    /// A value per sample, written: the scalar type.
+    Mutable(&'static str),
+    /// A plane updated at a computed index: its element type.
+    Updated(String),
+    /// The mask of finished samples.
+    Terminated,
+}
+
+impl Form {
+    /// Where the parameter sits in the list: axes, then what is read, then what is written.
+    fn rank(&self) -> usize {
+        match self {
+            Form::Axis(_) => 0,
+            Form::PerSample(_)
+            | Form::Uniform(_)
+            | Form::IndexView
+            | Form::Table
+            | Form::VectorView(_, false) => 1,
+            _ => 2,
+        }
+    }
+}
+
+/// One parameter.
+#[derive(Clone, Debug)]
+pub(super) struct Param {
+    /// The name the kernel's planes are bound by.
+    pub name: String,
+    /// How it is declared.
+    pub form: Form,
+}
+
+impl Param {
+    /// The declaration as written in the parameter list.
+    pub fn declaration(&self) -> String {
+        let name = &self.name;
+        match &self.form {
+            Form::Axis(Some(n)) => format!("aether::Axis<{n}> {name}"),
+            Form::Axis(None) => format!("aether::Axis<aether::dyn> {name}"),
+            Form::PerSample(t) => format!("aether::PerSample<{t}> {name}"),
+            Form::Uniform(t) => format!("aether::Uniform<{t}> {name}"),
+            Form::IndexView => format!(
+                "const aether::View<const std::int32_t, aether::extents<aether::dyn>> {name}"
+            ),
+            Form::Table => {
+                format!("const aether::View<const double, aether::extents<aether::dyn>> {name}")
+            }
+            Form::VectorView(n, false) => format!(
+                "const aether::View<const double, aether::extents<{n}, aether::dyn>> {name}"
+            ),
+            Form::VectorView(n, true) => {
+                format!("aether::View<double, aether::extents<{n}, aether::dyn>> {name}")
+            }
+            Form::Mutable(t) => format!("aether::Mutable<{t}> {name}"),
+            Form::Updated(element) => {
+                format!("aether::View<{element}, aether::extents<aether::dyn>> {name}")
+            }
+            Form::Terminated => format!("aether::Terminated {name}"),
+        }
+    }
+}
+
+/// The parameters of the kernel, in declaration order.
+pub(super) struct Params(pub Vec<Param>);
+
+impl Params {
+    /// The parameter named `name`.
+    pub fn find(&self, name: &str) -> Option<&Param> {
+        self.0.iter().find(|p| p.name == name)
+    }
+
+    /// Reads the parameters from the nodes of the kernel, in the order the kernel reaches them,
+    /// axes first, then the planes read, then the planes written.
+    pub fn collect(g: &Graph<'_>) -> Result<Params, Refusal> {
+        let mut found: Vec<Param> = Vec::new();
+        for &node in g.order.iter().filter(|n| !g.companions.contains(n)) {
+            for param in params_of(g, node)? {
+                match found.iter().find(|p| p.name == param.name) {
+                    Some(known) if known.form != param.form => {
+                        return Err(g.refuse(format!(
+                            "the plane {} used in two roles ({:?} and {:?})",
+                            param.name, known.form, param.form
+                        )));
+                    }
+                    Some(_) => {}
+                    None => found.push(param),
+                }
+            }
+        }
+        found.sort_by_key(|p| p.form.rank());
+        Ok(Params(found))
+    }
+}
+
+/// The scalar type an author spells for a value of `dtype`.
+pub(super) fn scalar_type(g: &Graph<'_>, dtype: &str) -> Result<&'static str, Refusal> {
+    match dtype {
+        "f64" => Ok("aether::Real"),
+        "i32" => Ok("aether::Int"),
+        other => Err(g.refuse(format!("a value of type {other}"))),
+    }
+}
+
+/// The parameters one node declares: none for most nodes.
+fn params_of(g: &Graph<'_>, node: u32) -> Result<Vec<Param>, Refusal> {
+    let one = |name: String, form: Form| Ok(vec![Param { name, form }]);
+    match g.class(node)? {
+        "Leaf" => leaf_param(g, node),
+        "Assign" => {
+            let ty = door::ttype_of(g.ctx, node)?;
+            let name = g.text(node, "name")?;
+            match ty.shape.as_slice() {
+                [] => one(name, Form::Mutable(scalar_type(g, &ty.dtype)?)),
+                [n] => one(name, Form::VectorView(*n, true)),
+                _ => Err(g.refuse("a written plane of two component axes")),
+            }
+        }
+        "Update" if g.text(node, "role")? == "scratch" => Ok(Vec::new()),
+        "Update" => {
+            let ty = door::ttype_of(g.ctx, node)?;
+            let element = match ty.dtype.as_str() {
+                "f64" => "double".to_string(),
+                "int32" => "std::int32_t".to_string(),
+                other => return Err(g.refuse(format!("an update of a plane of type {other}"))),
+            };
+            one(g.text(node, "name")?, Form::Updated(element))
+        }
+        "Finish" => one(g.text(node, "name")?, Form::Terminated),
+        "Group" => {
+            let grid = door::field_axes(g.ctx, node, "grid")?;
+            Ok(grid
+                .into_iter()
+                .map(|(name, extent)| Param {
+                    name,
+                    form: Form::Axis(extent),
+                })
+                .collect())
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// The parameter a leaf declares, none for the sample count.
+fn leaf_param(g: &Graph<'_>, node: u32) -> Result<Vec<Param>, Refusal> {
+    let kind = g.text(node, "kind")?;
+    if kind == "nsamples" {
+        return Ok(Vec::new());
+    }
+    let ty = door::ttype_of(g.ctx, node)?;
+    let name = g.text(node, "name")?;
+    let form = match (kind.as_str(), ty.shape.as_slice(), ty.tag.as_deref()) {
+        ("vocab_read", [], None) => Form::PerSample(scalar_type(g, &ty.dtype)?),
+        ("vocab_read", [], Some("index")) if ty.dtype == "int32" => Form::IndexView,
+        ("vocab_read", [n], None) if ty.dtype == "f64" => Form::VectorView(*n, false),
+        ("uniform", [], None) => Form::Uniform(scalar_type(g, &ty.dtype)?),
+        ("table_read", [], None) if ty.dtype == "f64" => Form::Table,
+        // the earlier contents of a written plane are read only to store a component
+        ("prior_read", ..) => return Ok(Vec::new()),
+        _ => return Err(g.refuse(format!("the {kind} leaf {name} of type {}", ty.dtype))),
+    };
+    Ok(vec![Param { name, form }])
+}

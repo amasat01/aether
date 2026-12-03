@@ -245,6 +245,22 @@ public:
         }
     }
 
+    /**
+     * @brief The element of a one-mode view at `index` under an edge rule
+     * (`aether::edge::clamp`, `wrap` or `unchecked`): the rule maps the index
+     * into `[0, extent(0))`, or passes it on the caller's promise that it is
+     * inside. The view is the lookup table the rule indexes.
+     */
+    AETHER_DEVICEHOST()
+    constexpr reference at(
+        int index, std::size_t (*rule)(int, std::size_t)) const
+    {
+        static_assert(Extents::Rank == 1,
+            "View::at(index, rule): only a view of one mode is a table to "
+            "index");
+        return (*this)(rule(index, static_cast<std::size_t>(extent(0))));
+    }
+
     /** @brief A read-only view of the same data (Volatile- and ReadOnly-preserving). */
     AETHER_DEVICEHOST() constexpr View<const T, Extents, Layout, Volatile, ReadOnly> as_const() const
     {

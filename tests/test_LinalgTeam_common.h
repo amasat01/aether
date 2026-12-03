@@ -569,7 +569,9 @@ TEST(LinalgTeamCholesky, AgreesAcrossTeamSizesAndInPlace)
 
 TEST(LinalgTeamCholesky, FactorMatchesTheOneThreadFactorToAFewUlp)
 {
-    // Entry for entry the same arithmetic as `linalg::cholesky`; the compiler may contract the two loops differently.
+    // Entry for entry the same arithmetic as `linalg::cholesky`. A fused multiply-add the compiler forms in one of the two
+    // loops and not in the other moves an entry that is a cancelling sum by several eps of its own size (measured: 8.4 eps at
+    // an entry of size 1e-4), so this file is built with contraction off (tests/CMakeLists.txt) and the two factors round alike.
     constexpr std::size_t N = 32;
     const std::vector<double> a = spdMatrix<double>(N, 81), b = randomVector<double>(N, 82);
     const CholRun<double> r = cholTeam<N>(a, b, 4);

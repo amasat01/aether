@@ -1,0 +1,558 @@
+//! The expressions of an author-form kernel: each node becomes the text an author writes, and a
+//! node read more than once becomes one named local, declared where the loop it varies with
+//! begins.
+use super::graph::Graph;
+use super::params::{scalar_type, Form, Params};
+use crate::ir::door;
+use crate::kind::OpKind;
+use crate::refuse::{fault, Refusal};
+use crate::spell::real_literal;
+use crate::spell::vocabulary::{row, Spelling, ValueClass};
+use crate::spell::Helper;
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+/// Writes the text of one kernel while the statements around it are collected.
+pub(super) struct Emitter<'g> {
+    /// The kernel.
+    pub g: &'g Graph<'g>,
+    /// Its parameters.
+    pub params: &'g Params,
+    /// Every name in use: parameters, locals, carried variables, indices.
+    taken: HashSet<String>,
+    /// The next number of each local's name stem.
+    counters: HashMap<&'static str, usize>,
+    /// The text of each node already written.
+    pub memo: HashMap<u32, String>,
+    /// The loop depth each node varies with.
+    variance: HashMap<u32, usize>,
+    /// The open blocks of statements: the kernel body, then one per open loop.
+    pub blocks: Vec<Vec<String>>,
+    /// The headers the text needs.
+    pub includes: BTreeSet<&'static str>,
+    /// Whether the text names the wide integer unqualified, which needs its using-declaration.
+    pub wide_int: bool,
+    /// The name of the sample index parameter, once the text reads a view at the sample.
+    pub sample_index: Option<String>,
+    /// The name of the group variable, once the group is declared.
+    pub group: Option<String>,
+    /// The variable of each scratch plane of the group.
+    pub scratches: HashMap<u32, String>,
+    /// The variables a loop's carried values live in, by loop node.
+    pub loops: HashMap<u32, Vec<String>>,
+}
+
+/// Removes the parentheses that wrap the whole of `text`.
+pub(super) fn unparen(text: &str) -> &str {
+    let Some(inner) = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) else {
+        return text;
+    };
+    let mut depth = 0usize;
+    for c in inner.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return text,
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    inner
+}
+
+impl<'g> Emitter<'g> {
+    /// An emitter for the kernel `g` with its parameters.
+    pub fn new(g: &'g Graph<'g>, params: &'g Params) -> Self {
+        Emitter {
+            g,
+            params,
+            taken: params.0.iter().map(|p| p.name.clone()).collect(),
+            counters: HashMap::new(),
+            memo: HashMap::new(),
+            variance: HashMap::new(),
+            blocks: vec![Vec::new()],
+            includes: BTreeSet::from(["aether/raise/real.h"]),
+            wide_int: false,
+            sample_index: None,
+            group: None,
+            scratches: HashMap::new(),
+            loops: HashMap::new(),
+        }
+    }
+
+    /// A name that is free, built from `stem` and a number that counts up per stem.
+    pub fn fresh(&mut self, stem: &'static str) -> String {
+        loop {
+            let n = self.counters.entry(stem).or_insert(0);
+            let name = format!("{stem}{n}");
+            *n += 1;
+            if self.taken.insert(name.clone()) {
+                return name;
+            }
+        }
+    }
+
+    /// The name itself when it is free, else a numbered one: the name a variable of the source
+    /// keeps when it can.
+    pub fn claim(&mut self, wanted: &str) -> String {
+        let mut name = wanted.to_string();
+        let mut n = 1;
+        while !self.taken.insert(name.clone()) {
+            name = format!("{wanted}{n}");
+            n += 1;
+        }
+        name
+    }
+
+    /// The sample index parameter's name, claimed on first use.
+    pub fn index(&mut self) -> String {
+        if let Some(name) = &self.sample_index {
+            return name.clone();
+        }
+        let wanted = ["i", "sample", "lane"]
+            .into_iter()
+            .find(|n| !self.taken.contains(*n))
+            .unwrap_or("sample");
+        let name = self.claim(wanted);
+        self.sample_index = Some(name.clone());
+        name
+    }
+
+    /// The group variable.
+    pub fn group_name(&self) -> Result<String, Refusal> {
+        self.group.clone().ok_or_else(|| {
+            fault(format!(
+                "kernel {}: a group value outside a group",
+                self.g.name
+            ))
+        })
+    }
+
+    /// Adds a statement to the block at `depth`.
+    pub fn push(&mut self, depth: usize, line: String) -> Result<(), Refusal> {
+        match self.blocks.get_mut(depth) {
+            Some(block) => {
+                block.push(line);
+                Ok(())
+            }
+            None => Err(fault(format!(
+                "kernel {}: a value of loop depth {depth} read outside its loop",
+                self.g.name
+            ))),
+        }
+    }
+
+    /// The loop depth a node varies with.
+    pub fn variance(&mut self, node: u32) -> Result<usize, Refusal> {
+        self.g.variance(node, &mut self.variance)
+    }
+
+    /// The type an author declares a local of the node's type with.
+    pub fn scalar(&self, node: u32) -> Result<&'static str, Refusal> {
+        scalar_type(self.g, &door::ttype_of(self.g.ctx, node)?.dtype)
+    }
+
+    /// The library's vector or matrix value of the given shape, whose header the text then needs.
+    pub fn item_type(&mut self, shape: &[i64], dtype: &str) -> Result<String, Refusal> {
+        if dtype != "f64" || shape.len() > 2 {
+            return Err(self
+                .g
+                .refuse(format!("a value of shape {shape:?} and type {dtype}")));
+        }
+        self.includes.insert("aether/view/Item.h");
+        self.includes.insert("aether/expr/Operations.h");
+        let extents: Vec<String> = shape.iter().map(ToString::to_string).collect();
+        Ok(format!(
+            "aether::Item<aether::Real, {}>",
+            extents.join(", ")
+        ))
+    }
+
+    /// The text of a node: its expression, or the name of the local that holds it.
+    pub fn expr(&mut self, node: u32) -> Result<String, Refusal> {
+        if let Some(text) = self.memo.get(&node) {
+            return Ok(text.clone());
+        }
+        let text = self.build(node)?;
+        let text = self.local_if_shared(node, text)?;
+        self.memo.insert(node, text.clone());
+        Ok(text)
+    }
+
+    /// The text of an operand: a constant is written bare when `bare` holds, as the author writes
+    /// a literal beside a value.
+    pub fn operand(&mut self, node: u32, bare: bool) -> Result<String, Refusal> {
+        if bare && self.g.class(node)? == "Const" {
+            return self.constant(node, true);
+        }
+        self.expr(node)
+    }
+
+    /// Names a value that is read more than once. A boolean has no type an author declares, so its
+    /// text is written at each read (the IR shares it).
+    fn local_if_shared(&mut self, node: u32, text: String) -> Result<String, Refusal> {
+        let class = self.g.class(node)?;
+        let ty = door::ttype_of(self.g.ctx, node)?;
+        // A vector or matrix computed by an operation is always held by a local: the library's
+        // vector arithmetic is lazy, and only a value held in an `Item` can be read by component.
+        let vector = class == "Op" && !ty.shape.is_empty();
+        let cheap = matches!(
+            class,
+            "Leaf"
+                | "Const"
+                | "LoopIndex"
+                | "LoopCarry"
+                | "LoopValue"
+                | "Update"
+                | "GroupRank"
+                | "GroupSize"
+                | "SampleIndex"
+                | "SamplePosition"
+        );
+        if !vector && (cheap || self.g.uses(node) < 2 || ty.dtype == "bool") {
+            return Ok(text);
+        }
+        let declared = if vector {
+            self.item_type(&ty.shape, &ty.dtype)?
+        } else {
+            self.scalar(node)?.to_string()
+        };
+        let name = self.fresh("value");
+        let depth = self.variance(node)?;
+        self.push(depth, format!("{declared} {name} = {};", unparen(&text)))?;
+        Ok(name)
+    }
+
+    /// The text of a node that is not a local.
+    fn build(&mut self, node: u32) -> Result<String, Refusal> {
+        let class = self.g.class(node)?.to_string();
+        match class.as_str() {
+            "Leaf" => self.leaf(node),
+            "Const" => self.constant(node, false),
+            "Op" => self.op(node),
+            "Select" => self.select(node),
+            "At" => self.at(node),
+            "AxisExtent" => self.axis_extent(node),
+            "SampleIndex" => self.small("sampleIndex"),
+            "SamplePosition" => self.small("samplePosition"),
+            "GroupRank" => Ok(format!("{}.rank()", self.group_name()?)),
+            "GroupSize" => Ok(format!("{}.size()", self.group_name()?)),
+            "GroupReduce" => self.group_reduce(node),
+            "GroupScan" => self.group_scan(node),
+            "ReduceSamples" => self.reduce_samples(node),
+            "LoopValue" => self.loop_value(node),
+            "Update" => self.update_value(node),
+            "LoopIndex" | "LoopCarry" => Err(fault(format!(
+                "kernel {}: node {node} of class {class} is read outside its loop",
+                self.g.name
+            ))),
+            other => Err(self.g.refuse(format!("the {other} node"))),
+        }
+    }
+
+    /// A value of the launch: the call that reads it.
+    fn small(&mut self, function: &str) -> Result<String, Refusal> {
+        self.includes.insert("aether/index/Sample.h");
+        Ok(format!("aether::{function}()"))
+    }
+
+    /// A leaf read as a value: a scalar plane, an axis-free uniform, or the sample count.
+    fn leaf(&mut self, node: u32) -> Result<String, Refusal> {
+        let kind = self.g.text(node, "kind")?;
+        if kind == "nsamples" {
+            return self.small("sampleCount");
+        }
+        let name = self.g.text(node, "name")?;
+        match self.params.find(&name).map(|p| &p.form) {
+            Some(Form::PerSample(_) | Form::Uniform(_)) => Ok(name),
+            Some(Form::VectorView(_, false)) => {
+                self.includes.insert("aether/view/Item.h");
+                Ok(format!("{name}[{}].get()", self.index()))
+            }
+            _ => Err(self
+                .g
+                .refuse(format!("the plane {name} read as a whole value"))),
+        }
+    }
+
+    /// A number: wrapped in its scalar type, or bare as a literal beside a value.
+    pub fn constant(&self, node: u32, bare: bool) -> Result<String, Refusal> {
+        let dtype = door::ttype_of(self.g.ctx, node)?.dtype;
+        let literal = match door::field_scalar(self.g.ctx, node, "literal")? {
+            door::Scalar::Real(v) => (dtype == "f64").then(|| real_literal(v)),
+            door::Scalar::Int(v) => match dtype.as_str() {
+                "f64" => Some(real_literal(v as f64)),
+                "i32" => Some(v.to_string()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(literal) = literal else {
+            return Err(self.g.refuse(format!("a constant of type {dtype}")));
+        };
+        Ok(if bare {
+            literal
+        } else {
+            format!("{}({literal})", scalar_type(self.g, &dtype)?)
+        })
+    }
+
+    /// An operation of the vocabulary table, or one of the few that need a view.
+    fn op(&mut self, node: u32) -> Result<String, Refusal> {
+        let kind = OpKind::of(self.g.ctx, node)?;
+        let operands = self.g.operands(node)?;
+        match kind {
+            OpKind::Cast => self.cast(node, operands[0]),
+            OpKind::Component => self.component(node, operands[0]),
+            OpKind::ComponentAt => {
+                let place = self.operand(operands[1], true)?;
+                let at = format!("at({})", unparen(&place));
+                self.vector_element(operands[0], &at)
+            }
+            OpKind::Vec => self.vec(node, &operands),
+            OpKind::Dot | OpKind::Cross | OpKind::Norm | OpKind::Outer => {
+                self.vector_product(kind, &operands)
+            }
+            OpKind::SetComponentAt => Err(self
+                .g
+                .refuse("a vector value outside a store of its components")),
+            _ => self.scalar_op(kind, &operands),
+        }
+    }
+
+    /// A component of a vector or a matrix: a read of the plane at the sample when the vector is
+    /// a plane's, else of the local that holds it.
+    fn component(&mut self, node: u32, vector: u32) -> Result<String, Refusal> {
+        // a vector's position is one integer, a matrix's a tuple
+        let at = if door::ttype_of(self.g.ctx, vector)?.shape.len() == 1 {
+            vec![self.g.int(node, "literal")?]
+        } else {
+            door::field_ints(self.g.ctx, node, "literal")?.unwrap_or_default()
+        };
+        let at: Vec<String> = at.iter().map(ToString::to_string).collect();
+        if self.g.class(vector)? == "Leaf" {
+            return self.vector_element(vector, &format!("eval<{}>()", at.join(", ")));
+        }
+        let held = self.expr(vector)?;
+        Ok(format!("{held}.get<{}>()", at.join(", ")))
+    }
+
+    /// A vector built from its components.
+    fn vec(&mut self, node: u32, parts: &[u32]) -> Result<String, Refusal> {
+        let ty = door::ttype_of(self.g.ctx, node)?;
+        let declared = self.item_type(&ty.shape, &ty.dtype)?;
+        let mut texts = Vec::new();
+        for &part in parts {
+            texts.push(unparen(&self.operand(part, true)?).to_string());
+        }
+        Ok(format!("{declared}{{{}}}", texts.join(", ")))
+    }
+
+    /// The dot, cross or outer product of two vectors, or the length of one.
+    fn vector_product(&mut self, kind: OpKind, operands: &[u32]) -> Result<String, Refusal> {
+        let first = self.expr(operands[0])?;
+        let second = match operands.get(1) {
+            Some(&node) => Some(self.expr(node)?),
+            None => None,
+        };
+        self.includes.insert("aether/expr/Operations.h");
+        Ok(match (kind, second) {
+            (OpKind::Dot, Some(other)) => format!("{first}.dot({other})"),
+            (OpKind::Norm, None) => format!("{first}.norm()"),
+            (OpKind::Cross, Some(other)) => {
+                self.includes.insert("aether/expr/nodes/Geometric.h");
+                format!("{first}.cross({other})")
+            }
+            (_, Some(other)) => {
+                self.includes.insert("aether/expr/nodes/Product.h");
+                format!("aether::outer({first}, {other})")
+            }
+            (_, None) => return Err(fault("a product of vectors without its second operand")),
+        })
+    }
+
+    /// A component of a vector plane at the sample: `plane[i].<access>`.
+    fn vector_element(&mut self, leaf: u32, access: &str) -> Result<String, Refusal> {
+        if self.g.class(leaf)? != "Leaf" {
+            return Err(self.g.refuse("a component of a vector expression"));
+        }
+        let name = self.g.text(leaf, "name")?;
+        if !matches!(
+            self.params.find(&name).map(|p| &p.form),
+            Some(Form::VectorView(_, _))
+        ) {
+            return Err(self.g.refuse(format!("a component of the plane {name}")));
+        }
+        Ok(format!("{name}[{}].{access}", self.index()))
+    }
+
+    /// A conversion: an index read from a view is the element read of the view.
+    fn cast(&mut self, node: u32, operand: u32) -> Result<String, Refusal> {
+        let target = self.g.text(node, "literal")?;
+        let leaf = self.g.class(operand)? == "Leaf";
+        if target == "i32" && leaf && self.g.text(operand, "kind")? == "vocab_read" {
+            let name = self.g.text(operand, "name")?;
+            if matches!(
+                self.params.find(&name).map(|p| &p.form),
+                Some(Form::IndexView)
+            ) {
+                return Ok(format!("{name}[{}].eval<>()", self.index()));
+            }
+        }
+        Err(self.g.refuse(format!("a conversion to {target}")))
+    }
+
+    /// An operation spelled by a row of the vocabulary table.
+    fn scalar_op(&mut self, kind: OpKind, operands: &[u32]) -> Result<String, Refusal> {
+        let dtype = door::ttype_of(self.g.ctx, operands[0])?.dtype;
+        let Some(found) = row(kind, operands.len(), ValueClass::of(&dtype)) else {
+            return Err(self.g.refuse(format!("the operation {kind}")));
+        };
+        let mut bare = false;
+        match found.spelling {
+            Spelling::Infix(_) | Spelling::Prefix(_) | Spelling::Call(_) => {
+                bare = true;
+                if matches!(found.spelling, Spelling::Call(_)) {
+                    self.includes.insert("aether/math/math.h");
+                }
+            }
+            Spelling::Helper(text) if found.helper == Some(Helper::Integers) => {
+                self.includes.insert("aether/integer/integer.h");
+                // the table spells the wide integer's helpers over the unqualified `Int`
+                self.wide_int |= text.contains("<Int>");
+            }
+            _ => return Err(self.g.refuse(format!("the operation {kind}"))),
+        }
+        // a literal needs a value beside it to be read as one
+        let mut all_const = true;
+        for &operand in operands {
+            all_const &= self.g.class(operand)? == "Const";
+        }
+        let mut args = Vec::new();
+        for &operand in operands {
+            args.push(self.operand(operand, bare && !all_const)?);
+        }
+        if matches!(found.spelling, Spelling::Call(_) | Spelling::Helper(_)) {
+            args = args.iter().map(|a| unparen(a).to_string()).collect();
+        }
+        found.apply(&args)
+    }
+
+    /// A choice between two values by a condition.
+    fn select(&mut self, node: u32) -> Result<String, Refusal> {
+        let operands = self.g.operands(node)?;
+        let condition = self.expr(operands[0])?;
+        let then = self.expr(operands[1])?;
+        let otherwise = self.expr(operands[2])?;
+        Ok(format!("({} ? {then} : {otherwise})", unparen(&condition)))
+    }
+
+    /// A read of a lookup plane or a scratch plane at a computed index under an edge rule.
+    fn at(&mut self, node: u32) -> Result<String, Refusal> {
+        let operands = self.g.operands(node)?;
+        let edge = self.g.text(node, "edge")?;
+        let place = self.operand(operands[1], true)?;
+        let place = unparen(&place).to_string();
+        let source = if self.g.class(operands[0])? == "Scratch" {
+            let variable = self.scratches.get(&operands[0]).cloned();
+            variable.ok_or_else(|| fault("a scratch plane read before its declaration"))?
+        } else {
+            self.g.text(operands[0], "name")?
+        };
+        let scratch = self.scratches.contains_key(&operands[0]);
+        match (edge.as_str(), scratch) {
+            ("clamp", true) => Ok(format!("{source}[{place}]")),
+            ("clamp", false) => Ok(format!("{source}({place})")),
+            ("wrap" | "unchecked", _) => {
+                self.includes.insert("aether/view/Edge.h");
+                Ok(format!("{source}.at({place}, aether::edge::{edge})"))
+            }
+            _ => Err(self.g.refuse(format!("the edge rule {edge}"))),
+        }
+    }
+
+    /// The extent of a lookup plane.
+    fn axis_extent(&mut self, node: u32) -> Result<String, Refusal> {
+        let operands = self.g.operands(node)?;
+        let name = self.g.text(operands[0], "name")?;
+        Ok(format!("{name}.extent({})", self.g.int(node, "axis")?))
+    }
+
+    /// A reduction over the lanes of the group.
+    fn group_reduce(&mut self, node: u32) -> Result<String, Refusal> {
+        let (op, order) = (self.g.text(node, "op")?, self.g.text(node, "order")?);
+        let operand = self.expr(self.g.operands(node)?[0])?;
+        let group = self.group_name()?;
+        match (op.as_str(), order.as_str()) {
+            ("sum", "lane") => Ok(format!(
+                "{group}.sum({}, aether::order::lane)",
+                unparen(&operand)
+            )),
+            ("sum" | "min" | "max" | "any" | "all", "tree") => {
+                Ok(format!("{group}.{op}({})", unparen(&operand)))
+            }
+            _ => Err(self
+                .g
+                .refuse(format!("the group reduction {op} in {order} order"))),
+        }
+    }
+
+    /// A running sum over the lanes of the group.
+    fn group_scan(&mut self, node: u32) -> Result<String, Refusal> {
+        let operand = self.expr(self.g.operands(node)?[0])?;
+        let group = self.group_name()?;
+        let inclusive = door::field_flag(self.g.ctx, node, "inclusive")?.unwrap_or(true);
+        if self.g.text(node, "op")? != "sum" {
+            return Err(self.g.refuse("a group scan that is not a sum"));
+        }
+        Ok(if inclusive {
+            format!("{group}.scan({})", unparen(&operand))
+        } else {
+            format!("{group}.scan({}, aether::exclusive)", unparen(&operand))
+        })
+    }
+
+    /// A reduction over all the samples under a contract; the mean is the sum of each value over
+    /// the count.
+    fn reduce_samples(&mut self, node: u32) -> Result<String, Refusal> {
+        self.includes.insert("aether/accum/SampleReduce.h");
+        let (op, contract) = (self.g.text(node, "op")?, self.g.text(node, "contract")?);
+        let kept = door::field_node_list(self.g.ctx, node, "kept")?.unwrap_or_default();
+        let keyed = door::field_scalar(self.g.ctx, node, "key")? != door::Scalar::Absent;
+        if keyed || !kept.is_empty() {
+            return Err(self.g.refuse("a reduction over the samples by key"));
+        }
+        let value = self.g.operands(node)?[0];
+        if let Some(mean_of) = self.mean_operand(value, &op, &contract)? {
+            return Ok(format!("aether::mean({})", unparen(&self.expr(mean_of)?)));
+        }
+        let text = self.expr(value)?;
+        let text = unparen(&text);
+        match (op.as_str(), contract.as_str()) {
+            ("sum", "auto") | ("min" | "max", "auto") => Ok(format!("aether::{op}({text})")),
+            ("sum", "ordered" | "compensated") => {
+                Ok(format!("aether::sum({text}, aether::contract::{contract})"))
+            }
+            _ => Err(self
+                .g
+                .refuse(format!("the {op} over the samples under {contract}"))),
+        }
+    }
+
+    /// The value whose mean a sum over the samples is: the sum of that value over the count.
+    fn mean_operand(&self, value: u32, op: &str, contract: &str) -> Result<Option<u32>, Refusal> {
+        if op != "sum"
+            || contract != "auto"
+            || OpKind::of_op(self.g.ctx, value)? != Some(OpKind::Div)
+        {
+            return Ok(None);
+        }
+        let parts = self.g.operands(value)?;
+        let count = parts[1];
+        let converted = OpKind::of_op(self.g.ctx, count)? == Some(OpKind::Cast)
+            && self.g.text(count, "literal")? == "f64";
+        let of_count = converted && {
+            let inner = self.g.operands(count)?[0];
+            self.g.class(inner)? == "Leaf" && self.g.text(inner, "kind")? == "nsamples"
+        };
+        Ok(of_count.then_some(parts[0]))
+    }
+}

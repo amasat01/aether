@@ -1,0 +1,85 @@
+#!/bin/sh
+# Round trip: every kernel run.sh raises is written back as author-form C++ by the writers, raised
+# again, and the digest of the second IR must equal the digest of the first.
+#
+# needs   CXX, RAPTOR_IR, PYTHON, cargo (as run.sh), and a run of run.sh first: its raised
+#         documents under out/ are the first IRs
+# output  one line per kernel (same, different, or refused: <reason>), the counts, and
+#         ROUND TRIP OK when no kernel is different
+cd "$(dirname "$0")" || exit 2
+: "${CXX:?set CXX to a C++20 compiler}" "${RAPTOR_IR:?set RAPTOR_IR to a raptor checkout with a built libraptor_ir.a}"
+: "${PYTHON:?set PYTHON to an interpreter that imports hawk with a cpu backend}"
+here=$(pwd)
+aether=$(cd ../.. && pwd)
+raise=$aether/rs/raise/target/release/raise
+writer=$aether/rs/writers/target/release/examples/author_text
+trips=out/round_trip
+rm -rf "$trips" && mkdir -p "$trips"
+link=""; for word in ${LDLIBS:-}; do link="$link --link $word"; done
+
+(cd "$aether/rs/writers" && RAPTOR_IR_LIB="$RAPTOR_IR/target/release/libraptor_ir.a" cargo build --release --example author_text) \
+    > "$trips/build.log" 2>&1 || { echo "the author writer does not build: see $trips/build.log"; exit 1; }
+
+# the kernels run.sh raises, by their unqualified names
+kernels=$(grep -o -e '--kernel physics::[A-Za-z]*' run.sh | sed 's/--kernel physics:://' | sort -u)
+pairs=$trips/pairs.txt; : > "$pairs"; : > "$trips/refused.txt"
+covered=0; refused=0
+for name in $kernels; do
+    first=$(ls out/*/physics_$name.ir 2>/dev/null | head -1)
+    if [ -z "$first" ]; then echo "$name: different (no first IR: run run.sh first)"; refused=$((refused + 1)); continue; fi
+    mkdir -p "$trips/$name"
+    if ! "$writer" "$trips/$name" "$name" "$first" > "$trips/$name/write.log" 2>&1; then
+        reason=$(sed -n 's/^refused: //p' "$trips/$name/write.log")
+        echo "$name: refused: ${reason:-the writer failed, see $trips/$name/write.log}"
+        echo "$name $reason" >> "$trips/refused.txt"; refused=$((refused + 1)); continue
+    fi
+    # the text is wrapped in a namespace so the driver can name it; its includes stay at the top
+    {
+        grep '^#' "$trips/$name/$name.h"
+        echo; echo "namespace roundtrip {"
+        grep -v '^#' "$trips/$name/$name.h"
+        echo "} // namespace roundtrip"
+    } > "$trips/$name/source.h"
+    if $raise --entry "$trips/$name/source.h" --kernel "roundtrip::$name" --root "$trips/$name" \
+        --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out "$trips/$name/again" $link \
+        > "$trips/$name/raise.log" 2>&1; then
+        echo "$name $first $trips/$name/again/roundtrip_$name.ir" >> "$pairs"
+    else
+        echo "$name: different (the written text does not raise: see $trips/$name/raise.log)"
+        echo "$name raise-failed" >> "$trips/different.txt"
+    fi
+done
+
+"$PYTHON" round_trip_digest.py "$pairs" > "$trips/digests.txt" 2> "$trips/digests.err" \
+    || { echo "the digest judge failed: see $trips/digests.err"; exit 1; }
+while read -r name verdict; do
+    echo "$name: $verdict"
+    if [ "$verdict" = different ]; then echo "$name digest" >> "$trips/different.txt"; else covered=$((covered + 1)); fi
+done < "$trips/digests.txt"
+# The value rows: the existing checks of a math kernel set and of the group kernels, run on the
+# SECOND documents (copied under the names the checks read); each check compares the unit hawk
+# builds from them with its NumPy reference and the digest with the hawk-authored twin.
+value_row() {
+    script=$1; kernel_names=$2; expect=$3
+    folder=$trips/value_${script%.py}; mkdir -p "$folder"
+    for kernel in $kernel_names; do
+        for suffix in ir planes; do cp "$trips/$kernel/again/roundtrip_$kernel.$suffix" "$folder/physics_$kernel.$suffix" || return 1; done
+    done
+    sed "s|^out = .*|out = pathlib.Path(\"$here/$folder\")|" "$script" > "$trips/$script"
+    PYTHONPATH="$here:${PYTHONPATH:-}" "$PYTHON" "$trips/$script" > "$folder/values.log" 2>&1 || return 1
+    [ "$(grep -c 'equal True$' "$folder/values.log")" = "$expect" ]
+}
+value_red=0
+if value_row scalar_check.py "mathUnary mathRounding mathBinary mathFlags integerHelpers" 5; then
+    echo "VALUE math kernels on the second IR: equal to their references (scalar_check.py)"
+else value_red=$((value_red + 1)); echo "VALUE math kernels on the second IR: RED (see $trips/value_scalar_check/values.log)"; fi
+if value_row group_check.py "groupTotal groupRunning groupBefore groupRing groupRows groupKeyed" 6; then
+    echo "VALUE group kernels on the second IR: equal to their references (group_check.py)"
+else value_red=$((value_red + 1)); echo "VALUE group kernels on the second IR: RED (see $trips/value_group_check/values.log)"; fi
+
+different=0; [ -f "$trips/different.txt" ] && different=$(wc -l < "$trips/different.txt" | tr -d ' ')
+echo "covered $covered, refused $refused, different $different"
+if [ "$refused" != 0 ]; then
+    echo "refused by construct:"; sed 's/^[A-Za-z]* //' "$trips/refused.txt" | sort | uniq -c
+fi
+if [ "$different" = 0 ] && [ "$value_red" = 0 ]; then echo "ROUND TRIP OK"; else echo "ROUND TRIP RED"; exit 1; fi

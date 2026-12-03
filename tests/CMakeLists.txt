@@ -75,6 +75,21 @@ else()
   endif()
 endif()
 
+# test_LinalgTeam.{cpp,cu} compares the team factorizations entry for entry
+# with the one-thread functions that run the same arithmetic. A fused
+# multiply-add formed in the loop of one and not of the other moves an entry
+# that is a cancelling sum by several eps of its own size, so the claim holds
+# only with contraction off, as for test_PacketExpr above.
+if (AETHER_CPP_MODE)
+  if (EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/test_LinalgTeam.cpp)
+    set_source_files_properties(test_LinalgTeam.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  endif()
+else()
+  if (EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/test_LinalgTeam.cu)
+    set_source_files_properties(test_LinalgTeam.cu PROPERTIES COMPILE_OPTIONS "-Xcompiler=-ffp-contract=off;-fmad=false")
+  endif()
+endif()
+
 # test_Bundle.{cpp,cu} compares the bundle/DeviceBundle path against the
 # scalar path for bit-identity, same trap as test_PacketExpr above — the
 # quat-sandwich chain (QuatMul/QuatConj Hamilton products, sums-of-products)

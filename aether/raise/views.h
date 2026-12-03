@@ -16,6 +16,7 @@
  * used.
  */
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -23,18 +24,12 @@
 #include <utility>
 #include <vector>
 
+#include "aether/layout/Extents.h"
+#include "aether/raise/item.h"
 #include "aether/raise/real.h"
 #include "aether/view/Edge.h"
 
 namespace aether {
-
-/** @brief The runtime-extent marker of `extents`. */
-inline constexpr std::size_t dyn = static_cast<std::size_t>(-1);
-
-/** @brief The extents of a view: the element's static modes, then the sample
- * mode (`dyn`). */
-template<std::size_t... Es>
-struct extents { };
 
 /** @brief Layouts of a view; the trace arm does not tell them apart. */
 struct layout_right { };
@@ -91,6 +86,19 @@ struct Element<std::int32_t> {
     static constexpr const char* dtype = "int32";
     static constexpr const char* tag   = "index";
 };
+
+/** @brief The traced item a view's element reads as: the static modes before
+ * the sample mode. */
+template<class E, class Modes>
+struct ElementItemOf;
+template<std::size_t... Es, std::size_t... Is>
+struct ElementItemOf<extents<Es...>, std::index_sequence<Is...>> {
+    static constexpr std::array<std::size_t, sizeof...(Es)> all{ Es... };
+    using type = Item<Real, all[Is]...>;
+};
+template<class E>
+using ElementItem =
+    typename ElementItemOf<E, std::make_index_sequence<E::Rank - 1>>::type;
 
 /** @brief The static modes before the sample mode. */
 template<class E>
@@ -514,8 +522,16 @@ public:
     {
     }
 
-    /** @brief The element, for a scalar element. */
-    Value get() const { return read(plane_.sampleLeaf()); }
+    /** @brief The element: a scalar, or the `Item` of a vector element. */
+    auto get() const
+    {
+        if constexpr (std::remove_const_t<V>::element_extents::Rank == 1)
+            return read(plane_.sampleLeaf());
+        else
+            return trace::planes::ElementItem<
+                typename std::remove_const_t<V>::element_extents>(
+                plane_.sampleLeaf());
+    }
     /** @brief Component `K...` of a vector element. */
     template<std::size_t... Ks>
     Value eval() const

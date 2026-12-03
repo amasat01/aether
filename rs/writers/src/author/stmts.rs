@@ -1,0 +1,428 @@
+//! The statements of an author-form kernel: stores to the planes, updates, the mask, the group
+//! and its body, loops, and the stores of a vector's components.
+use super::emit::{unparen, Emitter};
+use super::params::Form;
+use crate::ir::door::{self, Scalar};
+use crate::kind::OpKind;
+use crate::refuse::{fault, Refusal};
+
+/// The lines of a nested block, indented one level.
+fn indented(lines: Vec<String>) -> Vec<String> {
+    lines.into_iter().map(|l| format!("    {l}")).collect()
+}
+
+impl Emitter<'_> {
+    /// Writes the statements of the roots, in the order the kernel states them.
+    pub fn roots(&mut self, roots: &[u32]) -> Result<(), Refusal> {
+        for &root in roots {
+            if self.g.companions.contains(&root) {
+                continue;
+            }
+            if self.g.class(root)? == "Group" && roots.len() > 1 {
+                return Err(self.g.refuse("a statement beside a group"));
+            }
+            self.statement(root)?;
+        }
+        Ok(())
+    }
+
+    /// One statement of the kernel body, written into the open block.
+    fn statement(&mut self, node: u32) -> Result<(), Refusal> {
+        let depth = self.blocks.len() - 1;
+        let class = self.g.class(node)?.to_string();
+        let lines = match class.as_str() {
+            "Assign" => self.assign(node)?,
+            "Update" if self.g.text(node, "role")? == "scratch" => self.scratch_store(node)?,
+            "Update" => self.update_statement(node)?,
+            "Finish" => {
+                let condition = self.expr(self.g.operands(node)?[0])?;
+                vec![format!(
+                    "{} = {};",
+                    self.g.text(node, "name")?,
+                    unparen(&condition)
+                )]
+            }
+            "Barrier" => vec![format!("{}.barrier();", self.group_name()?)],
+            "Group" => return self.group(node),
+            other => return Err(self.g.refuse(format!("the {other} statement"))),
+        };
+        for line in lines {
+            self.push(depth, line)?;
+        }
+        Ok(())
+    }
+
+    /// A store of a value into a written plane at the sample.
+    fn assign(&mut self, node: u32) -> Result<Vec<String>, Refusal> {
+        let name = self.g.text(node, "name")?;
+        let value = self.g.operands(node)?[0];
+        if matches!(
+            self.params.find(&name).map(|p| &p.form),
+            Some(Form::VectorView(..))
+        ) {
+            return self.vector_stores(&name, value);
+        }
+        let text = self.expr(value)?;
+        Ok(vec![format!("{name} = {};", unparen(&text))])
+    }
+
+    /// The stores of a vector plane's components, under the branch that guards them if any.
+    fn vector_stores(&mut self, name: &str, value: u32) -> Result<Vec<String>, Refusal> {
+        if self.g.class(value)? != "Select" {
+            return self.component_stores(name, value);
+        }
+        let parts = self.g.operands(value)?;
+        if !self.is_prior(parts[2], name)? {
+            return Err(self
+                .g
+                .refuse(format!("a choice between vectors for the plane {name}")));
+        }
+        let condition = self.expr(parts[0])?;
+        let stores = self.component_stores(name, parts[1])?;
+        let mut lines = vec![format!("if ({}) {{", unparen(&condition))];
+        lines.extend(indented(stores));
+        lines.push("}".into());
+        Ok(lines)
+    }
+
+    /// Whether the node reads the earlier contents of the plane `name`.
+    fn is_prior(&self, node: u32, name: &str) -> Result<bool, Refusal> {
+        Ok(self.g.class(node)? == "Leaf"
+            && self.g.text(node, "kind")? == "prior_read"
+            && self.g.text(node, "name")? == name)
+    }
+
+    /// One store per component set in the chain of `set_component_at` over a zero vector or the
+    /// plane's earlier contents.
+    fn component_stores(&mut self, name: &str, value: u32) -> Result<Vec<String>, Refusal> {
+        let mut sets = Vec::new();
+        let mut at = value;
+        while OpKind::of_op(self.g.ctx, at)? == Some(OpKind::SetComponentAt) {
+            let parts = self.g.operands(at)?;
+            sets.push((parts[1], parts[2]));
+            at = parts[0];
+        }
+        if sets.is_empty() || !(self.is_prior(at, name)? || self.is_zero_vector(at)?) {
+            return Err(self
+                .g
+                .refuse(format!("a vector value for the plane {name}")));
+        }
+        let mut lines = Vec::new();
+        for (place, value) in sets.into_iter().rev() {
+            let place = self.operand(place, true)?;
+            let text = self.expr(value)?;
+            lines.push(format!(
+                "{name}[{}].at({place}) = {};",
+                self.index(),
+                unparen(&text)
+            ));
+        }
+        Ok(lines)
+    }
+
+    /// Whether the node is the vector of zeros a written plane starts from.
+    fn is_zero_vector(&self, node: u32) -> Result<bool, Refusal> {
+        if OpKind::of_op(self.g.ctx, node)? != Some(OpKind::Vec) {
+            return Ok(false);
+        }
+        for part in self.g.operands(node)? {
+            let zero = self.g.class(part)? == "Const"
+                && door::field_scalar(self.g.ctx, part, "literal")?.same_value(&Scalar::Real(0.0));
+            if !zero {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The value an update's operand carries: the conversion to the plane's element type that the
+    /// library adds itself is not written.
+    fn update_value_text(&mut self, node: u32, plane_type: &str) -> Result<String, Refusal> {
+        let converted = OpKind::of_op(self.g.ctx, node)? == Some(OpKind::Cast)
+            && self.g.text(node, "literal")? == plane_type;
+        let inner = if converted {
+            self.g.operands(node)?[0]
+        } else {
+            node
+        };
+        self.operand(inner, true)
+    }
+
+    /// The call or assignment of an update of a plane, without its closing semicolon.
+    fn update_text(&mut self, node: u32) -> Result<String, Refusal> {
+        let name = self.g.text(node, "name")?;
+        let (op, summation) = (self.g.text(node, "op")?, self.g.text(node, "summation")?);
+        let order = self.g.text(node, "order")?;
+        let returns_old = door::field_flag(self.g.ctx, node, "returns_old")?.unwrap_or(false);
+        let unusual = self.g.text(node, "conflict")? != "unique"
+            || self.g.text(node, "edge")? != "unchecked"
+            || door::field_scalar(self.g.ctx, node, "reduced")? != Scalar::Absent;
+        if unusual {
+            return Err(self.g.refuse(format!(
+                "the update of {name} with a conflict, edge or reduction rule"
+            )));
+        }
+        let plane_type = door::ttype_of(self.g.ctx, node)?.dtype;
+        let operands = self.g.operands(node)?;
+        let (place, values) = operands
+            .split_last()
+            .ok_or_else(|| fault("an update without a place"))?;
+        let place = self.operand(*place, true)?;
+        let place = unparen(&place).to_string();
+        let mut texts = Vec::new();
+        for &value in values {
+            texts.push(self.update_value_text(value, &plane_type)?);
+        }
+        let slot = format!("{name}({place})");
+        let atomic = |function: &str| format!("aether::accum::atomic::{function}({slot}, ");
+        Ok(
+            match (op.as_str(), summation.as_str(), order.as_str(), returns_old) {
+                ("store", "auto", "any", false) => format!("{slot} = {}", texts[0]),
+                ("add", "plain", "any", false) => format!("{slot} += {}", texts[0]),
+                ("add", "compensated", "any", false) => {
+                    self.includes.insert("aether/accum/Scatter.h");
+                    format!("aether::scatter({name})[{place}] += {}", texts[0])
+                }
+                ("add", "auto", "lane", false) => {
+                    self.includes.insert("aether/accum/Scatter.h");
+                    format!(
+                        "aether::scatter({name}, aether::contract::ordered)[{place}] += {}",
+                        texts[0]
+                    )
+                }
+                ("add", "plain", "any", true) => self.atomic_call(&atomic("fetchAddAt"), &texts),
+                ("min", "auto", "any", false) => self.atomic_call(&atomic("minAt"), &texts),
+                ("max", "auto", "any", false) => self.atomic_call(&atomic("maxAt"), &texts),
+                ("and", "auto", "any", false) => self.atomic_call(&atomic("andAt"), &texts),
+                ("xor", "auto", "any", false) => self.atomic_call(&atomic("xorAt"), &texts),
+                ("exchange", "auto", "any", true) => {
+                    self.atomic_call(&atomic("exchangeAt"), &texts)
+                }
+                ("compare_exchange", "auto", "any", true) => {
+                    // the library records the desired value first and the expected value second
+                    let swapped = [texts[1].clone(), texts[0].clone()];
+                    self.atomic_call(&atomic("compareExchangeAt"), &swapped)
+                }
+                _ => {
+                    return Err(self.g.refuse(format!(
+                        "the update {op} of {name} ({summation} sums, {order} order)"
+                    )))
+                }
+            },
+        )
+    }
+
+    /// An atomic call over the slot with the operand texts, noting its header.
+    fn atomic_call(&mut self, head: &str, texts: &[String]) -> String {
+        self.includes.insert("aether/accum/ElementAtomic.h");
+        format!("{head}{})", texts.join(", "))
+    }
+
+    /// An update that stands as a statement.
+    fn update_statement(&mut self, node: u32) -> Result<Vec<String>, Refusal> {
+        if door::field_flag(self.g.ctx, node, "returns_old")? == Some(true) {
+            self.expr(node)?;
+            return Ok(Vec::new());
+        }
+        Ok(vec![format!("{};", self.update_text(node)?)])
+    }
+
+    /// An update whose old value is read: one local, written where the update happens.
+    pub fn update_value(&mut self, node: u32) -> Result<String, Refusal> {
+        let text = self.update_text(node)?;
+        let ty = self.scalar(node)?;
+        let name = self.fresh("old");
+        let depth = self.blocks.len() - 1;
+        self.push(depth, format!("{ty} {name} = {text};"))?;
+        Ok(name)
+    }
+
+    /// A store into a scratch plane of the group at a place.
+    fn scratch_store(&mut self, node: u32) -> Result<Vec<String>, Refusal> {
+        let parts = self.g.operands(node)?;
+        let name = self.g.text(node, "name")?;
+        let variable = self.scratch_variable(&name)?;
+        let place = self.operand(parts[1], true)?;
+        let value = self.expr(parts[0])?;
+        Ok(vec![format!(
+            "{variable}[{}] = {};",
+            unparen(&place),
+            unparen(&value)
+        )])
+    }
+
+    /// The variable of the scratch plane named `name`.
+    fn scratch_variable(&self, name: &str) -> Result<String, Refusal> {
+        for (&node, variable) in &self.scratches {
+            if self.g.text(node, "name")? == name {
+                return Ok(variable.clone());
+            }
+        }
+        Err(fault(format!(
+            "kernel {}: the scratch plane {name} is not declared",
+            self.g.name
+        )))
+    }
+
+    /// The group: its declaration first, then its scratch planes, then its body.
+    fn group(&mut self, node: u32) -> Result<(), Refusal> {
+        self.includes.insert("aether/group/Group.h");
+        let variable = self.claim("g");
+        self.group = Some(variable.clone());
+        let membership = self.membership(node)?;
+        self.push(
+            0,
+            format!("aether::Group {variable} = aether::group({membership});"),
+        )?;
+        for scratch in door::field_node_list(self.g.ctx, node, "scratch")?.unwrap_or_default() {
+            let name = self.g.text(scratch, "name")?;
+            let ty = self.scalar(scratch)?;
+            let local = self.claim(&name);
+            self.scratches.insert(scratch, local.clone());
+            self.push(
+                0,
+                format!("auto {local} = {variable}.scratch<{ty}>(\"{name}\");"),
+            )?;
+        }
+        for sink in door::field_node_list(self.g.ctx, node, "body_sinks")?.unwrap_or_default() {
+            self.statement(sink)?;
+        }
+        Ok(())
+    }
+
+    /// The membership of a group as the call that names it.
+    fn membership(&mut self, node: u32) -> Result<String, Refusal> {
+        match self.g.text(node, "membership")?.as_str() {
+            "count" => Ok(format!("aether::lanes({})", self.g.int(node, "count")?)),
+            "axes" => {
+                let axes = door::field_names(self.g.ctx, node, "axes")?.unwrap_or_default();
+                Ok(format!("aether::over({})", axes.join(", ")))
+            }
+            "key" => {
+                let key = self.g.operands(node)?[0];
+                let plane = self.g.operands(key)?.first().copied().filter(|&p| {
+                    OpKind::of_op(self.g.ctx, key).is_ok_and(|k| k == Some(OpKind::Cast))
+                        && self.g.class(p).is_ok_and(|c| c == "Leaf")
+                });
+                let Some(plane) = plane else {
+                    return Err(self
+                        .g
+                        .refuse("a group keyed by a value that is not an index plane"));
+                };
+                let mut text = format!(
+                    "aether::key({}, {})",
+                    self.g.text(plane, "name")?,
+                    self.g.int(node, "keys")?
+                );
+                if let Some(size) = door::field_int(self.g.ctx, node, "max_size")? {
+                    text = format!("{text}, aether::maxSize({size})");
+                }
+                Ok(text)
+            }
+            other => Err(self.g.refuse(format!("the group membership {other}"))),
+        }
+    }
+
+    /// The values a loop carries, as variables: the loop is written where its values are first
+    /// read, as the loop and its variables.
+    pub fn loop_value(&mut self, node: u32) -> Result<String, Refusal> {
+        let lp = self.g.operands(node)?[0];
+        let slot = usize::try_from(self.g.int(node, "literal")?).map_err(fault)?;
+        if !self.loops.contains_key(&lp) {
+            self.write_loop(lp)?;
+        }
+        Ok(self.loops[&lp][slot].clone())
+    }
+
+    /// Writes a loop as a `for` over its trips, or as a `while` bounded by its trips when it
+    /// exits on a condition, with its carried values as variables declared before it.
+    fn write_loop(&mut self, lp: u32) -> Result<(), Refusal> {
+        let (carries, nexts) = (
+            door::field_node_list(self.g.ctx, lp, "carries")?.unwrap_or_default(),
+            door::field_node_list(self.g.ctx, lp, "nexts")?.unwrap_or_default(),
+        );
+        let stored = door::field_node_list(self.g.ctx, lp, "body_sinks")?.unwrap_or_default();
+        let dynamic = door::field_scalar(self.g.ctx, lp, "dynamic")? != Scalar::Absent
+            || door::field_scalar(self.g.ctx, lp, "count")? != Scalar::Absent;
+        if !stored.is_empty() || dynamic {
+            return Err(self
+                .g
+                .refuse("a loop that stores or runs a count known at run time"));
+        }
+        for (k, &next) in nexts.iter().enumerate().skip(1) {
+            if carries[..k].iter().any(|&c| self.g.depends_on(next, c)) {
+                return Err(self
+                    .g
+                    .refuse("carried values that read each other within one step"));
+            }
+        }
+        let depth = self.variance(lp)?;
+        let inits = self.g.operands(lp)?;
+        let mut names = Vec::new();
+        for (k, &carry) in carries.iter().enumerate() {
+            let name = self.claim(&self.g.text(carry, "name")?);
+            let init = self.expr(inits[k])?;
+            self.push(
+                depth,
+                format!("{} {name} = {};", self.scalar(carry)?, unparen(&init)),
+            )?;
+            self.memo.insert(carry, name.clone());
+            names.push(name);
+        }
+        self.loops.insert(lp, names.clone());
+        self.blocks.push(Vec::new());
+        let header = self.loop_header(lp, &carries)?;
+        for (k, &next) in nexts.iter().enumerate() {
+            if next != carries[k] {
+                let text = self.expr(next)?;
+                let inner = self.blocks.len() - 1;
+                self.push(inner, format!("{} = {};", names[k], unparen(&text)))?;
+            }
+        }
+        let body = self.blocks.pop().unwrap_or_default();
+        self.push(depth, header)?;
+        for line in indented(body) {
+            self.push(depth, line)?;
+        }
+        self.push(depth, "}".into())
+    }
+
+    /// The head of the loop's statement; the loop's index and condition are read into the open
+    /// block's scope here.
+    fn loop_header(&mut self, lp: u32, carries: &[u32]) -> Result<String, Refusal> {
+        let (start, stop, step) = (
+            self.g.int(lp, "start")?,
+            self.g.int(lp, "stop")?,
+            self.g.int(lp, "step")?,
+        );
+        let exit = door::field_refs(self.g.ctx, lp, "exit_cond")?.unwrap_or_default();
+        let Some(&exit) = exit.first() else {
+            let index = door::field_refs(self.g.ctx, lp, "index")?.unwrap_or_default();
+            let name = self.claim(&self.g.text(index[0], "name")?);
+            self.memo.insert(index[0], name.clone());
+            let advance = if step == 1 {
+                format!("++{name}")
+            } else {
+                format!("{name} += {step}")
+            };
+            return Ok(format!(
+                "for (int {name} = {start}; {name} < {stop}; {advance}) {{"
+            ));
+        };
+        let held = door::field_node_list(self.g.ctx, lp, "exit_values")?.unwrap_or_default();
+        let counted = start == 0 && step == 1 && stop == self.g.int(lp, "trip")?;
+        if !counted || held != carries || OpKind::of_op(self.g.ctx, exit)? != Some(OpKind::Lnot) {
+            return Err(self
+                .g
+                .refuse("a loop that exits other than by a bounded while"));
+        }
+        let condition = self.expr(self.g.operands(exit)?[0])?;
+        if !self.blocks.last().is_some_and(Vec::is_empty) {
+            return Err(self.g.refuse("a loop condition that needs a named local"));
+        }
+        Ok(format!(
+            "while (aether::bounded({}, {stop})) {{",
+            unparen(&condition)
+        ))
+    }
+}
