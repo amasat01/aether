@@ -39,6 +39,7 @@
 #include <typeindex>
 #include <vector>
 
+#include "aether/group/Common.h"
 #include "aether/group/Group.h"
 #include "aether/group/Shared.h"
 
@@ -205,7 +206,7 @@ V Group::scan(const V& x, Exclusive) const
 inline detail::Membership lanes(long count)
 {
     detail::Membership m;
-    m.kind  = detail::Membership::Kind::count;
+    m.kind  = detail::MembershipKind::count;
     m.count = count;
     return m;
 }
@@ -216,7 +217,7 @@ template<std::size_t... Extents>
 detail::Membership over(const Axis<Extents>&... axes)
 {
     detail::Membership m;
-    m.kind = detail::Membership::Kind::axes;
+    m.kind = detail::MembershipKind::axes;
     for (const char* label : { axes.label()... }) {
         if (label == nullptr) {
             detail::stopGroup("over", "an axis has no label",
@@ -233,7 +234,7 @@ template<class Plane, class Keys>
 detail::Membership key(const Plane& plane, Keys keys)
 {
     detail::Membership m;
-    m.kind      = detail::Membership::Kind::key;
+    m.kind      = detail::MembershipKind::key;
     m.keys      = static_cast<long>(keys);
     m.plane     = &plane;
     m.planeData = plane.data();
@@ -278,12 +279,6 @@ inline Group group(detail::Membership membership, const MaxSize& largest)
 } // namespace aether
 
 namespace aether {
-
-/** @brief One axis of a launch: its label and its extent in lanes. */
-struct GridAxis {
-    const char* label;
-    std::size_t extent;
-};
 
 namespace detail {
 
@@ -417,7 +412,7 @@ inline void runGroups(const Membership& m, const GroupLanes& groups,
  * the reverse. */
 inline void needGrid(const Membership& m, bool hasGrid)
 {
-    const bool wantsGrid = m.kind == Membership::Kind::axes;
+    const bool wantsGrid = m.kind == MembershipKind::axes;
     if (wantsGrid != hasGrid) {
         stopGroup("launchGroups",
             wantsGrid ? "over(...) needs the extents of the launch's axes"
@@ -436,7 +431,7 @@ inline void launchGroups(const detail::Membership& membership,
 {
     detail::needGrid(membership, false);
     const detail::GroupLanes groups
-        = membership.kind == detail::Membership::Kind::count
+        = membership.kind == detail::MembershipKind::count
         ? detail::formByCount(membership, laneCount)
         : detail::formByKey(membership, laneCount);
     detail::runGroups(membership, groups, body);

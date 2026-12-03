@@ -138,6 +138,8 @@ if [ -n "${NVCC:-}" ]; then
     leg "the six group kernels launched on the device print the bytes of the host native run" $?
     ${DEVICE_RUN:-} ./out/group_device combines > out/group_device_combines.log 2>&1
     leg "on the device the combines, a scratch plane asked for twice, uneven groups, spanned axes and a strided key give their closed forms" $?
+    ${DEVICE_RUN:-} ./out/group_device zero > out/group_device_zero.log 2>&1
+    leg "on the device a table read outside the table and a group's place past its size read zero, and the atomic or equals its definition" $?
     for misuse in mismatch:"the body declares lanes(4) and the launcher was given lanes(8)" \
         twice:"the body declares its group twice" \
         limit:"a group of 1025 lanes is above the block limit" \
@@ -150,7 +152,7 @@ if [ -n "${NVCC:-}" ]; then
         twotypes:"the plane t is declared with two element types" \
         room:"does not fit the block" \
         outside:"Scratch::operator[]: place 2 is outside the group of 2" \
-        unruled:"place 2 is outside the group of 2 under the rule given"; do
+        unruled:"place 3 is outside the group of 2 under the rule given"; do
         name=${misuse%%:*}; message=${misuse#*:}
         ${DEVICE_RUN:-} ./out/group_device misuse "$name" > out/group_device_$name.log 2>&1
         [ $? != 0 ] && grep -qF "$message" out/group_device_$name.log

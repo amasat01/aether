@@ -2,6 +2,7 @@
 // file the host native run printed, it reads that run's input arrays, runs the
 // kernels on them and prints the lines in the same form, so the two outputs can
 // be compared byte for byte and checked against NumPy by group_native_check.py.
+// With `zero` it checks the zero edge rule and the atomic or on the device.
 // With `misuse <name>` it runs that misuse, which the launcher stops by name.
 #include <cstdint>
 #include <cstdio>
@@ -38,8 +39,22 @@ __host__ __device__ void groupKeyed(
     const aether::View<const std::int32_t, aether::extents<aether::dyn>> cell,
     aether::Mutable<aether::Int> place, aether::Mutable<aether::Int> count,
     aether::SampleIndex i);
+__host__ __device__ void tableZero(
+    const aether::View<const std::int32_t, aether::extents<aether::dyn>> row,
+    const aether::View<const double, aether::extents<aether::dyn>> table,
+    aether::View<double, aether::extents<aether::dyn>> y,
+    aether::SampleIndex i);
+__host__ __device__ void groupZero(
+    aether::PerSample<aether::Real> x, aether::Mutable<aether::Real> y);
+__host__ __device__ void atomicOr(
+    const aether::View<const std::int32_t, aether::extents<aether::dyn>> slot,
+    const aether::View<const std::int32_t, aether::extents<aether::dyn>> bits,
+    aether::View<std::int32_t, aether::extents<aether::dyn>> flags,
+    aether::SampleIndex i);
 } // namespace physics
 
+#include "physics/atomic_or.h"
+#include "physics/edge_zero.h"
 #include "physics/groups.h"
 
 namespace {
@@ -369,7 +384,7 @@ struct Unruled {
     AETHER_DEVICE() void operator()(std::size_t) const
     {
         aether::Group g = aether::group(aether::lanes(2));
-        g.scratch<Real>("t").at(g.size(), aether::edge::unchecked);
+        g.scratch<Real>("t").at(g.size() + 1, aether::edge::unchecked);
     }
 };
 
@@ -421,6 +436,117 @@ int misuse(const char* which)
     return 0;
 }
 
+/// A view over `length` elements of device memory.
+template<class V, class T>
+V deviceView(T* data, std::size_t length)
+{
+    return V(data, typename V::mapping_type(typename V::extents_type(length)),
+        aether::Device{ kDLCUDA, 0 });
+}
+
+using Indices = aether::View<const std::int32_t, aether::extents<aether::dyn>>;
+using Reals   = aether::View<const double, aether::extents<aether::dyn>>;
+using Words   = aether::View<std::int32_t, aether::extents<aether::dyn>>;
+using Results = aether::View<double, aether::extents<aether::dyn>>;
+
+struct TableRead {
+    Indices row;
+    Reals table;
+    Results y;
+    AETHER_DEVICE() void operator()(std::size_t i) const
+    {
+        physics::tableZero(row, table, y, aether::SampleIndex::make(i));
+    }
+};
+
+struct OrWords {
+    Indices slot, bits;
+    Words flags;
+    AETHER_DEVICE() void operator()(std::size_t i) const
+    {
+        physics::atomicOr(slot, bits, flags, aether::SampleIndex::make(i));
+    }
+};
+
+/// One thread per sample, `count` of them.
+template<class Body>
+AETHER_KERNEL()
+void perSample(Body body, std::size_t count)
+{
+    const std::size_t i = std::size_t{ blockIdx.x } * blockDim.x + threadIdx.x;
+    if (i < count)
+        body(i);
+}
+
+template<class Body>
+void forEachSample(const Body& body, std::size_t count)
+{
+    perSample<Body>
+        <<<static_cast<unsigned>((count + 255) / 256), 256>>>(body, count);
+    aether::cuda::checkLastLaunch("forEachSample");
+    AETHER_CHECK_CUDA(cudaDeviceSynchronize());
+}
+
+/// The zero edge rule and the atomic or on the device, against their
+/// definitions: a table read outside the table is zero, the last lane of a
+/// group reads zero past its own place, and a word ends as the or of every
+/// value offered to it. Returns the number of values that differ.
+int checkZeroAndOr()
+{
+    int wrong = 0;
+
+    std::vector<std::int32_t> row;
+    for (int r = -3; r <= 14; ++r)
+        row.push_back(r);
+    std::vector<double> table(12);
+    for (std::size_t k = 0; k < table.size(); ++k)
+        table[k] = 1.0 + 0.25 * static_cast<double>(k * k);
+    const OnDevice<std::int32_t> rows(row);
+    const OnDevice<double> held(table),
+        read(std::vector<double>(row.size(), -1.0));
+    forEachSample(TableRead{ deviceView<Indices>(rows.data(), row.size()),
+                      deviceView<Reals>(held.data(), table.size()),
+                      deviceView<Results>(read.data(), row.size()) },
+        row.size());
+    const std::vector<double> got = read.back();
+    for (std::size_t s = 0; s < row.size(); ++s) {
+        const bool inside = row[s] >= 0 && row[s] < 12;
+        wrong += got[s]
+            != (inside ? table[static_cast<std::size_t>(row[s])] : 0.0);
+    }
+
+    std::vector<Real> x(16);
+    for (std::size_t lane = 0; lane < x.size(); ++lane)
+        x[lane] = 0.5 + static_cast<double>(lane);
+    const OnDevice<Real> in(x), out(std::vector<Real>(x.size(), -1.0));
+    aether::launchGroups(aether::lanes(8), x.size(),
+        OneInOneOut<physics::groupZero>{ in.data(), out.data() });
+    const std::vector<Real> y = out.back();
+    for (std::size_t lane = 0; lane < x.size(); ++lane)
+        wrong += y[lane] != (lane % 8 == 7 ? 0.0 : x[lane + 1]);
+
+    constexpr std::size_t samples = 100000, words = 37;
+    std::vector<std::int32_t> slot(samples), bits(samples), wanted(words, 0);
+    wanted[0]                       = 1 << 30;
+    std::vector<std::int32_t> start = wanted;
+    for (std::size_t i = 0; i < samples; ++i) {
+        slot[i] = static_cast<std::int32_t>((i * 7) % words);
+        bits[i] = 1 << ((i / 41) % 29);
+        wanted[static_cast<std::size_t>(slot[i])] |= bits[i];
+    }
+    const OnDevice<std::int32_t> slots(slot), offered(bits), flags(start);
+    forEachSample(OrWords{ deviceView<Indices>(slots.data(), samples),
+                      deviceView<Indices>(offered.data(), samples),
+                      deviceView<Words>(flags.data(), words) },
+        samples);
+    const std::vector<std::int32_t> ored = flags.back();
+    for (std::size_t k = 0; k < words; ++k)
+        wrong += ored[k] != wanted[k];
+
+    std::printf("zero edge and atomic or: %d values differ\n", wrong);
+    return wrong == 0 ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -429,9 +555,12 @@ int main(int argc, char** argv)
         return misuse(argv[2]);
     if (argc == 2 && !std::strcmp(argv[1], "combines"))
         return checkCombines();
+    if (argc == 2 && !std::strcmp(argv[1], "zero"))
+        return checkZeroAndOr();
     if (argc == 2)
         return printValues(argv[1]);
     std::fprintf(stderr,
-        "usage: group_device <host run output> | combines | misuse <name>\n");
+        "usage: group_device <host run output> | combines | zero | misuse "
+        "<name>\n");
     return 2;
 }

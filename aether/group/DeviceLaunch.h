@@ -57,6 +57,7 @@
 
 #include "aether/backend/cuda/Launch.h"
 #include "aether/chunk/Chunk.h"
+#include "aether/group/Common.h"
 #include "aether/group/Group.h"
 #include "aether/index/Offset.h"
 #include "aether/macros.h"
@@ -65,16 +66,7 @@
 
 namespace aether {
 
-/** @brief One axis of a launch: its label and its extent in lanes. */
-struct GridAxis {
-    const char* label;
-    std::size_t extent;
-};
-
 namespace detail {
-
-/** @brief The bytes one lane's value takes in a combine's slot. */
-inline constexpr std::size_t slotBytes = 32;
 
 /** @brief The most scratch planes of one group. */
 inline constexpr int scratchPlanes = 16;
@@ -86,16 +78,6 @@ inline constexpr std::size_t scratchBytesPerLane = 64;
 
 /** @brief The characters of a scratch plane's name a stop message shows. */
 inline constexpr std::size_t shownName = 32;
-
-/** @brief Stops the program with the one message form of this library: what
- * is wrong; what to do. */
-[[noreturn]] AETHER_HOST() inline void stopGroup(
-    const std::string& entry, const std::string& wrong, const std::string& todo)
-{
-    std::fprintf(stderr, "aether::%s: %s; %s\n", entry.c_str(), wrong.c_str(),
-        todo.c_str());
-    std::abort();
-}
 
 /** @brief Stops the host side of a member that only a lane on the device can
  * run. */
@@ -112,9 +94,7 @@ inline constexpr std::size_t labelBytes = 64;
 /** @brief How the lanes of a launch are put into groups, as a launcher is given
  * it and as a kernel's body declares it. */
 struct Membership {
-    enum class Kind { count, axes, key };
-
-    Kind kind = Kind::count;
+    MembershipKind kind = MembershipKind::count;
     /** @brief `count`: the lanes of one group. */
     long count = -1;
     /** @brief `axes`: the labels of the axes one group spans. */
@@ -171,22 +151,7 @@ struct Membership {
     /** @brief The membership as its author spells it, for a message. */
     AETHER_HOST() std::string spelled() const
     {
-        std::string text;
-        switch (kind) {
-        case Kind::count:
-            text = "lanes(" + std::to_string(count) + ")";
-            break;
-        case Kind::axes:
-            text = std::string("over(") + labels + ")";
-            break;
-        case Kind::key:
-            text = "key(plane, " + std::to_string(keys) + ")";
-            break;
-        }
-        if (maxSize >= 0) {
-            text += ", maxSize(" + std::to_string(maxSize) + ")";
-        }
-        return text;
+        return spelledMembership(kind, count, labels, keys, maxSize);
     }
 };
 
@@ -571,7 +536,7 @@ inline std::vector<std::string> axisLabels(const Membership& m)
  * the reverse. */
 inline void needGrid(const Membership& m, bool hasGrid)
 {
-    const bool wantsGrid = m.kind == Membership::Kind::axes;
+    const bool wantsGrid = m.kind == MembershipKind::axes;
     if (wantsGrid != hasGrid) {
         stopGroup("launchGroups",
             wantsGrid ? "over(...) needs the extents of the launch's axes"
@@ -771,7 +736,8 @@ inline void stopOnMisuse(const GroupStatus& status)
             "index with a place of the group or read with at(place, rule)");
     case GroupStop::ruledPlace:
         stopGroup("Scratch::at", place + " under the rule given",
-            "use edge::clamp or edge::wrap, or a place of the group");
+            "use edge::clamp, edge::wrap or edge::zero, or a place of the "
+            "group");
     }
 }
 
@@ -817,6 +783,10 @@ T Scratch<T>::at(
         const std::size_t index = rule(place, static_cast<std::size_t>(size_));
         if (index < static_cast<std::size_t>(size_)) {
             return elements_[index];
+        }
+        // `edge::zero` answers with the size itself for a place outside
+        if (index == static_cast<std::size_t>(size_)) {
+            return T{};
         }
     }
     return detail::strayPlace<T>(detail::GroupStop::ruledPlace, place, size_);
@@ -948,7 +918,7 @@ AETHER_DEVICEHOST()
 detail::Membership key(const Plane& plane, Keys keys)
 {
     detail::Membership m;
-    m.kind      = detail::Membership::Kind::key;
+    m.kind      = detail::MembershipKind::key;
     m.keys      = static_cast<long>(keys);
     m.planeData = plane.data();
 #if !defined(__CUDA_ARCH__)
@@ -988,7 +958,7 @@ AETHER_DEVICEHOST()
 detail::Membership over(const Axis<Extents>&... axes)
 {
     detail::Membership m;
-    m.kind           = detail::Membership::Kind::axes;
+    m.kind           = detail::MembershipKind::axes;
     const bool named = (m.addAxis(axes.label()) && ...);
 #if !defined(__CUDA_ARCH__)
     if (!named) {
@@ -1023,7 +993,7 @@ void launchGroups(const detail::Membership& membership, std::size_t laneCount,
     const Body& body)
 {
     detail::needGrid(membership, false);
-    if (membership.kind == detail::Membership::Kind::key) {
+    if (membership.kind == detail::MembershipKind::key) {
         detail::underStatus(membership, [&](detail::GroupStatus* status) {
             detail::runByKey(membership, laneCount, body, status);
         });

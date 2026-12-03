@@ -13,8 +13,6 @@
 
 #include <barrier>
 #include <cstddef>
-#include <cstdio>
-#include <cstdlib>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -22,24 +20,14 @@
 #include <typeindex>
 #include <vector>
 
-namespace aether::detail {
+#include "aether/group/Common.h"
 
-/** @brief Stops the program with the one message form of this library: what
- * is wrong; what to do. */
-[[noreturn]] inline void stopGroup(
-    const std::string& entry, const std::string& wrong, const std::string& todo)
-{
-    std::fprintf(stderr, "aether::%s: %s; %s\n", entry.c_str(), wrong.c_str(),
-        todo.c_str());
-    std::abort();
-}
+namespace aether::detail {
 
 /** @brief How the lanes of a launch are put into groups, as a launcher is given
  * it and as a kernel's body declares it. */
 struct Membership {
-    enum class Kind { count, axes, key };
-
-    Kind kind = Kind::count;
+    MembershipKind kind = MembershipKind::count;
     /** @brief `count`: the lanes of one group. */
     long count = -1;
     /** @brief `key`: every key lies in `[0, keys)`. */
@@ -65,31 +53,13 @@ struct Membership {
     /** @brief The membership as its author spells it, for a message. */
     std::string spelled() const
     {
-        std::string text;
-        switch (kind) {
-        case Kind::count:
-            text = "lanes(" + std::to_string(count) + ")";
-            break;
-        case Kind::axes:
-            text = "over(";
-            for (std::size_t k = 0; k < labels.size(); ++k) {
-                text += (k > 0 ? ", " : "") + labels[k];
-            }
-            text += ")";
-            break;
-        case Kind::key:
-            text = "key(plane, " + std::to_string(keys) + ")";
-            break;
+        std::string axes;
+        for (std::size_t k = 0; k < labels.size(); ++k) {
+            axes += (k > 0 ? ", " : "") + labels[k];
         }
-        if (maxSize >= 0) {
-            text += ", maxSize(" + std::to_string(maxSize) + ")";
-        }
-        return text;
+        return spelledMembership(kind, count, axes, keys, maxSize);
     }
 };
-
-/** @brief The bytes one lane's value takes in a combine's slot. */
-inline constexpr std::size_t slotBytes = 32;
 
 /** @brief One group while its lanes run: made by the launcher, shared by the
  * lanes of the group, gone when the group has run. */
