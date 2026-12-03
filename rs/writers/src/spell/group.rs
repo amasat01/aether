@@ -1,7 +1,8 @@
 //! The spelling of what only a group has: the lane's place and size, and the scratch arrays with their elements. A scratch
 //! plane is local to one group; a value of rank above zero is held one array per component (structure of arrays), so the
 //! loop over the lanes of a phase reads and writes unit-stride arrays.
-use super::{binding_name, edged, element, ext, guarded};
+use super::{binding_name, edged, element, ext, guarded, vocabulary};
+use crate::kind::OpKind;
 use crate::refuse::{nib, Refusal};
 
 /// The lane's place in its group, as an index value.
@@ -270,8 +271,16 @@ fn fold(op: &str, dtype: &str, a: &str, b: &str) -> Result<String, Refusal> {
     let real = matches!(dtype, "f64" | "f32");
     Ok(match (op, real) {
         ("sum", _) => format!("{a} + {b}"),
-        ("min", true) => format!("aether::math::fmin({a}, {b})"),
-        ("max", true) => format!("aether::math::fmax({a}, {b})"),
+        ("min" | "max", true) => {
+            let kind = if op == "min" {
+                OpKind::Min
+            } else {
+                OpKind::Max
+            };
+            let row = vocabulary::row(kind, 2, vocabulary::ValueClass::Any)
+                .ok_or_else(|| nib(format!("a group reduce {op}")))?;
+            row.apply(&[a.to_string(), b.to_string()])?
+        }
         ("min", false) => format!("{a} < {b} ? {a} : {b}"),
         ("max", false) => format!("{a} > {b} ? {a} : {b}"),
         ("any", _) => format!("{a} || {b}"),

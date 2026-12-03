@@ -1,21 +1,29 @@
 #!/bin/sh
 # The Rust legs of the gate. Usage: sh ci/gate_rs.sh [leg ...]   (no argument: every leg, in this order)
 #   fmt deps globals test clippy modules
+# The fmt, test and clippy legs examine the three crates of rs/ (writers, reader, raise) and print what each examined; deps, globals and
+# modules examine the writers alone.
 # RAPTOR_IR_LIB names the built raptor_ir static library (default: the sibling raptor checkout's release build).
+# The raise crate's tests run the real compiler: CXX names it (the test leg is RED without it) and RAPTOR_IR names the raptor checkout (default: the sibling).
 # Each leg prints what it examined and is RED when it examined nothing. The exit status is non-zero when any leg is red.
 cd "$(dirname "$0")/.." || exit 2
 JOBS=${JOBS:-2}
 CRATE=rs/writers
+CRATES="rs/writers rs/reader rs/raise"
 RAPTOR_IR_LIB=${RAPTOR_IR_LIB:-$(cd .. && pwd)/raptor/target/release/libraptor_ir.a}
 export RAPTOR_IR_LIB
+RAPTOR_IR=${RAPTOR_IR:-$(cd .. && pwd)/raptor}
+export RAPTOR_IR
 out=$(mktemp "${TMPDIR:-/tmp}/gate_rs.XXXXXX")
 trap 'rm -f "$out" "$out".*' EXIT
 
 need() { [ "$2" -gt 0 ] || { echo "RED: $1 examined nothing"; return 1; }; }
 
 leg_fmt() {
-  cargo fmt --manifest-path $CRATE/Cargo.toml --check >"$out" 2>&1 || { head -5 "$out"; echo "RED: fmt differs"; return 1; }
-  n=$(git ls-files $CRATE | grep -c '\.rs$'); echo "examined: $n rust files"; need fmt "$n"
+  for crate in $CRATES; do
+    cargo fmt --manifest-path $crate/Cargo.toml --check >"$out" 2>&1 || { head -5 "$out"; echo "RED: fmt differs in $crate"; return 1; }
+    n=$(git ls-files $crate | grep -c '\.rs$'); echo "examined: $n rust files in $crate"; need "fmt $crate" "$n" || return 1
+  done
 }
 
 # the crate names no raptor crate: its [dependencies] table is empty and no dependency table mentions raptor
@@ -36,28 +44,38 @@ leg_globals() {
   [ -z "$hits" ] || { echo "$hits" | head -10; echo "RED: global mutable state: $(echo "$hits" | wc -l | tr -d ' ') site(s)"; return 1; }
 }
 
-# cargo test against the built raptor library; the door test must run at least one test
+# cargo test of each crate; the writers' run is against the built raptor library and its door test must run at least one test
 leg_test() {
   [ -f "$RAPTOR_IR_LIB" ] || { echo "RED: RAPTOR_IR_LIB not found: $RAPTOR_IR_LIB (build raptor_ir first)"; return 1; }
-  (cd $CRATE && cargo test --release -j "$JOBS") >"$out" 2>&1
-  rc=$?
-  total=$(awk '/^test result:/ { p += $4 } END { print p + 0 }' "$out")
-  door=$(awk '/Running .*door/ { d = 1; next } d && /^test result:/ { print $4; exit }' "$out")
-  grep -E "FAILED|panicked|^error" "$out" | head -5
-  echo "examined: $total tests passed, door test passed ${door:-0}"
-  [ $rc -eq 0 ] || { echo "RED: cargo test"; return 1; }
-  need "door test" "${door:-0}" || return 1; need test "$total"
+  [ -n "$CXX" ] || { echo "RED: CXX is not set: the raise crate's tests run a C++ compiler"; return 1; }
+  for crate in $CRATES; do
+    (cd $crate && cargo test --release -j "$JOBS") >"$out" 2>&1
+    rc=$?
+    total=$(awk '/^test result:/ { p += $4 } END { print p + 0 }' "$out")
+    grep -E "FAILED|panicked|^error" "$out" | head -5
+    if [ "$crate" = "$CRATE" ]; then
+      door=$(awk '/Running .*door/ { d = 1; next } d && /^test result:/ { print $4; exit }' "$out")
+      echo "examined: $total tests passed in $crate, door test passed ${door:-0}"
+    else
+      echo "examined: $total tests passed in $crate"
+    fi
+    [ $rc -eq 0 ] || { echo "RED: cargo test in $crate"; return 1; }
+    need "tests of $crate" "$total" || return 1
+    [ "$crate" != "$CRATE" ] || need "door test" "${door:-0}" || return 1
+  done
 }
 
-# clippy with every warning denied, in the three feature configurations the crate has (none, the replay tool's, development)
+# clippy with every warning denied: the writers in the three feature configurations the crate has (none, the replay tool's,
+# development), the reader and the raise crate in their one
 leg_clippy() {
   n=0
-  for feats in "" "old-contract" "old-contract,shadow"; do
-    (cd $CRATE && cargo clippy --release -j "$JOBS" --all-targets ${feats:+--features "$feats"} -- -D warnings) >"$out" 2>&1
+  for run in "$CRATE|" "$CRATE|old-contract" "$CRATE|old-contract,shadow" "rs/reader|" "rs/raise|"; do
+    crate=${run%%|*}; feats=${run#*|}
+    (cd $crate && cargo clippy --release -j "$JOBS" --all-targets ${feats:+--features "$feats"} -- -D warnings) >"$out" 2>&1
     rc=$?
     n=$((n + 1))
-    echo "examined: clippy on $CRATE, features '${feats:-none}', warnings denied"
-    [ $rc -eq 0 ] || { grep -E '^(warning|error)' -A3 "$out" | head -12; echo "RED: clippy with features '${feats:-none}'"; return 1; }
+    echo "examined: clippy on $crate, features '${feats:-none}', warnings denied"
+    [ $rc -eq 0 ] || { grep -E '^(warning|error)' -A3 "$out" | head -12; echo "RED: clippy on $crate with features '${feats:-none}'"; return 1; }
   done
   need clippy "$n"
 }

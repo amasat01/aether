@@ -1,0 +1,10 @@
+[package]
+name = "aether_reader"
+version = "0.1.0"
+edition = "2021"
+description = "Type-free statement reader and control-statement rewriter for C++ kernel sources"
+
+[dependencies]
+
+[lints.rust]
+missing_docs = "warn"
