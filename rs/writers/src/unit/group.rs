@@ -21,8 +21,8 @@ use crate::refuse::{fault, not_written, Refusal};
 use crate::spell::binding_name;
 use crate::spell::group::{
     group_calls, group_function_open, key_runs_declarations, lane_pointer_declarations,
-    reduce_lines, scan_lines, scratch_declare, scratch_slice, work_array, work_declare, work_slice,
-    Association, KEY_ORDER, KEY_STARTS, TREE_LANES,
+    reduce_bind, reduce_fold, scan_lines, scratch_declare, scratch_slice, work_array, work_declare,
+    work_slice, Association, KEY_ORDER, KEY_STARTS, TREE_LANES,
 };
 
 /// The indent of the statements of the group loop.
@@ -676,18 +676,33 @@ pub(crate) struct Combine {
 }
 
 impl Combine {
-    /// The statements after the loop that stored the operands: the reduction or the scan of the work array.
-    fn lines(&self) -> Result<Vec<String>, Refusal> {
+    /// The statements that reduce or scan the work array in place, after the loop that stored the operands: in a team of threads
+    /// that share the array, one thread runs them.
+    pub(crate) fn fold(&self) -> Result<Vec<String>, Refusal> {
         if self.scan {
             Ok(scan_lines(self.node))
         } else {
-            reduce_lines(
+            reduce_fold(
                 self.node,
                 (&self.op, &self.dtype),
                 self.association,
                 self.bound,
             )
         }
+    }
+
+    /// The binding of a reduce's value, which every later lane reads; none for a scan, whose lanes read the work array.
+    pub(crate) fn binding(&self) -> Result<Option<String>, Refusal> {
+        (!self.scan)
+            .then(|| reduce_bind(self.node, &self.dtype))
+            .transpose()
+    }
+
+    /// The statements after the loop that stored the operands, where one thread serves the whole group.
+    fn lines(&self) -> Result<Vec<String>, Refusal> {
+        let mut lines = self.fold()?;
+        lines.extend(self.binding()?);
+        Ok(lines)
     }
 }
 
@@ -719,9 +734,9 @@ pub(crate) struct Plan {
 }
 
 /// The group-wide reduces and scans of the group's body with the phase the IR evaluates each in, each with how its text is written,
-/// refusing by name every one on the device and, on the host, a reduce no group size serves: a group with no static size has no work
-/// array to declare, and a float sum over more lanes than the runtime's in-leaf tree holds would continue with its pairwise
-/// levels, which the host text does not write (`order` any then adds in rank order).
+/// refusing by name a reduce no group size serves: a group with no static size has no work array to declare, and a float sum over
+/// more lanes than the runtime's in-leaf tree holds would continue with its pairwise levels, which no writer states (`order` any
+/// then adds in rank order).
 fn combines_of(
     ctx: *mut RxCtx,
     group: u32,
@@ -738,10 +753,6 @@ fn combines_of(
         } else {
             "a group reduce"
         };
-        // the device's group text holds no reduce or scan yet: its writer states them when it does
-        if unit.target == Target::Device {
-            return Err(unwritten(unit, what));
-        }
         let bound = bound
             .ok_or_else(|| unwritten(unit, &format!("{what} over a group with no static size")))?;
         let (op, dtype) = (
@@ -784,8 +795,7 @@ fn combines_of(
 
 impl Plan {
     /// Reads the group `group` of the unit, refusing by name what no backend writes: a scratch plane or a reduce in a group
-    /// with no static size, and sinks beside the group that no order serves; and, on the device, a group by key, a reduce or
-    /// scan.
+    /// with no static size, and sinks beside the group that no order serves; and, on the device, a group by key.
     pub fn read(ctx: *mut RxCtx, unit: &Unit, group: u32) -> Result<Self, Refusal> {
         let membership = door::text_field(ctx, group, "membership")?;
         let (lanes, size, bound) = match membership.as_str() {

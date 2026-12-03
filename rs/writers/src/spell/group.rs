@@ -280,12 +280,36 @@ fn fold(op: &str, dtype: &str, a: &str, b: &str) -> Result<String, Refusal> {
     })
 }
 
-/// The statements that reduce the work array of `node` to its first element over the `hawk_size` lanes of the group (a group of at
-/// most `bound` lanes) and bind that element as `reduce_value`. `Association::Tree` is the association of the runtime's in-leaf
+/// The statements that reduce the work array of `node` over the `hawk_size` lanes of the group and bind the result as
+/// `reduce_value`: `reduce_fold`, then `reduce_bind`.
+pub fn reduce_lines(
+    node: u32,
+    (op, dtype): (&str, &str),
+    association: Association,
+    bound: i64,
+) -> Result<Vec<String>, Refusal> {
+    let mut lines = reduce_fold(node, (op, dtype), association, bound)?;
+    lines.push(reduce_bind(node, dtype)?);
+    Ok(lines)
+}
+
+/// The statement that binds the first element of the work array of `node`, which `reduce_fold` leaves the result in, as
+/// `reduce_value`.
+pub fn reduce_bind(node: u32, dtype: &str) -> Result<String, Refusal> {
+    Ok(format!(
+        "const {} {} = {}[0];",
+        scratch_type(dtype)?,
+        reduce_value(node),
+        work_array(node)
+    ))
+}
+
+/// The block that reduces the work array of `node` to its first element over the `hawk_size` lanes of the group (a group of at
+/// most `bound` lanes). `Association::Tree` is the association of the runtime's in-leaf
 /// tree: lane `l` of a count above `TREE_SLOTS` folds into slot `l % TREE_SLOTS` in lane order, then for the width halving from
 /// half the slots to one, slot `t < width` takes slot `t + width` when that one is present. A width is a literal, so the compiler
 /// sees a fixed distance between the two halves and vectorises the loop.
-pub fn reduce_lines(
+pub fn reduce_fold(
     node: u32,
     (op, dtype): (&str, &str),
     association: Association,
@@ -340,7 +364,6 @@ pub fn reduce_lines(
     let mut lines = vec!["{".to_string()];
     lines.extend(steps.into_iter().map(|step| format!("    {step}")));
     lines.push("}".to_string());
-    lines.push(format!("const {held} {} = {work}[0];", reduce_value(node)));
     Ok(lines)
 }
 
