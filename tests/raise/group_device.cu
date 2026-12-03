@@ -28,6 +28,9 @@ __host__ __device__ void groupBefore(
     aether::PerSample<aether::Real> x, aether::Mutable<aether::Real> y);
 __host__ __device__ void groupRing(
     aether::PerSample<aether::Real> x, aether::Mutable<aether::Real> y);
+__host__ __device__ void groupRows(aether::Axis<aether::dyn> row,
+    aether::Axis<4> col, aether::PerSample<aether::Real> x,
+    aether::Mutable<aether::Real> y);
 } // namespace physics
 
 #include "physics/groups.h"
@@ -113,6 +116,30 @@ void inEights(const char* name, const std::vector<Real>& x)
     print(name, out.back());
 }
 
+struct Rows {
+    const Real* x;
+    Real* y;
+    AETHER_DEVICE() void operator()(std::size_t lane) const
+    {
+        const aether::Axis<aether::dyn> row("row");
+        const aether::Axis<4> col("col");
+        physics::groupRows(row, col, x[lane], y[lane]);
+    }
+};
+
+/// Prints the output of the kernel of the groups along `col`, over the rows of
+/// four that `x` holds.
+void inRows(const std::vector<Real>& x)
+{
+    const OnDevice<Real> in(x), out(std::vector<Real>(x.size(), 0.0));
+    const aether::Axis<4> col("col");
+    aether::launchGroups(aether::over(col),
+        { { "row", x.size() / 4 }, { "col", 4 } },
+        Rows{ in.data(), out.data() });
+    print("gridX", x);
+    print("groupRows", out.back());
+}
+
 int printValues(const char* hostRun)
 {
     Arrays host                = read(hostRun);
@@ -122,8 +149,29 @@ int printValues(const char* hostRun)
     inEights<physics::groupRunning>("groupRunning", x);
     inEights<physics::groupBefore>("groupBefore", x);
     inEights<physics::groupRing>("groupRing", x);
+    inRows(host.at("gridX"));
     return 0;
 }
+
+/// A group over the two outer axes of a grid of 2 x 3 x 5 lanes that are not
+/// neighbours: `bad` counts the lanes whose place, size or sum of lane numbers
+/// differs from the closed form.
+struct Spanned {
+    int* bad;
+    AETHER_DEVICE() void operator()(std::size_t lane) const
+    {
+        const aether::Axis<2> a("a");
+        const aether::Axis<5> c("c");
+        aether::Group g = aether::group(aether::over(a, c));
+        const int ia    = static_cast<int>(lane / 15),
+                  ib    = static_cast<int>(lane / 5 % 3),
+                  ic    = static_cast<int>(lane % 5);
+        const bool good = g.size() == 10 && g.rank() == ia * 5 + ic
+            && g.sum(static_cast<Int>(lane)) == 95 + 50 * ib;
+        if (!good)
+            atomicAdd(bad, 1);
+    }
+};
 
 /// What the combines and the scratch planes give beyond the example's kernels,
 /// checked lane by lane in groups whose size is not a power of two: `bad`
@@ -162,6 +210,10 @@ int checkCombines()
         aether::launchGroups(
             aether::lanes(7), laneCount, Combines{ bad.data() });
     }
+    const aether::Axis<2> a("a");
+    const aether::Axis<5> c("c");
+    aether::launchGroups(aether::over(a, c),
+        { { "a", 2 }, { "b", 3 }, { "c", 5 } }, Spanned{ bad.data() });
     std::printf("combines: %d lanes differ\n", bad.back()[0]);
     return bad.back()[0] == 0 ? 0 : 1;
 }
@@ -177,6 +229,13 @@ struct Twice {
     {
         aether::group(aether::lanes(2));
         aether::group(aether::lanes(2));
+    }
+};
+struct OtherAxis {
+    AETHER_DEVICE() void operator()(std::size_t) const
+    {
+        const aether::Axis<2> row("row");
+        aether::group(aether::over(row));
     }
 };
 struct Nothing {
@@ -218,7 +277,15 @@ struct Unruled {
 /// misuse or nothing stopped it.
 int misuse(const char* which)
 {
-    if (!std::strcmp(which, "mismatch")) {
+    const aether::Axis<2> row("row"), col("col");
+    if (!std::strcmp(which, "otheraxis")) {
+        aether::launchGroups(
+            aether::over(col), { { "row", 2 }, { "col", 2 } }, OtherAxis{});
+    } else if (!std::strcmp(which, "noaxis")) {
+        aether::launchGroups(aether::over(row), { { "col", 2 } }, Nothing{});
+    } else if (!std::strcmp(which, "nogrid")) {
+        aether::launchGroups(aether::over(row), 4, Nothing{});
+    } else if (!std::strcmp(which, "mismatch")) {
         aether::launchGroups(aether::lanes(8), 8, Mismatch{});
     } else if (!std::strcmp(which, "twice")) {
         aether::launchGroups(aether::lanes(2), 2, Twice{});

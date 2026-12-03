@@ -46,6 +46,7 @@
 #include <cstdlib>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 #include "aether/backend/cuda/Launch.h"
 #include "aether/chunk/Chunk.h"
@@ -55,6 +56,13 @@
 #include <cuda_runtime.h>
 
 namespace aether {
+
+/** @brief One axis of a launch: its label and its extent in lanes. */
+struct GridAxis {
+    const char* label;
+    std::size_t extent;
+};
+
 namespace detail {
 
 /** @brief The bytes one lane's value takes in a combine's slot. */
@@ -89,21 +97,64 @@ inline constexpr std::size_t shownName = 32;
         "include aether/group/Launch.h to run a group kernel on the host");
 }
 
+/** @brief The characters of the axis labels of an `over` membership, written
+ * as `"row, col"`. */
+inline constexpr std::size_t labelBytes = 64;
+
 /** @brief How the lanes of a launch are put into groups, as a launcher is given
  * it and as a kernel's body declares it. */
 struct Membership {
-    /** @brief The lanes of one group. */
+    enum class Kind { count, axes };
+
+    Kind kind = Kind::count;
+    /** @brief `count`: the lanes of one group. */
     long count = -1;
+    /** @brief `axes`: the labels of the axes one group spans. */
+    char labels[labelBytes] = {};
+
+    /** @brief Appends the axis `label` to the labels; false, leaving them as
+     * they are, when there is no label or no room for it. */
+    AETHER_DEVICEHOST() bool addAxis(const char* label)
+    {
+        std::size_t end = 0;
+        while (labels[end] != '\0') {
+            ++end;
+        }
+        std::size_t length = 0;
+        while (label != nullptr && label[length] != '\0') {
+            ++length;
+        }
+        const std::size_t separator = end > 0 ? 2 : 0;
+        if (length == 0 || end + separator + length >= labelBytes) {
+            return false;
+        }
+        if (separator > 0) {
+            labels[end++] = ',';
+            labels[end++] = ' ';
+        }
+        for (std::size_t k = 0; k < length; ++k) {
+            labels[end + k] = label[k];
+        }
+        return true;
+    }
 
     /** @brief Whether `other` names the same membership. */
     AETHER_DEVICEHOST() bool operator==(const Membership& other) const
     {
-        return count == other.count;
+        for (std::size_t k = 0; k < labelBytes; ++k) {
+            if (labels[k] != other.labels[k]) {
+                return false;
+            }
+        }
+        return kind == other.kind && count == other.count;
     }
 
     /** @brief The membership as its author spells it, for a message. */
     AETHER_HOST() std::string spelled() const
     {
+        if (kind == Kind::axes) {
+            return std::string("over(") + labels + ")";
+        }
         return "lanes(" + std::to_string(count) + ")";
     }
 };
@@ -417,6 +468,62 @@ struct ConsecutiveLanes {
     }
 };
 
+/** @brief The most axes of the grid of a launch. */
+inline constexpr std::size_t gridRank = 8;
+
+/** @brief The lanes of the groups along some axes of a grid (the last axis
+ * varying fastest): the block counts through the coordinates of the other axes,
+ * the place through those of the spanned ones, both in lane order. */
+struct GridLanes {
+    std::size_t rank;
+    std::size_t extent[gridRank];
+    bool spanned[gridRank];
+
+    /** @brief The lane of place `place` of the group of block `block`. */
+    AETHER_DEVICE()
+    std::size_t operator()(unsigned block, unsigned place) const
+    {
+        std::size_t group  = block;
+        std::size_t member = place;
+        std::size_t lane   = 0;
+        std::size_t stride = 1;
+        for (std::size_t a = rank; a-- > 0;) {
+            std::size_t& rest = spanned[a] ? member : group;
+            lane += rest % extent[a] * stride;
+            rest /= extent[a];
+            stride *= extent[a];
+        }
+        return lane;
+    }
+};
+
+/** @brief The labels of the axes an `over` membership names. */
+inline std::vector<std::string> axisLabels(const Membership& m)
+{
+    const std::string all = m.labels;
+    std::vector<std::string> labels;
+    for (std::size_t first = 0; first < all.size();) {
+        const std::size_t end = std::min(all.find(", ", first), all.size());
+        labels.push_back(all.substr(first, end - first));
+        first = end + 2;
+    }
+    return labels;
+}
+
+/** @brief Stops a launch whose membership needs a grid but was given none, or
+ * the reverse. */
+inline void needGrid(const Membership& m, bool hasGrid)
+{
+    const bool wantsGrid = m.kind == Membership::Kind::axes;
+    if (wantsGrid != hasGrid) {
+        stopGroup("launchGroups",
+            wantsGrid ? "over(...) needs the extents of the launch's axes"
+                      : m.spelled() + " takes the number of lanes, not a grid",
+            wantsGrid ? "pass the grid, one GridAxis per axis"
+                      : "pass the lane count");
+    }
+}
+
 /** @brief The kernel of a launch: each block is one group, each thread the lane
  * `lanesOf(block, place)`, and runs `body(lane)`. */
 template<class Lanes, class Body>
@@ -705,6 +812,30 @@ inline Group group([[maybe_unused]] const detail::Membership& membership)
 #endif
 }
 
+/** @brief Membership: the lanes along the named axes make a group; the other
+ * axes of the launch tell the groups apart. */
+template<std::size_t... Extents>
+AETHER_DEVICEHOST()
+detail::Membership over(const Axis<Extents>&... axes)
+{
+    detail::Membership m;
+    m.kind           = detail::Membership::Kind::axes;
+    const bool named = (m.addAxis(axes.label()) && ...);
+#if !defined(__CUDA_ARCH__)
+    if (!named) {
+        detail::stopGroup("over",
+            "an axis has no label, or the labels pass "
+                + std::to_string(detail::labelBytes - 1) + " characters",
+            "construct each axis with its name: Axis<N>(\"name\")");
+    }
+#else
+    // an axis left out makes the membership differ from the launch's, which
+    // stops it
+    static_cast<void>(named);
+#endif
+    return m;
+}
+
 /** @brief Runs `body(lane)` on the device for each of `laneCount` lanes under
  * the membership `lanes(n)`, one block per group (the last may be partial and
  * has its real size), and returns when they have run. `body` is a copyable
@@ -713,6 +844,7 @@ template<class Body>
 void launchGroups(const detail::Membership& membership, std::size_t laneCount,
     const Body& body)
 {
+    detail::needGrid(membership, false);
     if (membership.count < 1) {
         detail::stopGroup("launchGroups", membership.spelled() + " is empty",
             "give a group at least one lane");
@@ -725,6 +857,44 @@ void launchGroups(const detail::Membership& membership, std::size_t laneCount,
             full, size, detail::ConsecutiveLanes{ 0 }, body, status);
         detail::runBlocks(rest > 0 ? 1 : 0, rest,
             detail::ConsecutiveLanes{ full * size }, body, status);
+    });
+}
+
+/** @brief Runs `body(lane)` on the device for each lane of the launch shape
+ * `grid` (the last axis varying fastest), the lanes along the axes of
+ * `over(...)` one block, and returns when they have run. */
+template<class Body>
+void launchGroups(const detail::Membership& membership,
+    const std::vector<GridAxis>& grid, const Body& body)
+{
+    detail::needGrid(membership, true);
+    if (grid.size() > detail::gridRank) {
+        detail::stopGroup("launchGroups",
+            "the grid has " + std::to_string(grid.size()) + " axes",
+            "a launch takes at most " + std::to_string(detail::gridRank));
+    }
+    detail::GridLanes lanesOf{};
+    lanesOf.rank = grid.size();
+    for (const std::string& label : detail::axisLabels(membership)) {
+        bool found = false;
+        for (std::size_t a = 0; a < grid.size(); ++a) {
+            if (label == grid[a].label) {
+                lanesOf.spanned[a] = found = true;
+            }
+        }
+        if (!found) {
+            detail::stopGroup("launchGroups", "the grid has no axis " + label,
+                "name in the grid every axis the group spans");
+        }
+    }
+    std::size_t size   = 1;
+    std::size_t groups = 1;
+    for (std::size_t a = 0; a < grid.size(); ++a) {
+        lanesOf.extent[a] = grid[a].extent;
+        (lanesOf.spanned[a] ? size : groups) *= grid[a].extent;
+    }
+    detail::underStatus(membership, [&](detail::GroupStatus* status) {
+        detail::runBlocks(size > 0 ? groups : 0, size, lanesOf, body, status);
     });
 }
 
