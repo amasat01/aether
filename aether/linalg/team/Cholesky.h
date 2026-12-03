@@ -39,14 +39,14 @@ template<std::size_t N, class T>
 AETHER_DEVICEHOST() void cleanFactor(const Team& tm, const TeamCholesky<T, N>& f)
 {
     const std::size_t bad = *f.info > 0 ? static_cast<std::size_t>(*f.info - 1) : N;
-    for (std::size_t e = static_cast<std::size_t>(tm.rank); e < N * N; e += static_cast<std::size_t>(tm.size)) {
+    for (std::size_t e = static_cast<std::size_t>(tm.rank()); e < N * N; e += static_cast<std::size_t>(tm.size())) {
         const std::size_t i = e / N;
         const std::size_t j = e % N;
         if (j > i || j >= bad) {
             f.l[e] = T(0);
         }
     }
-    tm.sync();
+    tm.barrier();
 }
 
 } // namespace detail
@@ -61,13 +61,13 @@ template<std::size_t N, class T>
 AETHER_DEVICEHOST() void cholesky(const Team& tm, const TeamCholesky<T, N>& f, const T* a_in)
 {
     static_assert(detail::supported_v<T, N>, "aether::linalg::team: T must be float or double and 1 <= N <= team::max_dim");
-    const std::size_t rank = static_cast<std::size_t>(tm.rank);
-    const std::size_t size = static_cast<std::size_t>(tm.size);
+    const std::size_t rank = static_cast<std::size_t>(tm.rank());
+    const std::size_t size = static_cast<std::size_t>(tm.size());
     T* l = f.l;
     if (rank == 0) {
         *f.info = 0;
     }
-    tm.sync();
+    tm.barrier();
     for (std::size_t j = 0; j < N; ++j) {
         if (rank == 0 && *f.info == 0) {
             T d = T(0.5) * a_in[j * N + j] + T(0.5) * a_in[j * N + j];
@@ -80,7 +80,7 @@ AETHER_DEVICEHOST() void cholesky(const Team& tm, const TeamCholesky<T, N>& f, c
                 *f.info = static_cast<std::int32_t>(j + 1);
             }
         }
-        tm.sync();
+        tm.barrier();
         if (*f.info == 0) {
             const T ljj = l[j * N + j];
             for (std::size_t i = j + 1 + rank; i < N; i += size) {
@@ -91,7 +91,7 @@ AETHER_DEVICEHOST() void cholesky(const Team& tm, const TeamCholesky<T, N>& f, c
                 l[i * N + j] = s / ljj;
             }
         }
-        tm.sync();
+        tm.barrier();
     }
     detail::cleanFactor(tm, f);
 }
@@ -106,7 +106,7 @@ template<std::size_t N, class T>
 AETHER_DEVICEHOST() void choleskyFrom(const Team& tm, const TeamCholesky<T, N>& f, const T* l_in)
 {
     static_assert(detail::supported_v<T, N>, "aether::linalg::team: T must be float or double and 1 <= N <= team::max_dim");
-    if (tm.rank == 0) {
+    if (tm.rank() == 0) {
         *f.info = 0;
         for (std::size_t j = 0; j < N; ++j) {
             const T d = l_in[j * N + j];
@@ -115,12 +115,12 @@ AETHER_DEVICEHOST() void choleskyFrom(const Team& tm, const TeamCholesky<T, N>& 
             }
         }
     }
-    tm.sync();
+    tm.barrier();
     detail::copyIn(tm, f.l, l_in, N * N);
-    tm.sync();
+    tm.barrier();
     if (*f.info != 0) {
         detail::zeroOut(tm, f.l, N * N);
-        tm.sync();
+        tm.barrier();
     } else {
         detail::cleanFactor(tm, f);
     }
@@ -131,7 +131,7 @@ template<std::size_t N, class T>
 AETHER_DEVICEHOST() void triLower(const Team& tm, const TeamCholesky<T, N>& f, const T* b, T* x, std::size_t k = 1)
 {
     detail::copyIn(tm, x, b, N * k);
-    tm.sync();
+    tm.barrier();
     detail::substitute<N, true, false, false>(tm, f.l, x, k);
 }
 
@@ -140,7 +140,7 @@ template<std::size_t N, class T>
 AETHER_DEVICEHOST() void triUpperT(const Team& tm, const TeamCholesky<T, N>& f, const T* b, T* x, std::size_t k = 1)
 {
     detail::copyIn(tm, x, b, N * k);
-    tm.sync();
+    tm.barrier();
     detail::substitute<N, false, true, false>(tm, f.l, x, k);
 }
 
@@ -152,10 +152,10 @@ template<std::size_t N, class T>
 AETHER_DEVICEHOST() void choSolve(const Team& tm, const TeamCholesky<T, N>& f, const T* b, T* x, std::size_t k = 1)
 {
     detail::copyIn(tm, x, b, N * k);
-    tm.sync();
+    tm.barrier();
     if (*f.info != 0) {
         detail::zeroOut(tm, x, N * k);
-        tm.sync();
+        tm.barrier();
         return;
     }
     detail::substitute<N, true, false, false>(tm, f.l, x, k);

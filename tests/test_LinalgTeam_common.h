@@ -65,11 +65,7 @@ void runTeam(int size, F&& fn)
     std::vector<std::thread> threads;
     for (int r = 0; r < size; ++r) {
         threads.emplace_back([&, r] {
-            tl::Team t;
-            t.rank = r;
-            t.size = size;
-            t.barrier = trampoline;
-            t.ctx = &bar;
+            const tl::Team t(aether::Group::of(r, size, trampoline, &bar));
             fn(t);
         });
     }
@@ -1059,9 +1055,9 @@ TEST(LinalgTeamBlockSum, EmptyRangeIsZero)
 TEST(LinalgTeamHandle, SizeOneTeamNeedsNoBarrierAndReportsItsPlace)
 {
     const tl::Team t = tl::Team::here();
-    EXPECT_EQ(t.rank, 0);
-    EXPECT_EQ(t.size, 1);
-    t.sync();
+    EXPECT_EQ(t.rank(), 0);
+    EXPECT_EQ(t.size(), 1);
+    t.barrier();
     EXPECT_EQ(tl::qrWorkSize(130, 5), 5u * 3u + 1u);
     EXPECT_EQ(tl::eighWorkSize(10), 104u);
 }

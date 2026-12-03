@@ -33,8 +33,8 @@ namespace detail {
 template<std::size_t N, bool Forward, bool Trans, bool Unit, class T>
 AETHER_DEVICEHOST() void substitute(const Team& tm, const T* m, T* x, std::size_t k)
 {
-    const std::size_t rank = static_cast<std::size_t>(tm.rank);
-    const std::size_t size = static_cast<std::size_t>(tm.size);
+    const std::size_t rank = static_cast<std::size_t>(tm.rank());
+    const std::size_t size = static_cast<std::size_t>(tm.size());
     for (std::size_t s = 0; s < N; ++s) {
         const std::size_t i = Forward ? s : N - 1 - s;
         if constexpr (!Unit) {
@@ -42,7 +42,7 @@ AETHER_DEVICEHOST() void substitute(const Team& tm, const T* m, T* x, std::size_
             for (std::size_t c = rank; c < k; c += size) {
                 x[i * k + c] /= d;
             }
-            tm.sync();
+            tm.barrier();
         }
         const std::size_t r0 = Forward ? i + 1 : 0;
         const std::size_t rows = Forward ? N - 1 - i : i;
@@ -52,7 +52,7 @@ AETHER_DEVICEHOST() void substitute(const Team& tm, const T* m, T* x, std::size_
             const T coef = Trans ? m[i * N + r] : m[r * N + i];
             x[r * k + c] -= coef * x[i * k + c];
         }
-        tm.sync();
+        tm.barrier();
     }
 }
 
@@ -61,7 +61,7 @@ template<class T>
 AETHER_DEVICEHOST() void copyIn(const Team& tm, T* x, const T* b, std::size_t n)
 {
     if (b != x) {
-        for (std::size_t e = static_cast<std::size_t>(tm.rank); e < n; e += static_cast<std::size_t>(tm.size)) {
+        for (std::size_t e = static_cast<std::size_t>(tm.rank()); e < n; e += static_cast<std::size_t>(tm.size())) {
             x[e] = b[e];
         }
     }
@@ -71,7 +71,7 @@ AETHER_DEVICEHOST() void copyIn(const Team& tm, T* x, const T* b, std::size_t n)
 template<class T>
 AETHER_DEVICEHOST() void zeroOut(const Team& tm, T* x, std::size_t n)
 {
-    for (std::size_t e = static_cast<std::size_t>(tm.rank); e < n; e += static_cast<std::size_t>(tm.size)) {
+    for (std::size_t e = static_cast<std::size_t>(tm.rank()); e < n; e += static_cast<std::size_t>(tm.size())) {
         x[e] = T(0);
     }
 }

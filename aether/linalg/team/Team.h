@@ -9,8 +9,8 @@
  *        the sizes and loop helpers shared by the team family.
  *
  * A team is the set of threads that work on ONE matrix: a 1-D thread block on
- * the device (`rank = threadIdx.x`, `size = blockDim.x`, `sync() = __syncthreads()`),
- * or on the host a team of size 1 (`rank 0`, `sync()` a no-op) or a team of host
+ * the device (`rank() = threadIdx.x`, `size() = blockDim.x`, `barrier() = __syncthreads()`),
+ * or on the host a team of size 1 (`rank() 0`, `barrier()` a no-op) or a team of host
  * threads that bring their own barrier. The team size is a performance
  * constant: every result in this family is bit-independent of it, and the
  * size-1 team is the CPU twin of the same code.
@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "aether/group/Group.h"
 #include "aether/macros.h"
 
 namespace aether {
@@ -51,38 +52,32 @@ inline constexpr bool supported_v = (std::is_same_v<T, float> || std::is_same_v<
 } // namespace detail
 
 /**
- * @brief The calling thread's place in its team.
+ * @brief The calling thread's place in its team: the group whose lanes are the
+ * threads that work on one matrix.
  *
- * Plain data, passed by value. A host team of several threads sets `barrier`
- * and `ctx`; on the device `sync()` is the block barrier whatever they hold.
+ * Plain data, passed by value, held by `aether::Group`: `rank()`, `size()` and
+ * `barrier()` are the group's. A host team of several threads is made with
+ * `Group::of`; on the device `barrier()` is the block barrier whatever the
+ * group holds.
  */
-struct Team {
-    int rank = 0;                      ///< This thread's index in the team, `0 <= rank < size`.
-    int size = 1;                      ///< Threads in the team.
-    void (*barrier)(void*) = nullptr;  ///< Host only: the team barrier; null for a team of 1.
-    void* ctx = nullptr;               ///< Host only: argument of `barrier`.
+struct Team : aether::Group {
+    /** @brief The team of one thread. */
+    AETHER_DEVICEHOST() constexpr Team() = default;
 
-    /** @brief Barrier over the whole team, with the memory effects of every thread visible after it. */
-    AETHER_DEVICEHOST() void sync() const
+    /** @brief The team whose place, size and barrier are the group `g`'s. */
+    AETHER_DEVICEHOST() constexpr explicit Team(const aether::Group& g)
+        : aether::Group(g)
     {
-#if defined(__CUDA_ARCH__)
-        __syncthreads();
-#else
-        if (barrier != nullptr) {
-            barrier(ctx);
-        }
-#endif
     }
 
     /** @brief The team of the current thread block (1-D blocks) on the device; the team of 1 on the host. */
     AETHER_DEVICEHOST() static Team here()
     {
-        Team t;
 #if defined(__CUDA_ARCH__)
-        t.rank = static_cast<int>(threadIdx.x);
-        t.size = static_cast<int>(blockDim.x);
+        return Team(aether::Group::of(static_cast<int>(threadIdx.x), static_cast<int>(blockDim.x)));
+#else
+        return Team();
 #endif
-        return t;
     }
 };
 

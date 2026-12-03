@@ -120,7 +120,7 @@ fn write(
     if copy {
         f.need(Need::Linalg);
         f.need(Need::Team);
-        f.emit(format!("{{ const aether::linalg::team::Team hawk_tm = aether::linalg::team::Team::here(); for (Int hawk_lk = hawk_tm.rank; hawk_lk < {size}; hawk_lk += hawk_tm.size) {assign} }}"));
+        f.emit(format!("{{ const aether::linalg::team::Team hawk_tm = aether::linalg::team::Team::here(); for (Int hawk_lk = hawk_tm.rank(); hawk_lk < {size}; hawk_lk += hawk_tm.size()) {assign} }}"));
     } else {
         f.emit(format!(
             "for (Int hawk_lk = 0; hawk_lk < {size}; ++hawk_lk) {assign}"

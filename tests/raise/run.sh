@@ -104,9 +104,25 @@ for refusal in late:10:group-late twice:10:group-twice nested:10:group-nested; d
     leg "raise driver stops a group declared $name, naming the file and line" $?
 done
 
-$CXX $flags -fsyntax-only "-I$aether" group_normal.cpp > out/group_normal.log 2>&1
-[ $? != 0 ] && grep -q "aether::Group cannot run in a native build" out/group_normal.log
-leg "a kernel that uses a group, built in a normal build, stops at compile time with the group's one message" $?
+$CXX $flags "-I$aether" -I$example/physics/include group_native.cpp -o out/group_native > out/group_native_build.log 2>&1 \
+    && ./out/group_native > out/group_native_values.txt
+leg "the six group kernels build in a normal build and run through the launcher" $?
+
+for misuse in mismatch:"the body declares lanes(4) and the launcher was given lanes(8)" \
+    outside:"called outside aether::launchGroups" twice:"the body declares its group twice" \
+    maxsize:"above maxSize(3)"; do
+    name=${misuse%%:*}; message=${misuse#*:}
+    ./out/group_native "$name" > out/group_native_$name.log 2>&1
+    [ $? != 0 ] && grep -q "$message" out/group_native_$name.log
+    leg "the launcher stops a group misuse ($name) with its message" $?
+done
+
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" group_native_check.py out/group_native_values.txt > out/group_native_check.log 2>&1 \
+        && [ "$(grep -c 'within the bound$' out/group_native_check.log)" = 3 ] \
+        && [ "$(grep -c 'equal the reference$' out/group_native_check.log)" = 4 ]
+    leg "the six group kernels run natively: sums within their bound, the rest equal their NumPy references" $?
+fi
 
 if [ -n "${PYTHON:-}" ]; then
     # The value legs compare a unit the backend builds with the normal arm built above. The two need

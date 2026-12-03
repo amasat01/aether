@@ -118,7 +118,7 @@ fn call(step: &Step) -> Result<String, Refusal> {
         "chol_from" => format!("{TEAM}choleskyFrom<{n}>(hawk_tm, hawk_f, hawk_a);"),
         "eigh" => format!("{TEAM}eigh<{n}>(hawk_tm, hawk_f, hawk_a);"),
         "lu_inverse" => format!("{TEAM}luInverse<{n}>(hawk_tm, hawk_f, hawk_x);"),
-        "lu_det" => format!("if (hawk_tm.rank == 0) *hawk_x = {TEAM}luDet<{n}>(hawk_f);"),
+        "lu_det" => format!("if (hawk_tm.rank() == 0) *hawk_x = {TEAM}luDet<{n}>(hawk_f);"),
         "lu_solve" | "lu_solve_t" | "cho_solve" | "tri_lower" | "tri_upper_t" => {
             let name = match step.op.as_str() {
                 "lu_solve" => "luSolve",
@@ -141,8 +141,8 @@ fn strs(lines: &[&str]) -> Vec<String> {
 /// The halving tree over `hawk_sh`, `width` cells, ending with the barrier.
 fn halving_tree(width: usize) -> Vec<String> {
     strs(&[&format!("for (std::size_t hawk_w = {}; hawk_w > 0; hawk_w >>= 1) {{", width / 2),
-        "    for (std::size_t hawk_i = static_cast<std::size_t>(hawk_tm.rank); hawk_i < hawk_w; hawk_i += static_cast<std::size_t>(hawk_tm.size))",
-        "        hawk_sh[hawk_i] += hawk_sh[hawk_i + hawk_w];", "    hawk_tm.sync();", "}"])
+        "    for (std::size_t hawk_i = static_cast<std::size_t>(hawk_tm.rank()); hawk_i < hawk_w; hawk_i += static_cast<std::size_t>(hawk_tm.size()))",
+        "        hawk_sh[hawk_i] += hawk_sh[hawk_i + hawk_w];", "    hawk_tm.barrier();", "}"])
 }
 
 /// The declaration of a team's scratch of `width` partial sums: in shared memory on the device.
@@ -255,7 +255,7 @@ fn block_sum(
             "Real* const hawk_out = {}.data();",
             scratch(step.plane("out")?)
         ));
-        lines.extend(strs(&[&format!("for (std::size_t hawk_e = static_cast<std::size_t>(hawk_tm.rank); hawk_e < {}; hawk_e += static_cast<std::size_t>(hawk_tm.size))", p * q),
+        lines.extend(strs(&[&format!("for (std::size_t hawk_e = static_cast<std::size_t>(hawk_tm.rank()); hawk_e < {}; hawk_e += static_cast<std::size_t>(hawk_tm.size()))", p * q),
             "    hawk_out[hawk_key + hawk_e * hawk_keys] = hawk_g[hawk_e];"]));
     }
     Ok(lines)
@@ -329,15 +329,15 @@ fn grouped_store(
     }
     let mut lines = vec![];
     lines.push(partials_decl(groups, device));
-    lines.extend(strs(&[&format!("for (std::size_t hawk_i = static_cast<std::size_t>(hawk_tm.rank); hawk_i < {groups}; hawk_i += static_cast<std::size_t>(hawk_tm.size))"),
-        &format!("    hawk_sh[hawk_i] = {}.data()[hawk_key * {groups} + hawk_i];", scratch(step.plane("gp")?)), "hawk_tm.sync();"]));
+    lines.extend(strs(&[&format!("for (std::size_t hawk_i = static_cast<std::size_t>(hawk_tm.rank()); hawk_i < {groups}; hawk_i += static_cast<std::size_t>(hawk_tm.size()))"),
+        &format!("    hawk_sh[hawk_i] = {}.data()[hawk_key * {groups} + hawk_i];", scratch(step.plane("gp")?)), "hawk_tm.barrier();"]));
     lines.extend(halving_tree(groups));
     lines.extend(strs(&[
         &format!(
-            "if (hawk_tm.rank == 0) {}.data()[hawk_key] = hawk_sh[0];",
+            "if (hawk_tm.rank() == 0) {}.data()[hawk_key] = hawk_sh[0];",
             scratch(step.plane("out")?)
         ),
-        "hawk_tm.sync();",
+        "hawk_tm.barrier();",
     ]));
     Ok(lines)
 }
@@ -355,7 +355,7 @@ fn host_fold(term: &str, groups: usize) -> Vec<String> {
 /// The fold of a block part on the device: each thread of the team adds the rows of its own virtual lanes in order.
 fn device_fold(term: &str, groups: usize) -> Vec<String> {
     let virtual_lanes = FOLD_LANES * groups;
-    strs(&[&format!("for (std::size_t hawk_t = static_cast<std::size_t>(hawk_tm.rank); hawk_t < {FOLD_LANES}; hawk_t += static_cast<std::size_t>(hawk_tm.size)) {{"),
+    strs(&[&format!("for (std::size_t hawk_t = static_cast<std::size_t>(hawk_tm.rank()); hawk_t < {FOLD_LANES}; hawk_t += static_cast<std::size_t>(hawk_tm.size())) {{"),
         "    Real hawk_s = Real(0);",
         &format!("    for (std::size_t hawk_r = hawk_grp * {FOLD_LANES} + hawk_t; hawk_r < hawk_rows; hawk_r += {virtual_lanes})"),
         &format!("        hawk_s += {term};"), "    hawk_sh[hawk_t] = hawk_s;", "}"])
@@ -445,14 +445,14 @@ fn block_part(
     } else {
         host_fold(term, groups)
     });
-    lines.push("hawk_tm.sync();".to_string());
+    lines.push("hawk_tm.barrier();".to_string());
     lines.extend(halving_tree(FOLD_LANES));
     lines.extend(strs(&[
         &format!(
-            "if (hawk_tm.rank == 0) {}.data()[hawk_key * {groups} + hawk_grp] = hawk_sh[0];",
+            "if (hawk_tm.rank() == 0) {}.data()[hawk_key * {groups} + hawk_grp] = hawk_sh[0];",
             scratch(step.plane("gp")?)
         ),
-        "hawk_tm.sync();",
+        "hawk_tm.barrier();",
     ]));
     Ok(lines)
 }
@@ -474,10 +474,10 @@ fn ordered_fold(step: &Step, banded: bool) -> Result<Vec<String>, Refusal> {
         &format!("const Real* const hawk_v = {}.data();", scratch(step.plane("v")?)),
         &format!("const Real* const hawk_c = {}.data();", scratch(step.plane("i")?)),
         &format!("Real* const hawk_out = {}.data();", scratch(step.plane("out")?)),
-        &format!("for (std::size_t hawk_e = static_cast<std::size_t>(hawk_tm.rank); hawk_e < {n}; hawk_e += static_cast<std::size_t>(hawk_tm.size)) {{"),
+        &format!("for (std::size_t hawk_e = static_cast<std::size_t>(hawk_tm.rank()); hawk_e < {n}; hawk_e += static_cast<std::size_t>(hawk_tm.size())) {{"),
         "    Real hawk_s = Real(0);", "    for (std::size_t hawk_r = 0; hawk_r < hawk_rows; ++hawk_r)",
         &format!("        hawk_s += hawk_v[(hawk_key * hawk_rows + hawk_r) * {n} + hawk_e];"),
-        &format!("    hawk_out[static_cast<std::size_t>(hawk_c[hawk_key * {n} + hawk_e])] = hawk_s;"), "}", "hawk_tm.sync();"]))
+        &format!("    hawk_out[static_cast<std::size_t>(hawk_c[hawk_key * {n} + hawk_e])] = hawk_s;"), "}", "hawk_tm.barrier();"]))
 }
 
 /// The chunks of an ordered scatter: `min(max_chunks, max(1, nSamples / cells))`.
@@ -509,8 +509,8 @@ fn scatter_zero(step: &Step, banded: bool) -> Result<Vec<String>, Refusal> {
     };
     lines.extend(strs(&[&pointer,
         &format!("std::int32_t* const hawk_m = const_cast<std::int32_t*>({}.data());", scratch(step.plane("status")?)),
-        "if (hawk_tm.rank == 0) {", &format!("    for (std::size_t hawk_b = 0; hawk_b < hawk_chunks; ++hawk_b) hawk_p[hawk_b] = {zero};"),
-        "    if (hawk_lane == 0) hawk_m[0] = static_cast<std::int32_t>(hawk_cells);", "}", "hawk_tm.sync();"]));
+        "if (hawk_tm.rank() == 0) {", &format!("    for (std::size_t hawk_b = 0; hawk_b < hawk_chunks; ++hawk_b) hawk_p[hawk_b] = {zero};"),
+        "    if (hawk_lane == 0) hawk_m[0] = static_cast<std::int32_t>(hawk_cells);", "}", "hawk_tm.barrier();"]));
     Ok(lines)
 }
 
@@ -551,7 +551,7 @@ fn serial_walk(n: i64, banded: bool) -> Vec<String> {
         "            hawk_p[static_cast<std::size_t>(hawk_key) * hawk_chunks + static_cast<std::size_t>(hawk_lane)] += hawk_v[hawk_r];".to_string()
     };
     strs(&[
-        "if (hawk_tm.rank == 0)",
+        "if (hawk_tm.rank() == 0)",
         &format!(
             "    for (std::size_t hawk_r = hawk_lo * {n}; hawk_r < hawk_hi * {n}; ++hawk_r) {{"
         ),
@@ -563,7 +563,7 @@ fn serial_walk(n: i64, banded: bool) -> Vec<String> {
         "            hawk_m[1 + hawk_lane] = 1;",
         "        hawk_k[hawk_r] = -1;",
         "    }",
-        "hawk_tm.sync();",
+        "hawk_tm.barrier();",
     ])
 }
 
@@ -598,10 +598,10 @@ fn device_walk(n: i64, banded: bool) -> Vec<String> {
     let mut lines = strs(&[
         &decl,
         "if (hawk_cells <= 1024) {",
-        &format!("    for (std::size_t hawk_j = static_cast<std::size_t>(hawk_tm.rank); hawk_j < static_cast<std::size_t>(hawk_cells); hawk_j += static_cast<std::size_t>(hawk_tm.size)) hawk_bin[hawk_j] = {zero};"),
-        "    hawk_tm.sync();",
-        "    if (hawk_tm.rank < 32) {",
-        "        const unsigned hawk_ln = static_cast<unsigned>(hawk_tm.rank);",
+        &format!("    for (std::size_t hawk_j = static_cast<std::size_t>(hawk_tm.rank()); hawk_j < static_cast<std::size_t>(hawk_cells); hawk_j += static_cast<std::size_t>(hawk_tm.size())) hawk_bin[hawk_j] = {zero};"),
+        "    hawk_tm.barrier();",
+        "    if (hawk_tm.rank() < 32) {",
+        "        const unsigned hawk_ln = static_cast<unsigned>(hawk_tm.rank());",
         &format!("        const std::size_t hawk_end = hawk_hi * {n};"),
         &format!("        for (std::size_t hawk_b = hawk_lo * {n}; hawk_b < hawk_end; hawk_b += 32) {{"),
         "            const std::size_t hawk_r = hawk_b + hawk_ln;",
@@ -631,8 +631,8 @@ fn device_walk(n: i64, banded: bool) -> Vec<String> {
         "            if (hawk_in && hawk_mk != -1) hawk_k[hawk_r] = -1;",
         "        }",
         "    }",
-        "    hawk_tm.sync();",
-        "    for (std::size_t hawk_j = static_cast<std::size_t>(hawk_tm.rank); hawk_j < static_cast<std::size_t>(hawk_cells); hawk_j += static_cast<std::size_t>(hawk_tm.size))",
+        "    hawk_tm.barrier();",
+        "    for (std::size_t hawk_j = static_cast<std::size_t>(hawk_tm.rank()); hawk_j < static_cast<std::size_t>(hawk_cells); hawk_j += static_cast<std::size_t>(hawk_tm.size()))",
         &combine,
         "} else {",
     ]));
@@ -653,9 +653,9 @@ fn scatter_cells(step: &Step, banded: bool) -> Result<Vec<String>, Refusal> {
         ));
     }
     lines.extend(strs(&[&format!("const Real* const hawk_p = {}.data() + static_cast<std::size_t>(hawk_lane) * hawk_chunks;", scratch(step.plane("part")?)),
-        &format!("Real* const hawk_out = {}.data();", scratch(step.plane("out")?)), "if (hawk_tm.rank == 0) {", "    Real hawk_s = Real(0);",
+        &format!("Real* const hawk_out = {}.data();", scratch(step.plane("out")?)), "if (hawk_tm.rank() == 0) {", "    Real hawk_s = Real(0);",
         "    for (std::size_t hawk_b = 0; hawk_b < hawk_chunks; ++hawk_b) hawk_s += hawk_p[hawk_b];",
-        "    hawk_out[hawk_lane] += hawk_s;", "}", "hawk_tm.sync();"]));
+        "    hawk_out[hawk_lane] += hawk_s;", "}", "hawk_tm.barrier();"]));
     Ok(lines)
 }
 
@@ -715,10 +715,10 @@ fn eigh_warp(step: &Step) -> Result<Vec<String>, Refusal> {
     Ok(strs(&[
         "#if defined(__CUDA_ARCH__)",
         "__shared__ aether::linalg::warp::EighValuesScratch<Real> hawk_scratch;",
-        "if (hawk_tm.rank < 32) {",
+        "if (hawk_tm.rank() < 32) {",
         "    const auto hawk_r = aether::linalg::warp::eighValues<32>(hawk_scratch, static_cast<const Real*>(hawk_a));",
-        "    hawk_w[hawk_tm.rank] = hawk_r.w;",
-        "    if (hawk_tm.rank == 0) *hawk_info = hawk_r.info;",
+        "    hawk_w[hawk_tm.rank()] = hawk_r.w;",
+        "    if (hawk_tm.rank() == 0) *hawk_info = hawk_r.info;",
         "}",
         "#else       // the host's team of one: the one-thread form, same bits",
         "aether::linalg::EighValues<Real, 32> hawk_r;",
@@ -726,7 +726,7 @@ fn eigh_warp(step: &Step) -> Result<Vec<String>, Refusal> {
         "for (int hawk_k = 0; hawk_k < 32; ++hawk_k) hawk_w[hawk_k] = hawk_r.w[hawk_k];",
         "*hawk_info = hawk_r.info;",
         "#endif",
-        "hawk_tm.sync();",
+        "hawk_tm.barrier();",
     ]))
 }
 
@@ -861,10 +861,10 @@ mod tests {
             [
                 "#if defined(__CUDA_ARCH__)",
                 "__shared__ aether::linalg::warp::EighValuesScratch<Real> hawk_scratch;",
-                "if (hawk_tm.rank < 32) {",
+                "if (hawk_tm.rank() < 32) {",
                 "    const auto hawk_r = aether::linalg::warp::eighValues<32>(hawk_scratch, static_cast<const Real*>(hawk_a));",
-                "    hawk_w[hawk_tm.rank] = hawk_r.w;",
-                "    if (hawk_tm.rank == 0) *hawk_info = hawk_r.info;",
+                "    hawk_w[hawk_tm.rank()] = hawk_r.w;",
+                "    if (hawk_tm.rank() == 0) *hawk_info = hawk_r.info;",
                 "}",
                 "#else       // the host's team of one: the one-thread form, same bits",
                 "aether::linalg::EighValues<Real, 32> hawk_r;",
@@ -872,7 +872,7 @@ mod tests {
                 "for (int hawk_k = 0; hawk_k < 32; ++hawk_k) hawk_w[hawk_k] = hawk_r.w[hawk_k];",
                 "*hawk_info = hawk_r.info;",
                 "#endif",
-                "hawk_tm.sync();",
+                "hawk_tm.barrier();",
             ]
             .join("\n")
         );

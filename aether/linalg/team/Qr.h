@@ -52,8 +52,8 @@ template<std::size_t N, class T>
 AETHER_DEVICEHOST() void reflect(const Team& tm, const T* qr, T tau, std::size_t m, std::size_t j, T* x,
                                  std::size_t ld, std::size_t c0, std::size_t cols, T* work)
 {
-    const std::size_t rank = static_cast<std::size_t>(tm.rank);
-    const std::size_t size = static_cast<std::size_t>(tm.size);
+    const std::size_t rank = static_cast<std::size_t>(tm.rank());
+    const std::size_t size = static_cast<std::size_t>(tm.size());
     const std::size_t nt = (m + qrTile - 1) / qrTile;
     for (std::size_t e = rank; e < cols * nt; e += size) {
         const std::size_t c = c0 + e / nt;
@@ -69,7 +69,7 @@ AETHER_DEVICEHOST() void reflect(const Team& tm, const T* qr, T tau, std::size_t
         }
         work[e] = s;
     }
-    tm.sync();
+    tm.barrier();
     for (std::size_t q = rank; q < cols; q += size) {
         T w = T(0);
         for (std::size_t t = 0; t < nt; ++t) {
@@ -77,13 +77,13 @@ AETHER_DEVICEHOST() void reflect(const Team& tm, const T* qr, T tau, std::size_t
         }
         work[q * nt] = tau * w;
     }
-    tm.sync();
+    tm.barrier();
     for (std::size_t e = rank; e < (m - j) * cols; e += size) {
         const std::size_t i = j + e / cols;
         const std::size_t q = e % cols;
         x[i * ld + c0 + q] -= work[q * nt] * (i == j ? T(1) : qr[i * N + j]);
     }
-    tm.sync();
+    tm.barrier();
 }
 
 } // namespace detail
@@ -95,13 +95,13 @@ template<std::size_t N, class T>
 AETHER_DEVICEHOST() void qr(const Team& tm, const TeamQr<T, N>& f, const T* a_in, std::size_t m)
 {
     static_assert(detail::supported_v<T, N>, "aether::linalg::team: T must be float or double and 1 <= N <= team::max_dim");
-    const std::size_t rank = static_cast<std::size_t>(tm.rank);
-    const std::size_t size = static_cast<std::size_t>(tm.size);
+    const std::size_t rank = static_cast<std::size_t>(tm.rank());
+    const std::size_t size = static_cast<std::size_t>(tm.size());
     const std::size_t nt = (m + qrTile - 1) / qrTile;
     T* a = f.a;
     T* work = f.work;
     detail::copyIn(tm, a, a_in, m * N);
-    tm.sync();
+    tm.barrier();
     for (std::size_t j = 0; j < N; ++j) {
         for (std::size_t t = rank; t < nt; t += size) {  // tile partials of |a[j+1:, j]|^2
             std::size_t lo = t * qrTile;
@@ -115,7 +115,7 @@ AETHER_DEVICEHOST() void qr(const Team& tm, const TeamQr<T, N>& f, const T* a_in
             }
             work[t] = s;
         }
-        tm.sync();
+        tm.barrier();
         if (rank == 0) {
             T xs = T(0);
             for (std::size_t t = 0; t < nt; ++t) {
@@ -134,17 +134,17 @@ AETHER_DEVICEHOST() void qr(const Team& tm, const TeamQr<T, N>& f, const T* a_in
             f.tau[j] = tau;
             work[nt] = scale;  // slot past the tile partials
         }
-        tm.sync();
+        tm.barrier();
         const T tau = f.tau[j];
         if (tau != T(0)) {
             const T scale = work[nt];
             for (std::size_t i = j + 1 + rank; i < m; i += size) {
                 a[i * N + j] *= scale;
             }
-            tm.sync();
+            tm.barrier();
             detail::reflect<N>(tm, a, tau, m, j, a, N, j + 1, N - 1 - j, work);
         }
-        tm.sync();
+        tm.barrier();
     }
     if (rank == 0) {
         *f.info = 0;
@@ -155,7 +155,7 @@ AETHER_DEVICEHOST() void qr(const Team& tm, const TeamQr<T, N>& f, const T* a_in
             }
         }
     }
-    tm.sync();
+    tm.barrier();
 }
 
 /**
@@ -175,12 +175,12 @@ AETHER_DEVICEHOST() void qrSolve(const Team& tm, const TeamQr<T, N>& f, std::siz
             }
         }
     }
-    const std::size_t rank = static_cast<std::size_t>(tm.rank);
-    const std::size_t size = static_cast<std::size_t>(tm.size);
+    const std::size_t rank = static_cast<std::size_t>(tm.rank());
+    const std::size_t size = static_cast<std::size_t>(tm.size());
     for (std::size_t e = rank; e < N * k; e += size) {
         x[e] = (*f.info == 0) ? b[e] : T(0);
     }
-    tm.sync();
+    tm.barrier();
     if (*f.info == 0) {
         detail::substitute<N, false, false, false>(tm, f.a, x, k);
     }
@@ -195,10 +195,10 @@ template<std::size_t N, class T>
 AETHER_DEVICEHOST() void qrGramSolve(const Team& tm, const TeamQr<T, N>& f, const T* b, T* x, std::size_t k = 1)
 {
     detail::copyIn(tm, x, b, N * k);
-    tm.sync();
+    tm.barrier();
     if (*f.info != 0) {
         detail::zeroOut(tm, x, N * k);
-        tm.sync();
+        tm.barrier();
         return;
     }
     detail::substitute<N, true, true, false>(tm, f.a, x, k);    // R^T Y = B

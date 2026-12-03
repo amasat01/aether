@@ -14,216 +14,207 @@
  *
  *     aether::Group g = aether::group(aether::lanes(8));
  *
- * What a group means is stated by the IR a kernel is raised into; no native
- * launcher runs one. In a normal build every entry of this header therefore
- * stops the compiler with `AETHER_GROUP_NOT_RUNNABLE`. The trace arm replaces
- * this header with one that records the group (`aether/raise/arm`).
+ * A group is made by whoever launches its lanes. `Group::of` makes the group a
+ * host team or a device block runs under; the place (`rank`, `size`) and the
+ * barrier run there. `aether::launchGroups` (`aether/group/Launch.h`) runs a
+ * group kernel natively: one host thread per lane, the lanes of one group
+ * together, the groups one after another. That is the reference meaning of the
+ * author form, not the fast path: the unit the writers emit runs each phase as
+ * one loop over the lanes. `scratch`, the combines and `group` need a launcher
+ * and stop by name without one. The trace arm replaces this header with one
+ * that records the group (`aether/raise/arm`).
  */
 
 #include <cstddef>
 
 #include "aether/group/Tags.h"
+#include "aether/macros.h"
 #include "aether/raise/real.h"
-
-/** @brief The one message of every entry of this header in a normal build. */
-#define AETHER_GROUP_NOT_RUNNABLE                                              \
-    "aether::Group cannot run in a native build: raise the kernel with the "   \
-    "raise driver (the trace arm) and run the unit it writes"
+#include "aether/view/Edge.h"
 
 namespace aether {
 
 namespace detail {
-
-/** @brief False for every argument; a dependent condition keeps a
- * `static_assert` from firing until an entry is used. */
-template<class...>
-inline constexpr bool groupNotRunnable = false;
-
-/** @brief Declared and never defined: the value an entry that cannot run
- * would return. */
-template<class T>
-T neverRuns();
-
-/** @brief What a membership constructor returns, so that the compiler reports
- * the entry that stopped it and nothing after it. */
-struct Membership { };
-
+/** @brief How the lanes of a launch are put into groups; defined by the
+ * launcher's header. */
+struct Membership;
 } // namespace detail
 
-/** @brief A scratch plane of a group: one `T` per place of the group. */
+/** @brief A scratch plane of a group: one `T` per place of the group, shared by
+ * the lanes of the group. Made by `Group::scratch`. */
 template<class T>
 class Scratch {
 public:
-    /** @brief The element at `place`, to read or to store into. */
-    T& operator[](const Int&) const
-    {
-        static_assert(detail::groupNotRunnable<T>, AETHER_GROUP_NOT_RUNNABLE);
-        return detail::neverRuns<T&>();
-    }
+    /** @brief The element at `place`, to read or to store into; a place outside
+     * `[0, size)` stops (`at` takes an edge rule for such a place). */
+    T& operator[](const Int& place) const;
 
     /** @brief The element at `place` under the edge rule `rule`
      * (`edge::clamp`, `edge::wrap`, `edge::unchecked`) for a place outside the
      * plane. */
-    T at(const Int&, EdgeRule) const
+    T at(const Int& place, EdgeRule rule) const;
+
+private:
+    friend class Group;
+    Scratch(T* elements, int size)
+        : elements_(elements)
+        , size_(size)
     {
-        static_assert(detail::groupNotRunnable<T>, AETHER_GROUP_NOT_RUNNABLE);
-        return detail::neverRuns<T>();
     }
+
+    T* elements_;
+    int size_;
 };
 
-/** @brief The lanes that make one group. */
+/**
+ * @brief The lanes that make one group.
+ *
+ * Whoever launches the lanes (a host team of threads, a device block, the
+ * launcher of `aether/group/Launch.h`) makes the group with `of`; the lane then
+ * asks it for its place and meets the others at its barrier. These run on the
+ * host and on the device. The members that combine the lanes' values or share
+ * planes (`scratch`, the reductions, `scan`) are declared here and defined by
+ * the launcher's header; on the host each stores the lane's value at its
+ * place, meets the group at the barrier, folds the values in rank order and
+ * meets again.
+ */
 class Group {
 public:
-    /** @brief This lane's place in its group, from 0. */
-    template<class Unused = void>
-    Int rank() const
+    /** @brief The group of one lane: rank 0, size 1, a barrier that does
+     * nothing. */
+    AETHER_DEVICEHOST() constexpr Group() = default;
+
+    /**
+     * @brief The group a launcher made of `size` lanes, as seen from the lane
+     * of place `rank`.
+     * @param barrier Host only: called by every lane of the group at
+     * `barrier()`, with `context`; null for a group of one. On a device the
+     * block barrier is used whatever it holds.
+     */
+    AETHER_DEVICEHOST()
+    static constexpr Group of(int rank, int size,
+        void (*barrier)(void*) = nullptr, void* context = nullptr)
     {
-        static_assert(
-            detail::groupNotRunnable<Unused>, AETHER_GROUP_NOT_RUNNABLE);
-        return detail::neverRuns<Int>();
+        Group g;
+        g.rank_    = rank;
+        g.size_    = size;
+        g.barrier_ = barrier;
+        g.context_ = context;
+        return g;
     }
 
-    /** @brief The number of lanes of this lane's group. */
-    template<class Unused = void>
-    Int size() const
-    {
-        static_assert(
-            detail::groupNotRunnable<Unused>, AETHER_GROUP_NOT_RUNNABLE);
-        return detail::neverRuns<Int>();
-    }
+    /** @brief The group of one lane. */
+    AETHER_DEVICEHOST() static constexpr Group alone() { return Group{ }; }
+
+    /** @brief This lane's place in its group, from 0 up to `size() - 1`. A
+     * plain `int`: the team headers index and count with it, and it is what
+     * the trace arm's `Int` is in a normal build. */
+    AETHER_DEVICEHOST() constexpr int rank() const { return rank_; }
+
+    /** @brief The number of lanes of this lane's group, as an `int` like
+     * `rank()`. */
+    AETHER_DEVICEHOST() constexpr int size() const { return size_; }
 
     /** @brief Ends the phase: every lane of the group reaches this point
-     * before any goes on, so scratch stored before it is visible after it. */
-    template<class Unused = void>
-    void barrier() const
+     * before any goes on, so memory written before it is visible after it. */
+    AETHER_DEVICEHOST() void barrier() const
     {
-        static_assert(
-            detail::groupNotRunnable<Unused>, AETHER_GROUP_NOT_RUNNABLE);
+#if defined(__CUDA_ARCH__)
+        __syncthreads();
+#else
+        if (barrier_ != nullptr) {
+            barrier_(context_);
+        }
+#endif
     }
 
     /** @brief Declares the scratch plane `name`, one `T` (a scalar) per place
-     * of the group. */
+     * of the group. Every lane of the group declares it, in the same order. */
     template<class T>
-    Scratch<T> scratch(const char*) const
-    {
-        static_assert(detail::groupNotRunnable<T>, AETHER_GROUP_NOT_RUNNABLE);
-        return detail::neverRuns<Scratch<T>>();
-    }
+    Scratch<T> scratch(const char* name) const;
 
     /** @brief The sum of `x` over the lanes of the group, the same on every
-     * lane, added in a fixed tree. */
+     * lane, added in a fixed tree: the two halves of the lanes are added, the
+     * width halving down to one. */
     template<class V>
-    V sum(const V&) const
-    {
-        static_assert(detail::groupNotRunnable<V>, AETHER_GROUP_NOT_RUNNABLE);
-        return detail::neverRuns<V>();
-    }
+    V sum(const V& x) const;
 
     /** @brief The sum of `x` over the group, added one lane after the other in
      * rank order. */
     template<class V>
-    V sum(const V&, order::Lane) const
-    {
-        static_assert(detail::groupNotRunnable<V>, AETHER_GROUP_NOT_RUNNABLE);
-        return detail::neverRuns<V>();
-    }
+    V sum(const V& x, order::Lane) const;
 
     /** @brief The minimum of `x` over the group. */
     template<class V>
-    V min(const V&) const
-    {
-        static_assert(detail::groupNotRunnable<V>, AETHER_GROUP_NOT_RUNNABLE);
-        return detail::neverRuns<V>();
-    }
+    V min(const V& x) const;
 
     /** @brief The maximum of `x` over the group. */
     template<class V>
-    V max(const V&) const
-    {
-        static_assert(detail::groupNotRunnable<V>, AETHER_GROUP_NOT_RUNNABLE);
-        return detail::neverRuns<V>();
-    }
+    V max(const V& x) const;
 
     /** @brief Whether `flag` holds on any lane of the group. */
     template<class B>
-    B any(const B&) const
-    {
-        static_assert(detail::groupNotRunnable<B>, AETHER_GROUP_NOT_RUNNABLE);
-        return detail::neverRuns<B>();
-    }
+    B any(const B& flag) const;
 
     /** @brief Whether `flag` holds on every lane of the group. */
     template<class B>
-    B all(const B&) const
-    {
-        static_assert(detail::groupNotRunnable<B>, AETHER_GROUP_NOT_RUNNABLE);
-        return detail::neverRuns<B>();
-    }
+    B all(const B& flag) const;
 
     /** @brief The running sum of `x` over the lanes in rank order, the lane's
      * own value included. */
     template<class V>
-    V scan(const V&) const
-    {
-        static_assert(detail::groupNotRunnable<V>, AETHER_GROUP_NOT_RUNNABLE);
-        return detail::neverRuns<V>();
-    }
+    V scan(const V& x) const;
 
     /** @brief The running sum of `x` over the lanes in rank order, the lane's
      * own value left out. */
     template<class V>
-    V scan(const V&, Exclusive) const
-    {
-        static_assert(detail::groupNotRunnable<V>, AETHER_GROUP_NOT_RUNNABLE);
-        return detail::neverRuns<V>();
-    }
+    V scan(const V& x, Exclusive) const;
+
+private:
+    /** @brief The value of every lane, stored at its place, met at the
+     * barrier, folded by `fold` from the values in rank order, and met again so
+     * that no lane stores into the slots before every lane has read them. */
+    template<class V, class Fold>
+    V combine(const V& x, Fold fold) const;
+
+    int rank_               = 0;
+    int size_               = 1;
+    void (*barrier_)(void*) = nullptr;
+    void* context_          = nullptr;
 };
 
 /** @brief Membership: `count` consecutive lanes make a group. */
-template<class Count>
-constexpr detail::Membership lanes(Count)
-{
-    static_assert(detail::groupNotRunnable<Count>, AETHER_GROUP_NOT_RUNNABLE);
-    return { };
-}
+detail::Membership lanes(long count);
 
 /** @brief Membership: the lanes along the named axes make a group; the other
  * axes of the launch tell the groups apart. */
 template<std::size_t... Extents>
-constexpr detail::Membership over(const Axis<Extents>&...)
-{
-    static_assert(
-        detail::groupNotRunnable<Axis<Extents>...>, AETHER_GROUP_NOT_RUNNABLE);
-    return { };
-}
+detail::Membership over(const Axis<Extents>&... axes);
 
 /** @brief Membership: the lanes whose integer `plane` value is equal make a
  * group; every value lies in `[0, keys)`. */
 template<class Plane, class Keys>
-constexpr detail::Membership key(const Plane&, Keys)
-{
-    static_assert(
-        detail::groupNotRunnable<Plane, Keys>, AETHER_GROUP_NOT_RUNNABLE);
-    return { };
-}
+detail::Membership key(const Plane& plane, Keys keys);
 
 /** @brief The largest number of lanes of one group of a `key` membership;
  * needed when the body declares scratch. */
-template<class Count>
-constexpr detail::Membership maxSize(Count)
+struct MaxSize {
+    long lanes;
+};
+
+/** @brief The largest group `lanes` lanes may make; given to `group` and to the
+ * launcher beside a `key` membership. */
+inline MaxSize maxSize(long lanes)
 {
-    static_assert(detail::groupNotRunnable<Count>, AETHER_GROUP_NOT_RUNNABLE);
-    return { };
+    return MaxSize{ lanes };
 }
 
-/** @brief The group a membership (and, for `key`, a `maxSize`) describes. The
- * first statement of a kernel's body, once. */
-template<class... Parts>
-Group group(const Parts&...)
-{
-    static_assert(
-        detail::groupNotRunnable<Parts...>, AETHER_GROUP_NOT_RUNNABLE);
-    return Group{ };
-}
+/** @brief The group the launcher runs this lane under. The first statement of
+ * a kernel's body, once; the membership must be the one the launcher was given.
+ */
+Group group(const detail::Membership& membership);
+
+/** @brief The group a `key` membership and its `maxSize` describe. */
+Group group(detail::Membership membership, const MaxSize& largest);
 
 } // namespace aether

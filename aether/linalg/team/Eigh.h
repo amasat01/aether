@@ -42,8 +42,8 @@ template<std::size_t N, class T>
 AETHER_DEVICEHOST() void eigh(const Team& tm, const TeamEigh<T, N>& r, const T* a_in)
 {
     static_assert(detail::supported_v<T, N>, "aether::linalg::team: T must be float or double and 1 <= N <= team::max_dim");
-    const std::size_t rank = static_cast<std::size_t>(tm.rank);
-    const std::size_t size = static_cast<std::size_t>(tm.size);
+    const std::size_t rank = static_cast<std::size_t>(tm.rank());
+    const std::size_t size = static_cast<std::size_t>(tm.size());
     T* v = r.v;
     T* s = r.work;
     T* rot = r.work + N * N;  // c, sn
@@ -54,20 +54,20 @@ AETHER_DEVICEHOST() void eigh(const Team& tm, const TeamEigh<T, N>& r, const T* 
         s[e] = T(0.5) * a_in[i * N + j] + T(0.5) * a_in[j * N + i];
         v[e] = (i == j) ? T(1) : T(0);
     }
-    tm.sync();
+    tm.barrier();
     if constexpr (N == 1) {
         if (rank == 0) {
             r.w[0] = a_in[0];
             *r.info = 0;
         }
-        tm.sync();
+        tm.barrier();
         return;
     } else {
         T fro2 = T(0);
         for (std::size_t e = 0; e < N * N; ++e) {  // every thread, same order: no broadcast needed
             fro2 += s[e] * s[e];
         }
-        tm.sync();  // every thread has read s before the first rotation writes it
+        tm.barrier();  // every thread has read s before the first rotation writes it
         constexpr std::size_t sweeps = linalg::eighSweeps(N);
         for (std::size_t sweep = 0; sweep < sweeps; ++sweep) {
             for (std::size_t p = 0; p + 1 < N; ++p) {
@@ -91,7 +91,7 @@ AETHER_DEVICEHOST() void eigh(const Team& tm, const TeamEigh<T, N>& r, const T* 
                             rot[0] = T(0);  // c is positive for a real rotation: 0 marks a skip
                         }
                     }
-                    tm.sync();
+                    tm.barrier();
                     const T c = rot[0];
                     if (c != T(0)) {
                         const T sn = rot[1];
@@ -112,7 +112,7 @@ AETHER_DEVICEHOST() void eigh(const Team& tm, const TeamEigh<T, N>& r, const T* 
                             v[k * N + q] = sn * vp + c * vq;
                         }
                     }
-                    tm.sync();
+                    tm.barrier();
                 }
             }
         }
@@ -157,7 +157,7 @@ AETHER_DEVICEHOST() void eigh(const Team& tm, const TeamEigh<T, N>& r, const T* 
             }
             *r.info = info;
         }
-        tm.sync();
+        tm.barrier();
         for (std::size_t j = rank; j < N; j += size) {
             std::size_t big = 0;
             for (std::size_t k = 1; k < N; ++k) {
@@ -171,7 +171,7 @@ AETHER_DEVICEHOST() void eigh(const Team& tm, const TeamEigh<T, N>& r, const T* 
                 }
             }
         }
-        tm.sync();
+        tm.barrier();
     }
 }
 

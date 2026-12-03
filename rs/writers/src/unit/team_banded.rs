@@ -30,9 +30,9 @@ fn combine(dst: &str, src: &str) -> String {
 fn halving_tree(width: usize) -> Vec<String> {
     vec![
         format!("for (std::size_t hawk_w = {}; hawk_w > 0; hawk_w >>= 1) {{", width / 2),
-        "    for (std::size_t hawk_i = static_cast<std::size_t>(hawk_tm.rank); hawk_i < hawk_w; hawk_i += static_cast<std::size_t>(hawk_tm.size))".to_string(),
+        "    for (std::size_t hawk_i = static_cast<std::size_t>(hawk_tm.rank()); hawk_i < hawk_w; hawk_i += static_cast<std::size_t>(hawk_tm.size()))".to_string(),
         format!("        {}", combine("hawk_sh[hawk_i]", "hawk_sh[hawk_i + hawk_w]")),
-        "    hawk_tm.sync();".to_string(),
+        "    hawk_tm.barrier();".to_string(),
         "}".to_string(),
     ]
 }
@@ -42,13 +42,13 @@ fn halving_tree(width: usize) -> Vec<String> {
 pub(super) fn block_groups(gp: &str, out: &str, groups: usize) -> Vec<String> {
     let mut lines = vec![
         format!("__shared__ {PART} hawk_sh[{groups}];"),
-        format!("for (std::size_t hawk_i = static_cast<std::size_t>(hawk_tm.rank); hawk_i < {groups}; hawk_i += static_cast<std::size_t>(hawk_tm.size))"),
+        format!("for (std::size_t hawk_i = static_cast<std::size_t>(hawk_tm.rank()); hawk_i < {groups}; hawk_i += static_cast<std::size_t>(hawk_tm.size()))"),
         format!("    hawk_sh[hawk_i] = {}[hawk_i];", part_ptr(gp, &format!("hawk_key * {groups}"))),
-        "hawk_tm.sync();".to_string(),
+        "hawk_tm.barrier();".to_string(),
     ];
     lines.extend(halving_tree(groups));
-    lines.push(format!("if (hawk_tm.rank == 0) {out}.data()[hawk_key] = {ACC}::fromPartial(hawk_sh[0]).toBandedReal();"));
-    lines.push("hawk_tm.sync();".to_string());
+    lines.push(format!("if (hawk_tm.rank() == 0) {out}.data()[hawk_key] = {ACC}::fromPartial(hawk_sh[0]).toBandedReal();"));
+    lines.push("hawk_tm.barrier();".to_string());
     lines
 }
 
@@ -63,21 +63,21 @@ pub(super) fn block_fold(gp: &str, product: bool, groups: usize, row: &str) -> V
     };
     let mut lines = vec![
         format!("__shared__ {PART} hawk_sh[{BAND_LANES}];"),
-        format!("for (std::size_t hawk_t = static_cast<std::size_t>(hawk_tm.rank); hawk_t < {BAND_LANES}; hawk_t += static_cast<std::size_t>(hawk_tm.size)) {{"),
+        format!("for (std::size_t hawk_t = static_cast<std::size_t>(hawk_tm.rank()); hawk_t < {BAND_LANES}; hawk_t += static_cast<std::size_t>(hawk_tm.size())) {{"),
         format!("    {ACC} hawk_s;"),
         format!("    {UNROLL}"),
         format!("    for (std::size_t hawk_r = hawk_grp * {BAND_LANES} + hawk_t; hawk_r < hawk_rows; hawk_r += {})", BAND_LANES * groups),
         format!("        hawk_s.addTerm({term});"),
         "    hawk_sh[hawk_t] = hawk_s.partial();".to_string(),
         "}".to_string(),
-        "hawk_tm.sync();".to_string(),
+        "hawk_tm.barrier();".to_string(),
     ];
     lines.extend(halving_tree(BAND_LANES));
     lines.push(format!(
-        "if (hawk_tm.rank == 0) {}[hawk_grp] = hawk_sh[0];",
+        "if (hawk_tm.rank() == 0) {}[hawk_grp] = hawk_sh[0];",
         part_ptr(gp, &format!("hawk_key * {groups}"))
     ));
-    lines.push("hawk_tm.sync();".to_string());
+    lines.push("hawk_tm.barrier();".to_string());
     lines
 }
 
@@ -90,14 +90,14 @@ pub(super) fn ordered_fold(n: i64, v: &str, cell: &str, out: &str) -> Vec<String
         format!("const Real* const hawk_v = {v}.data();"),
         format!("const Real* const hawk_c = {cell}.data();"),
         format!("Real* const hawk_out = {out}.data();"),
-        format!("for (std::size_t hawk_e = static_cast<std::size_t>(hawk_tm.rank); hawk_e < {n}; hawk_e += static_cast<std::size_t>(hawk_tm.size)) {{"),
+        format!("for (std::size_t hawk_e = static_cast<std::size_t>(hawk_tm.rank()); hawk_e < {n}; hawk_e += static_cast<std::size_t>(hawk_tm.size())) {{"),
         format!("    {ACC} hawk_s;"),
         format!("    {UNROLL}"),
         "    for (std::size_t hawk_r = 0; hawk_r < hawk_rows; ++hawk_r)".to_string(),
         format!("        hawk_s.addTerm({BAND}(hawk_v[(hawk_key * hawk_rows + hawk_r) * {n} + hawk_e]));"),
         format!("    hawk_out[static_cast<std::size_t>(hawk_c[hawk_key * {n} + hawk_e])] = hawk_s.toBandedReal();"),
         "}".to_string(),
-        "hawk_tm.sync();".to_string(),
+        "hawk_tm.barrier();".to_string(),
     ]
 }
 
@@ -124,13 +124,13 @@ pub(super) fn scatter_cells(chunks: Vec<String>, part: &str, out: &str) -> Vec<S
     lines.extend([
         format!("const {PART}* const hawk_p = {};", part_ptr(part, "static_cast<std::size_t>(hawk_lane) * hawk_chunks")),
         format!("Real* const hawk_out = {out}.data();"),
-        "if (hawk_tm.rank == 0) {".to_string(),
+        "if (hawk_tm.rank() == 0) {".to_string(),
         format!("    {ACC} hawk_s;"),
         format!("    hawk_s.addTerm({BAND}(hawk_out[hawk_lane]));"),
         format!("    for (std::size_t hawk_b = 0; hawk_b < hawk_chunks; ++hawk_b) hawk_s.combine({ACC}::fromPartial(hawk_p[hawk_b]));"),
         "    hawk_out[hawk_lane] = hawk_s.toBandedReal();".to_string(),
         "}".to_string(),
-        "hawk_tm.sync();".to_string(),
+        "hawk_tm.barrier();".to_string(),
     ]);
     lines
 }

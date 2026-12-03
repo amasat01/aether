@@ -42,14 +42,14 @@ template<std::size_t N, class T>
 AETHER_DEVICEHOST() void lu(const Team& tm, const TeamLu<T, N>& f, const T* a_in)
 {
     static_assert(detail::supported_v<T, N>, "aether::linalg::team: T must be float or double and 1 <= N <= team::max_dim");
-    const std::size_t rank = static_cast<std::size_t>(tm.rank);
-    const std::size_t size = static_cast<std::size_t>(tm.size);
+    const std::size_t rank = static_cast<std::size_t>(tm.rank());
+    const std::size_t size = static_cast<std::size_t>(tm.size());
     T* a = f.a;
     detail::copyIn(tm, a, a_in, N * N);
     if (rank == 0) {
         *f.info = 0;
     }
-    tm.sync();
+    tm.barrier();
     for (std::size_t j = 0; j < N; ++j) {
         if (rank == 0) {
             std::size_t p = j;
@@ -66,10 +66,10 @@ AETHER_DEVICEHOST() void lu(const Team& tm, const TeamLu<T, N>& f, const T* a_in
                 *f.info = static_cast<std::int32_t>(j + 1);
             }
         }
-        tm.sync();
+        tm.barrier();
         const std::size_t p = static_cast<std::size_t>(f.piv[j]);
         const bool ok = a[p * N + j] != T(0);
-        tm.sync();
+        tm.barrier();
         if (ok) {
             if (p != j) {
                 for (std::size_t c = rank; c < N; c += size) {
@@ -78,12 +78,12 @@ AETHER_DEVICEHOST() void lu(const Team& tm, const TeamLu<T, N>& f, const T* a_in
                     a[p * N + c] = t;
                 }
             }
-            tm.sync();
+            tm.barrier();
             const T r = T(1) / a[j * N + j];
             for (std::size_t i = j + 1 + rank; i < N; i += size) {
                 a[i * N + j] *= r;
             }
-            tm.sync();
+            tm.barrier();
             const std::size_t w = N - j - 1;
             for (std::size_t e = rank; e < w * w; e += size) {
                 const std::size_t i = j + 1 + e / w;
@@ -91,7 +91,7 @@ AETHER_DEVICEHOST() void lu(const Team& tm, const TeamLu<T, N>& f, const T* a_in
                 a[i * N + k] -= a[i * N + j] * a[j * N + k];
             }
         }
-        tm.sync();
+        tm.barrier();
     }
 }
 
@@ -101,7 +101,7 @@ namespace detail {
 template<class T, std::size_t N>
 AETHER_DEVICEHOST() void permute(const Team& tm, const TeamLu<T, N>& f, T* x, std::size_t k, bool reverse)
 {
-    for (std::size_t c = static_cast<std::size_t>(tm.rank); c < k; c += static_cast<std::size_t>(tm.size)) {
+    for (std::size_t c = static_cast<std::size_t>(tm.rank()); c < k; c += static_cast<std::size_t>(tm.size())) {
         for (std::size_t s = 0; s < N; ++s) {
             const std::size_t i = reverse ? N - 1 - s : s;
             const std::size_t p = static_cast<std::size_t>(f.piv[i]);
@@ -118,10 +118,10 @@ template<bool Transposed, std::size_t N, class T>
 AETHER_DEVICEHOST() void luSolveImpl(const Team& tm, const TeamLu<T, N>& f, const T* b, T* x, std::size_t k)
 {
     copyIn(tm, x, b, N * k);
-    tm.sync();
+    tm.barrier();
     if (*f.info != 0) {
         zeroOut(tm, x, N * k);
-        tm.sync();
+        tm.barrier();
         return;
     }
     if constexpr (Transposed) {
@@ -130,11 +130,11 @@ AETHER_DEVICEHOST() void luSolveImpl(const Team& tm, const TeamLu<T, N>& f, cons
         permute(tm, f, x, k, true);
     } else {
         permute(tm, f, x, k, false);
-        tm.sync();  // the substitution reads rows other threads exchanged
+        tm.barrier();  // the substitution reads rows other threads exchanged
         substitute<N, true, false, true>(tm, f.a, x, k);    // L y = P b
         substitute<N, false, false, false>(tm, f.a, x, k);  // U x = y
     }
-    tm.sync();
+    tm.barrier();
 }
 
 } // namespace detail
@@ -181,10 +181,10 @@ AETHER_DEVICEHOST() T luDet(const TeamLu<T, N>& f)
 template<std::size_t N, class T>
 AETHER_DEVICEHOST() void luInverse(const Team& tm, const TeamLu<T, N>& f, T* out)
 {
-    for (std::size_t e = static_cast<std::size_t>(tm.rank); e < N * N; e += static_cast<std::size_t>(tm.size)) {
+    for (std::size_t e = static_cast<std::size_t>(tm.rank()); e < N * N; e += static_cast<std::size_t>(tm.size())) {
         out[e] = (e / N == e % N) ? T(1) : T(0);
     }
-    tm.sync();
+    tm.barrier();
     detail::luSolveImpl<false>(tm, f, out, out, N);
 }
 
