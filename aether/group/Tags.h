@@ -41,13 +41,13 @@ class Axis {
 public:
     constexpr Axis() = default;
     /** @brief The axis named `label`, as the launch hands it to the kernel. */
-    explicit constexpr Axis(const char* label)
+    AETHER_DEVICEHOST() explicit constexpr Axis(const char* label)
         : label_(label)
     {
     }
 
     /** @brief The name of the axis (the parameter's name). */
-    constexpr const char* label() const { return label_; }
+    AETHER_DEVICEHOST() constexpr const char* label() const { return label_; }
 
 private:
     const char* label_ = nullptr;

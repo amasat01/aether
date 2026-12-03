@@ -47,16 +47,16 @@ class Scratch {
 public:
     /** @brief The element at `place`, to read or to store into; a place outside
      * `[0, size)` stops (`at` takes an edge rule for such a place). */
-    T& operator[](const Int& place) const;
+    AETHER_DEVICEHOST() T& operator[](const Int& place) const;
 
     /** @brief The element at `place` under the edge rule `rule`
      * (`edge::clamp`, `edge::wrap`, `edge::unchecked`) for a place outside the
      * plane. */
-    T at(const Int& place, EdgeRule rule) const;
+    AETHER_DEVICEHOST() T at(const Int& place, EdgeRule rule) const;
 
 private:
     friend class Group;
-    Scratch(T* elements, int size)
+    AETHER_DEVICEHOST() Scratch(T* elements, int size)
         : elements_(elements)
         , size_(size)
     {
@@ -131,51 +131,51 @@ public:
     /** @brief Declares the scratch plane `name`, one `T` (a scalar) per place
      * of the group. Every lane of the group declares it, in the same order. */
     template<class T>
-    Scratch<T> scratch(const char* name) const;
+    AETHER_DEVICEHOST() Scratch<T> scratch(const char* name) const;
 
     /** @brief The sum of `x` over the lanes of the group, the same on every
      * lane, added in a fixed tree: the two halves of the lanes are added, the
      * width halving down to one. */
     template<class V>
-    V sum(const V& x) const;
+    AETHER_DEVICEHOST() V sum(const V& x) const;
 
     /** @brief The sum of `x` over the group, added one lane after the other in
      * rank order. */
     template<class V>
-    V sum(const V& x, order::Lane) const;
+    AETHER_DEVICEHOST() V sum(const V& x, order::Lane) const;
 
     /** @brief The minimum of `x` over the group. */
     template<class V>
-    V min(const V& x) const;
+    AETHER_DEVICEHOST() V min(const V& x) const;
 
     /** @brief The maximum of `x` over the group. */
     template<class V>
-    V max(const V& x) const;
+    AETHER_DEVICEHOST() V max(const V& x) const;
 
     /** @brief Whether `flag` holds on any lane of the group. */
     template<class B>
-    B any(const B& flag) const;
+    AETHER_DEVICEHOST() B any(const B& flag) const;
 
     /** @brief Whether `flag` holds on every lane of the group. */
     template<class B>
-    B all(const B& flag) const;
+    AETHER_DEVICEHOST() B all(const B& flag) const;
 
     /** @brief The running sum of `x` over the lanes in rank order, the lane's
      * own value included. */
     template<class V>
-    V scan(const V& x) const;
+    AETHER_DEVICEHOST() V scan(const V& x) const;
 
     /** @brief The running sum of `x` over the lanes in rank order, the lane's
      * own value left out. */
     template<class V>
-    V scan(const V& x, Exclusive) const;
+    AETHER_DEVICEHOST() V scan(const V& x, Exclusive) const;
 
 private:
     /** @brief The value of every lane, stored at its place, met at the
      * barrier, folded by `fold` from the values in rank order, and met again so
      * that no lane stores into the slots before every lane has read them. */
     template<class V, class Fold>
-    V combine(const V& x, Fold fold) const;
+    AETHER_DEVICEHOST() V combine(const V& x, Fold fold) const;
 
     int rank_               = 0;
     int size_               = 1;
@@ -184,17 +184,17 @@ private:
 };
 
 /** @brief Membership: `count` consecutive lanes make a group. */
-detail::Membership lanes(long count);
+AETHER_DEVICEHOST() detail::Membership lanes(long count);
 
 /** @brief Membership: the lanes along the named axes make a group; the other
  * axes of the launch tell the groups apart. */
 template<std::size_t... Extents>
-detail::Membership over(const Axis<Extents>&... axes);
+AETHER_DEVICEHOST() detail::Membership over(const Axis<Extents>&... axes);
 
 /** @brief Membership: the lanes whose integer `plane` value is equal make a
  * group; every value lies in `[0, keys)`. */
 template<class Plane, class Keys>
-detail::Membership key(const Plane& plane, Keys keys);
+AETHER_DEVICEHOST() detail::Membership key(const Plane& plane, Keys keys);
 
 /** @brief The largest number of lanes of one group of a `key` membership;
  * needed when the body declares scratch. */
@@ -204,7 +204,7 @@ struct MaxSize {
 
 /** @brief The largest group `lanes` lanes may make; given to `group` and to the
  * launcher beside a `key` membership. */
-inline MaxSize maxSize(long lanes)
+AETHER_DEVICEHOST() inline MaxSize maxSize(long lanes)
 {
     return MaxSize{ lanes };
 }
@@ -212,9 +212,9 @@ inline MaxSize maxSize(long lanes)
 /** @brief The group the launcher runs this lane under. The first statement of
  * a kernel's body, once; the membership must be the one the launcher was given.
  */
-Group group(const detail::Membership& membership);
+AETHER_DEVICEHOST() Group group(const detail::Membership& membership);
 
 /** @brief The group a `key` membership and its `maxSize` describe. */
-Group group(detail::Membership membership, const MaxSize& largest);
+AETHER_DEVICEHOST() Group group(detail::Membership membership, const MaxSize& largest);
 
 } // namespace aether
