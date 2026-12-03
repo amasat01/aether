@@ -62,7 +62,7 @@ inline constexpr bool supported_v = (std::is_same_v<T, float> || std::is_same_v<
  */
 struct Team : aether::Group {
     /** @brief The team of one thread. */
-    AETHER_DEVICEHOST() constexpr Team() = default;
+    constexpr Team() = default;
 
     /** @brief The team whose place, size and barrier are the group `g`'s. */
     AETHER_DEVICEHOST() constexpr explicit Team(const aether::Group& g)

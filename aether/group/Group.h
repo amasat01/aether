@@ -82,7 +82,7 @@ class Group {
 public:
     /** @brief The group of one lane: rank 0, size 1, a barrier that does
      * nothing. */
-    AETHER_DEVICEHOST() constexpr Group() = default;
+    constexpr Group() = default;
 
     /**
      * @brief The group a launcher made of `size` lanes, as seen from the lane
