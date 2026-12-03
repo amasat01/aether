@@ -1,5 +1,5 @@
 //! The vocabulary of operation kinds: one enum, the text each is spelled as, and the kind a text
-//! names. It uses nothing else of the crate.
+//! names; and the role names of written planes. It uses nothing else of the crate.
 use std::fmt;
 
 /// Declares the kinds: the enum, the text each is spelled as, and the reader of that text.
@@ -282,5 +282,21 @@ op_kinds! {
 impl fmt::Display for OpKind {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.write_str(self.name())
+    }
+}
+
+/// The role of a written plane the runtime leaves as it is: the IR role `plane_out` for a plane a store writes.
+pub const KEPT_PLANE: &str = "plane_out";
+
+/// The role of a written plane the runtime zeroes before the run: an accumulate target, which names its prefix
+/// apart from the planes a store writes.
+pub const ZEROED_PLANE: &str = "plane_out+zeroed";
+
+/// The role of a written plane by whether the runtime zeroes it.
+pub fn written_role(zeroed: bool) -> &'static str {
+    if zeroed {
+        ZEROED_PLANE
+    } else {
+        KEPT_PLANE
     }
 }

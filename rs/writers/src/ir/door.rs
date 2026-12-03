@@ -527,7 +527,7 @@ pub fn field_text(
     let held = raw_field_text(ctx, node, name)?;
     if name == "role" && held.as_deref() == Some("plane_out") {
         return Ok(Some(
-            crate::spell::written_role(zeroes_plane(ctx, node)?).into(),
+            crate::kind::written_role(zeroes_plane(ctx, node)?).into(),
         ));
     }
     Ok(held)

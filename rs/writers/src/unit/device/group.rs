@@ -9,10 +9,10 @@ use crate::body::frame::needs::{Needs, Rendered};
 use crate::body::{render_phase_with_needs, PhaseForm};
 use crate::contract::types::Unit;
 use crate::ir::door::RxCtx;
-use crate::refuse::Refusal;
+use crate::refuse::{fault, Refusal};
 use crate::spell::group::{lane_pointer_declarations, scratch_array, scratch_type};
 use crate::unit::group::{
-    axes_group_lines, lane_binding, lane_offset, reach, Lanes, Plan, ScratchPlane, GROUP_INDENT,
+    axes_group_lines, lane_binding, lane_expression, reach, Lanes, Plan, ScratchPlane, GROUP_INDENT,
 };
 
 /// The indent of the statements inside a phase loop: the lane's binding and the phase's body.
@@ -46,14 +46,15 @@ fn carve(scratch: &[ScratchPlane]) -> Result<Vec<String>, Refusal> {
 }
 
 /// The statements that set `hawk_base` (the lane of rank 0) and `hawk_size` for the group `hawk_g`.
-fn group_lines(lanes: &Lanes, size: &str) -> Vec<String> {
-    match lanes {
+fn group_lines(lanes: &Lanes, size: &str) -> Result<Vec<String>, Refusal> {
+    Ok(match lanes {
         Lanes::Count(n) => vec![
             format!("{GROUP_INDENT}const std::int64_t hawk_base = hawk_g * {n};"),
             format!("{GROUP_INDENT}const std::int64_t hawk_size = nSamples - hawk_base < {n} ? nSamples - hawk_base : {n};"),
         ],
         Lanes::Axes(axes) => axes_group_lines(axes, size),
-    }
+        Lanes::Key => return Err(fault("a group by key reached the device writer")),
+    })
 }
 
 /// The body of the unit: the scratch, the block's group, and one strided loop per run with a barrier between runs.
@@ -65,7 +66,7 @@ pub fn group_body(
 ) -> Result<Rendered, Refusal> {
     let plan = Plan::read(ctx, unit, group)?;
     let outputs = plan.pointer_outputs()?;
-    let offset = lane_offset(&plan.lanes);
+    let lane = lane_expression(&plan.lanes);
     let mut text = carve(&plan.scratch)?;
     for hoisted in &plan.hoisted {
         text.extend(
@@ -78,7 +79,7 @@ pub fn group_body(
         "    const std::int64_t hawk_g = base + static_cast<std::int64_t>(blockIdx.x);".to_string(),
         "    if (hawk_g >= base + count) return;".to_string(),
     ]);
-    text.extend(group_lines(&plan.lanes, &plan.size));
+    text.extend(group_lines(&plan.lanes, &plan.size)?);
     let mut needs = Needs::default();
     for (k, run) in plan.runs.iter().enumerate() {
         let (before, after) = reach(ctx, &run.sinks, &unit.name)?;
@@ -98,7 +99,7 @@ pub fn group_body(
         text.push(format!(
             "{GROUP_INDENT}for (std::int64_t hawk_rank = threadIdx.x; hawk_rank < hawk_size; hawk_rank += blockDim.x) {{"
         ));
-        text.push(lane_binding(&offset));
+        text.push(lane_binding(&lane));
         text.push(phase.text);
         text.push(format!("{GROUP_INDENT}}}"));
         if k + 1 < plan.runs.len() {

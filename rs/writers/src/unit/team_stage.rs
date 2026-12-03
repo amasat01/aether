@@ -9,8 +9,9 @@ use crate::contract::types::{KeyAxis, MapBits, Scalar, Target, TeamStage, Unit};
 #[cfg(feature = "old-contract")]
 use crate::contract::Contract;
 use crate::ir::door::{self, RxCtx};
+use crate::kind::KEPT_PLANE;
 use crate::refuse::{nib, unknown, Refusal};
-use crate::spell::{binding_name, KEPT_PLANE};
+use crate::spell::binding_name;
 use crate::unit::team_banded as band;
 
 /// The namespace of the collective calls.

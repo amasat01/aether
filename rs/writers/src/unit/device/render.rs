@@ -3,15 +3,16 @@
 //! the walk, the build contract and the body string. A construct this build does not write yet is
 //! refused as
 //! `not in this build: <construct>`.
-use super::prologue::{self, Geometry, QUALIFIER};
+use super::prologue::{self, Geometry};
 use super::text::*;
 use crate::body::frame::needs::Need;
 use crate::contract::types::{SinkPolicy, Target, Unit};
 use crate::ir::analysis as an;
 use crate::ir::door::RxCtx;
+use crate::kind::ZEROED_PLANE;
 use crate::lanes::device as persist;
 use crate::refuse::{nib, Refusal};
-use crate::spell::{binding_name, ZEROED_PLANE};
+use crate::spell::binding_name;
 use crate::unit::entry::{HostSource, Render};
 use crate::unit::sums;
 use crate::unit::two_path;
@@ -372,7 +373,12 @@ pub fn render(ctx: *mut RxCtx, walk: u32, input: &Render) -> Result<HostSource, 
             "// HAWK-emitted cuda translation unit (scalar mode: {}).\n{}",
             mode.id, "// Body text is the ONE renderer's; this file is the entry wrapper.\n"
         ),
-        unit::prelude(&mode, QUALIFIER, &arms_of(mode.cells), &needs),
+        unit::prelude(
+            &mode,
+            Target::Device.helper_qualifier(),
+            &arms_of(mode.cells),
+            &needs,
+        ),
         exports,
         input.functions.clone(),
         prologue::entry_signature(&w, &name, unit.build.launch_bounds)?,

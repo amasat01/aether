@@ -4,8 +4,9 @@ use crate::body::values::text_field;
 use crate::body::Class;
 use crate::body::{CompensatedPlan, CompensatedTarget, Frame, Name, NameKind};
 use crate::ir::door;
+use crate::kind::ZEROED_PLANE;
 use crate::refuse::{fault, nib, Refusal};
-use crate::spell::{self, binding_name, component_at, element_at, ZEROED_PLANE};
+use crate::spell::{self, binding_name, component_at, element_at};
 
 /// The text of a value stored into a plane element: a banded unit's plane element is a `Real`
 /// built from the band.

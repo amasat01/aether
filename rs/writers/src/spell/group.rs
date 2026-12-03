@@ -132,6 +132,38 @@ pub fn scratch_slot(name: &str) -> String {
     format!("group_scratch_{name}")
 }
 
+/// The name of the slot the runtime makes for the order of the lanes of a launch by their keys, for a group by key: the lane at
+/// each place of the stable sort of the lanes by key (32-bit whole numbers).
+pub fn key_order_slot() -> String {
+    "group_key_order".to_string()
+}
+
+/// The name of the slot the runtime makes for the first place of each key's run in the order, for a group by key: one more place
+/// than the group has keys, the last being the number of lanes (32-bit whole numbers).
+pub fn key_starts_slot() -> String {
+    "group_key_starts".to_string()
+}
+
+/// The pointer a group by key reads the order of the lanes through.
+pub const KEY_ORDER: &str = "hawk_key_order";
+
+/// The pointer a group by key reads the first place of each key's run through.
+pub const KEY_STARTS: &str = "hawk_key_starts";
+
+/// The declarations of the two pointers a group by key reads its runs through, before the loop over its groups.
+pub fn key_runs_declarations() -> Result<Vec<String>, Refusal> {
+    let pointer = |name: &str, slot: &str| -> Result<String, Refusal> {
+        let plane = binding_name("lookup", 0, slot)?;
+        Ok(format!(
+            "    const std::int32_t* __restrict {name} = reinterpret_cast<const std::int32_t*>({plane}.data());"
+        ))
+    };
+    Ok(vec![
+        pointer(KEY_ORDER, &key_order_slot())?,
+        pointer(KEY_STARTS, &key_starts_slot())?,
+    ])
+}
+
 /// The declaration of the pointer `array` to `element`s held by the runtime in the plane bound as `plane`: group `group` (an index
 /// expression) starts `stride` elements in and the array `first` elements after that. `__restrict` states what the arrays are:
 /// disjoint ranges, so the compiler vectorises the loops over them as it does over local arrays. The plane's view has the walk's
@@ -414,6 +446,19 @@ mod tests {
         assert_eq!(
             planed[2],
             "std::int32_t* __restrict scr_v_2 = reinterpret_cast<std::int32_t*>(lut_group_scratch_v.data()) + (hawk_base / 8) * 24 + 16;"
+        );
+    }
+
+    /// Oracle: the declarations by hand. A group by key reads the order of the lanes and the first place of each key's run through
+    /// two const 32-bit pointers over the planes the runtime makes, bound under the names of the two slots.
+    #[test]
+    fn a_group_by_key_reads_its_runs_through_two_pointers_over_the_made_planes() {
+        assert_eq!(
+            key_runs_declarations().unwrap(),
+            vec![
+                "    const std::int32_t* __restrict hawk_key_order = reinterpret_cast<const std::int32_t*>(lut_group_key_order.data());",
+                "    const std::int32_t* __restrict hawk_key_starts = reinterpret_cast<const std::int32_t*>(lut_group_key_starts.data());"
+            ]
         );
     }
 

@@ -9,12 +9,12 @@ use crate::body::Class;
 use crate::contract::types::{Active, Form, Machine, SinkPolicy, Target, Unit};
 use crate::ir::analysis as an;
 use crate::ir::door::{self, RxCtx};
-use crate::kind::OpKind;
+use crate::kind::{OpKind, ZEROED_PLANE};
 use crate::lanes::host_interchange as interchange;
 use crate::lanes::host_split as split;
 use crate::lanes::host_text::{HOST_MASK_HELPERS, INDEPENDENT_ITERATIONS};
 use crate::refuse::{bad, fault, nib, Refusal};
-use crate::spell::{binding_name, ZEROED_PLANE};
+use crate::spell::binding_name;
 use crate::unit::entry::{HostSource, Render};
 use crate::unit::sums::*;
 use crate::unit::two_path;
@@ -622,7 +622,7 @@ pub fn render(ctx: *mut RxCtx, walk: u32, input: &Render) -> Result<HostSource, 
     let entry = entry_lines(ctx, walk, input, &shape, frame, &interchange.text, &sums)?;
     let mut parts = vec![
         format!("// HAWK-emitted host translation unit (scalar mode: {}).\n// Body text is the ONE renderer's; this file is the entry wrapper.\n", m.id),
-        prelude(&m, "static inline", &HOST_ARMS, &needs),
+        prelude(&m, Target::Host.helper_qualifier(), &HOST_ARMS, &needs),
         extra,
         export_lines(unit, &interchange)?,
         input.functions.clone(),

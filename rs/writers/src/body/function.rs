@@ -4,11 +4,10 @@
 //! text for the target, placed inside the definition: it sees the parameters the signature declares and nothing else.
 use super::{Frame, Out};
 use crate::body::frame::needs::Needs;
-use crate::contract::types::{FunctionBody, FunctionUnit, Target, Unit};
+use crate::contract::types::{FunctionBody, FunctionUnit, Unit};
 use crate::ir::door::{self, RxCtx};
 use crate::refuse::{nib, Refusal};
 use crate::spell;
-use crate::unit::device::prologue::QUALIFIER as DEVICE_QUALIFIER;
 
 /// The line number the directive that ends a native text carries until the unit is assembled; [`resume_lines`] puts the real one.
 const RESUME_LINE: &str = "HAWK_RESUME_LINE";
@@ -120,10 +119,7 @@ fn definition(
             )
         }
     };
-    let qualifier = match unit.target {
-        Target::Device => DEVICE_QUALIFIER,
-        _ => "static inline",
-    };
+    let qualifier = unit.target.helper_qualifier();
     Ok(format!(
         "{qualifier} {} {}({})\n{{\n{}\n}}\n\n",
         type_text(&function.result, &function.result_shape, false)?,

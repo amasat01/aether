@@ -3,25 +3,9 @@
 //! it does not spell yet is a refusal "not in this build: <construct>".
 mod band;
 pub mod group;
-use crate::kind::OpKind;
+use crate::kind::{OpKind, KEPT_PLANE, ZEROED_PLANE};
 use crate::refuse::{nib, Refusal};
 pub use band::{band_literal, literal_op};
-
-/// The spelling role of a written plane the runtime leaves as it is: the IR role `plane_out` for a plane a store writes.
-pub const KEPT_PLANE: &str = "plane_out";
-
-/// The spelling role of a written plane the runtime zeroes before the run: an accumulate target, which names its prefix
-/// apart from the planes a store writes.
-pub const ZEROED_PLANE: &str = "plane_out+zeroed";
-
-/// The spelling role of a written plane by whether the runtime zeroes it.
-pub fn written_role(zeroed: bool) -> &'static str {
-    if zeroed {
-        ZEROED_PLANE
-    } else {
-        KEPT_PLANE
-    }
-}
 
 /// The prefix of the names a role's slots are bound under, none for a role that has no binding. A plane read per sample is
 /// named by the rank of its value: scalar, vector, matrix, or a general plane.

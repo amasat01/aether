@@ -7,10 +7,6 @@ use crate::refuse::Refusal;
 use crate::spell::binding_name;
 use crate::unit::{active_reads, view_type, Slot, Walk};
 
-/// The qualifier of every helper function of a device unit: force-inlined, so no call frame is
-/// added.
-pub const QUALIFIER: &str = "__device__ __forceinline__";
-
 /// The lane of a flat launch: one thread per sample, leaving when it is past the launch's count.
 const FLAT_LANE: &str = "    const long long hawk_flat =
         static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;

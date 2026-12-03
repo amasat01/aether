@@ -7,8 +7,9 @@ use crate::body::frame::needs::{Need, Needs as BodyNeeds, RunState};
 use crate::contract::types::Role;
 use crate::contract::types::{Active, Axis, Exports, Scalar, Target, ThreadBox, Walk as TypedWalk};
 use crate::ir::door::RxCtx;
+use crate::kind::{written_role, KEPT_PLANE, ZEROED_PLANE};
 use crate::refuse::{fault, not_written, Refusal};
-use crate::spell::{binding_name, written_role, KEPT_PLANE, ZEROED_PLANE};
+use crate::spell::binding_name;
 use text::*;
 
 pub mod boxed;

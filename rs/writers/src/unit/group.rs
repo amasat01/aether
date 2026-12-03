@@ -4,7 +4,9 @@
 //! The call's range is a range of GROUPS: `base` is the first group and `count` the number of groups, `nSamples` the lanes of
 //! the whole launch. The lanes of a group are found from the IR's own facts of the group: `count` N takes the consecutive
 //! lanes `[g * N, g * N + size)` (the last group of a launch may be partial, and its `size` is its real one); `axes` takes the
-//! lanes along the spanned axes of the launch's lane grid, the other axes enumerating the groups in lane order.
+//! lanes along the spanned axes of the launch's lane grid, the other axes enumerating the groups in lane order; `key` takes the
+//! lanes of one key: the runtime puts the lanes of the launch in the stable order of their keys before the call, so group `g` is
+//! the keys' run `order[starts[g]]` up to `order[starts[g + 1]]`, in lane order, and a key no lane holds is an empty group.
 //!
 //! A phase reads scratch at its own place or at a place moved from it by a whole number. When a phase moves a place, its lanes
 //! are cut where the edge rules act: the interior lanes (every moved place is in the plane) are one loop with plain indices,
@@ -18,8 +20,9 @@ use crate::ir::door::{self, RxCtx};
 use crate::refuse::{fault, not_written, Refusal};
 use crate::spell::binding_name;
 use crate::spell::group::{
-    group_calls, group_function_open, lane_pointer_declarations, reduce_lines, scan_lines,
-    scratch_declare, scratch_slice, work_array, work_declare, work_slice, Association, TREE_LANES,
+    group_calls, group_function_open, key_runs_declarations, lane_pointer_declarations,
+    reduce_lines, scan_lines, scratch_declare, scratch_slice, work_array, work_declare, work_slice,
+    Association, KEY_ORDER, KEY_STARTS, TREE_LANES,
 };
 
 /// The indent of the statements of the group loop.
@@ -57,6 +60,8 @@ pub(crate) enum Lanes {
     Count(i64),
     /// The lanes along the spanned axes of the grid.
     Axes(Vec<Axis>),
+    /// The lanes of one key, found through the runtime's order of the lanes by key.
+    Key,
 }
 
 /// Why a unit's group is not written for its backend.
@@ -148,9 +153,18 @@ pub(crate) fn axes_group_lines(axes: &[Axis], size: &str) -> Vec<String> {
     ]
 }
 
+/// The lane of place `hawk_rank` of the group: the group's first lane (`hawk_base`) and the offset of the place from it, or for a
+/// key group the lane the order holds at that place of the key's run (`hawk_base` is then the first place of the run).
+pub(crate) fn lane_expression(lanes: &Lanes) -> String {
+    match lanes {
+        Lanes::Key => format!("{KEY_ORDER}[hawk_base + hawk_rank]"),
+        _ => format!("hawk_base + {}", lane_offset(lanes)),
+    }
+}
+
 /// The offset of the lane of place `hawk_rank` from the group's first lane: the rank itself for consecutive lanes, else the
 /// rank split over the runs of spanned axes that are neighbours in the grid.
-pub(crate) fn lane_offset(lanes: &Lanes) -> String {
+fn lane_offset(lanes: &Lanes) -> String {
     let Lanes::Axes(axes) = lanes else {
         return "hawk_rank".to_string();
     };
@@ -275,6 +289,7 @@ pub fn work_arrays(ctx: *mut RxCtx, group: u32) -> Result<Vec<WorkArray>, Refusa
     let lanes = match door::text_field(ctx, group, "membership")?.as_str() {
         "count" => door::field_int(ctx, group, "count")?,
         "axes" => spanned_lanes(ctx, group)?,
+        "key" => door::field_int(ctx, group, "max_size")?,
         _ => None,
     };
     let Some(lanes) = lanes else {
@@ -529,17 +544,17 @@ pub(crate) fn reach(ctx: *mut RxCtx, sinks: &[u32], kernel: &str) -> Result<(i64
     Ok((before, after))
 }
 
-/// The lines that bind the lane of the loop's `hawk_rank`.
-pub(crate) fn lane_binding(offset: &str) -> String {
+/// The lines that bind the lane of the loop's `hawk_rank`, `lane` being its expression (`lane_expression`).
+pub(crate) fn lane_binding(lane: &str) -> String {
     format!(
-        "{LOOP_INDENT}const std::int64_t hawk_i = hawk_base + {offset};\n{LOOP_INDENT}const aether::SampleIndex i =\n{LOOP_INDENT}    aether::SampleIndex::make(static_cast<std::size_t>(hawk_i));\n{LOOP_INDENT}(void)hawk_i;\n{LOOP_INDENT}(void)nSamples;"
+        "{LOOP_INDENT}const std::int64_t hawk_i = {lane};\n{LOOP_INDENT}const aether::SampleIndex i =\n{LOOP_INDENT}    aether::SampleIndex::make(static_cast<std::size_t>(hawk_i));\n{LOOP_INDENT}(void)hawk_i;\n{LOOP_INDENT}(void)nSamples;"
     )
 }
 
 /// How the loops of a group reach the lanes of the planes.
 struct LoopLanes<'a> {
-    /// The offset of the lane of place `hawk_rank` from the group's first lane.
-    offset: &'a str,
+    /// The expression of the lane of place `hawk_rank` of the group (`lane_expression`).
+    lane: &'a str,
     /// The bindings of the output planes the loops write through a hoisted pointer (`output_planes`).
     outputs: &'a [String],
     /// The reduces and scans of the group: the loop that stores the operands of one is followed by its statements.
@@ -590,7 +605,7 @@ fn loop_text(
         },
     )?;
     needs.merge(&interior.needs);
-    let binding = lane_binding(lanes.offset);
+    let binding = lane_binding(lanes.lane);
     if before + after == 0 {
         return Ok(format!(
             "{GROUP_INDENT}// {label}\n{GROUP_INDENT}for (std::int64_t hawk_rank = 0; hawk_rank < hawk_size; ++hawk_rank) {{\n{binding}\n{}\n{GROUP_INDENT}}}",
@@ -768,8 +783,8 @@ fn combines_of(
 }
 
 impl Plan {
-    /// Reads the group `group` of the unit, refusing by name what no backend writes: a group by key, a scratch plane or a
-    /// reduce in a group with no static size, and sinks beside the group that no order serves; and, on the device, a reduce or
+    /// Reads the group `group` of the unit, refusing by name what no backend writes: a scratch plane or a reduce in a group
+    /// with no static size, and sinks beside the group that no order serves; and, on the device, a group by key, a reduce or
     /// scan.
     pub fn read(ctx: *mut RxCtx, unit: &Unit, group: u32) -> Result<Self, Refusal> {
         let membership = door::text_field(ctx, group, "membership")?;
@@ -783,7 +798,14 @@ impl Plan {
                 let (axes, size) = grid_axes(ctx, group, unit)?;
                 (Lanes::Axes(axes), size, spanned_lanes(ctx, group)?)
             }
-            "key" => return Err(unwritten(unit, "a group by key")),
+            "key" if unit.target == Target::Device => {
+                return Err(unwritten(unit, "a group by key"))
+            }
+            "key" => (
+                Lanes::Key,
+                "hawk_size".to_string(),
+                door::field_int(ctx, group, "max_size")?,
+            ),
             other => return Err(fault(format!("a group of membership {other}"))),
         };
         let body = door::field_refs(ctx, group, "body_sinks")?.unwrap_or_default();
@@ -879,7 +901,7 @@ pub fn group_body(
     // the group's own index, as each of the two group loops spells it: a count group's function is given its first lane
     let group_index = match &plan.lanes {
         Lanes::Count(n) => format!("(hawk_base / {n})"),
-        Lanes::Axes(_) => "hawk_g".to_string(),
+        Lanes::Axes(_) | Lanes::Key => "hawk_g".to_string(),
     };
     let (mut scratch, mut slices) = (vec![], vec![]);
     for combine in &plan.combines {
@@ -910,7 +932,7 @@ pub fn group_body(
             )?);
         }
     }
-    let offset = lane_offset(&plan.lanes);
+    let lane = lane_expression(&plan.lanes);
     let outputs = plan.pointer_outputs()?;
     let mut text: Vec<String> = vec![];
     for hoisted in &plan.hoisted {
@@ -921,7 +943,7 @@ pub fn group_body(
         );
     }
     let loop_lanes = LoopLanes {
-        offset: &offset,
+        lane: &lane,
         outputs: &outputs,
         combines: &plan.combines,
     };
@@ -955,6 +977,23 @@ pub fn group_body(
             );
             text.extend(slices.iter().map(|line| format!("{GROUP_INDENT}{line}")));
             text.extend(axes_group_lines(axes, &plan.size));
+            text.extend(per_group);
+            text.push("    }".to_string());
+        }
+        Lanes::Key => {
+            text.extend(key_runs_declarations()?);
+            text.extend(scratch.iter().map(|line| format!("    {line}")));
+            text.push(
+                "    for (std::int64_t hawk_g = base; hawk_g < base + count; ++hawk_g) {"
+                    .to_string(),
+            );
+            text.extend(slices.iter().map(|line| format!("{GROUP_INDENT}{line}")));
+            text.push(format!(
+                "{GROUP_INDENT}const std::int64_t hawk_base = {KEY_STARTS}[hawk_g];"
+            ));
+            text.push(format!(
+                "{GROUP_INDENT}const std::int64_t hawk_size = {KEY_STARTS}[hawk_g + 1] - hawk_base;"
+            ));
             text.extend(per_group);
             text.push("    }".to_string());
         }

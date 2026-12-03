@@ -30,6 +30,18 @@ pub enum Target {
     Device,
 }
 
+impl Target {
+    /// The qualifier of every helper function of a unit for this target. A device helper is
+    /// force-inlined, so no call frame is added.
+    #[must_use]
+    pub fn helper_qualifier(self) -> &'static str {
+        match self {
+            Target::Host => "static inline",
+            Target::Device => "__device__ __forceinline__",
+        }
+    }
+}
+
 /// The scalar type of the unit's values: what `Real` is spelled as in the emitted code.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Scalar {
