@@ -1,8 +1,9 @@
 //! The device body of a unit whose walk is a group of lanes: a block serves one group, and each phase is a loop over the group's
 //! lanes strided over the block's threads, with a barrier between phases.
 //!
-//! The call's range is a range of GROUPS: block `b` is the group `base + b`, and the launch asks for `scratch_bytes` of dynamic
-//! shared memory, the sum of the scratch planes' bytes each rounded up to eight. A phase reads scratch at its own place or at a
+//! The call's range is a range of GROUPS: block `b` is the group `base + b`, and the launch asks for the dynamic shared memory of
+//! the scratch the unit keeps local, the sum of those arrays' bytes each rounded up to eight; a scratch the runtime holds
+//! (`planed_scratch`) is the block's slice of a device plane instead. A phase reads scratch at its own place or at a
 //! place moved from it by a whole number: the lanes of a phase that moves a place fold the index by the edge rule, since the
 //! interior/edge cut of the host's loops would only split work the threads already share.
 use crate::body::frame::needs::{Needs, Rendered};
@@ -10,7 +11,7 @@ use crate::body::{render_phase_with_needs, PhaseForm};
 use crate::contract::types::Unit;
 use crate::ir::door::RxCtx;
 use crate::refuse::{fault, Refusal};
-use crate::spell::group::{lane_pointer_declarations, scratch_array, scratch_type};
+use crate::spell::group::{lane_pointer_declarations, scratch_array, scratch_slice, scratch_type};
 use crate::unit::group::{
     axes_group_lines, lane_binding, lane_expression, reach, Lanes, Plan, ScratchPlane, GROUP_INDENT,
 };
@@ -20,7 +21,7 @@ const LOOP_INDENT: &str = "            ";
 
 /// The lines that carve the scratch arrays out of the block's dynamic shared memory, one plane after another from offset zero, each
 /// plane starting on an eight-byte boundary. Empty without scratch.
-fn carve(scratch: &[ScratchPlane]) -> Result<Vec<String>, Refusal> {
+fn carve(scratch: &[&ScratchPlane]) -> Result<Vec<String>, Refusal> {
     if scratch.is_empty() {
         return Ok(vec![]);
     }
@@ -67,7 +68,11 @@ pub fn group_body(
     let plan = Plan::read(ctx, unit, group)?;
     let outputs = plan.pointer_outputs()?;
     let lane = lane_expression(&plan.lanes);
-    let mut text = carve(&plan.scratch)?;
+    let (held, local): (Vec<&ScratchPlane>, Vec<&ScratchPlane>) = plan
+        .scratch
+        .iter()
+        .partition(|plane| unit.planed_scratch.contains(&plane.name));
+    let mut text = carve(&local)?;
     for hoisted in &plan.hoisted {
         text.extend(
             lane_pointer_declarations(&hoisted.binding()?, hoisted.rank, hoisted.written)
@@ -80,6 +85,15 @@ pub fn group_body(
         "    if (hawk_g >= base + count) return;".to_string(),
     ]);
     text.extend(group_lines(&plan.lanes, &plan.size)?);
+    for plane in held {
+        let slice = scratch_slice(
+            &plane.name,
+            &plane.dtype,
+            &plane.shape,
+            (plane.bound, "hawk_g"),
+        )?;
+        text.extend(slice.into_iter().map(|line| format!("    {line}")));
+    }
     let mut needs = Needs::default();
     for (k, run) in plan.runs.iter().enumerate() {
         let (before, after) = reach(ctx, &run.sinks, &unit.name)?;
