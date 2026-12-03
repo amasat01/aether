@@ -9,16 +9,8 @@
 #include "aether/integer/integer.h"
 
 #ifdef AETHER_TRACE
+#include "aether/raise/overloads.h" // the generated overloads of the integer header's names for a traced integer
 #include "aether/raise/trace.h"
-namespace aether {
-using Int = trace::Int;
-namespace integer {
-// what the integer header's names mean for a traced integer: one node of the operation's kind
-inline Int floorDiv(const Int& a, const Int& b) { return Int(trace::makeOp("floordiv", {a.node(), b.node()})); }
-inline Int mod(const Int& a, const Int& b) { return Int(trace::makeOp("mod", {a.node(), b.node()})); }
-inline Int bitAnd(const Int& a, const Int& b) { return Int(trace::makeOp("band", {a.node(), b.node()})); }
-} // namespace integer
-} // namespace aether
 #else
 namespace aether { using Int = std::int32_t; }
 #endif

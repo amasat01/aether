@@ -15,6 +15,7 @@
 #include <cmath>
 
 #ifdef AETHER_TRACE
+#include "aether/raise/overloads.h"
 #include "aether/raise/trace.h"
 #endif
 
@@ -23,16 +24,6 @@ namespace aether {
 #ifdef AETHER_TRACE
 using Real = trace::Real;
 using Int  = trace::Int;
-namespace math {
-inline Real abs(const Real& x)
-{
-    return Real(trace::makeOp("abs", { x.node() }));
-}
-inline Real sqrt(const Real& x)
-{
-    return Real(trace::makeOp("sqrt", { x.node() }));
-}
-} // namespace math
 #else
 using Real = double;
 using Int  = int;

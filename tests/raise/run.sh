@@ -88,6 +88,26 @@ $CXX $flags -DAETHER_TRACE "-I$arm" "-I$aether" $ir leaky.cpp $lib -o out/leaky 
 [ $? = 3 ]
 leg "a plain variable assigned under a traced condition is refused" $?
 
+mkdir -p out/groups_driver
+$raise --entry $example/physics/group_kernels.cpp --kernel physics::groupTotal --kernel physics::groupRunning \
+    --kernel physics::groupBefore --kernel physics::groupRing --kernel physics::groupRows --kernel physics::groupKeyed \
+    --root $example/physics -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" \
+    --out out/groups_driver $link > out/groups_driver.log 2>&1 \
+    && [ "$(ls out/groups_driver/*.ir | wc -l | tr -d ' ')" = 6 ] && [ ! -s out/groups_driver/left.txt ]
+leg "raise driver raises the six group kernels (sum, running sums, scratch behind a barrier, an axis, a key)" $?
+
+for refusal in late:10:group-late twice:10:group-twice nested:10:group-nested; do
+    name=${refusal%%:*}; rest=${refusal#*:}; line=${rest%%:*}; kind=${rest#*:}
+    $raise --entry $example/negative/group_$name.h --kernel bad::$name --root $example/negative \
+        --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/driver $link > out/group_$name.log 2>&1
+    [ $? != 0 ] && grep -q "group_$name.h:$line: $kind" out/group_$name.log
+    leg "raise driver stops a group declared $name, naming the file and line" $?
+done
+
+$CXX $flags -fsyntax-only "-I$aether" group_normal.cpp > out/group_normal.log 2>&1
+[ $? != 0 ] && grep -q "aether::Group cannot run in a native build" out/group_normal.log
+leg "a kernel that uses a group, built in a normal build, stops at compile time with the group's one message" $?
+
 if [ -n "${PYTHON:-}" ]; then
     # The value legs compare a unit the backend builds with the normal arm built above. The two need
     # not agree to the last bit (fused multiply-add, two math libraries): each leg pins the ulp bound
@@ -107,7 +127,102 @@ if [ -n "${PYTHON:-}" ]; then
     "$PYTHON" views_check.py > out/views_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/views_values.log)" = 6 ] \
         && [ "$(grep -c 'within the bound$' out/views_values.log)" = 6 ]
     leg "the six view kernels: digests equal their hawk twins, built units within their ulp bound of the normal arm" $?
+    "$PYTHON" group_check.py > out/group_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/group_values.log)" = 6 ] \
+        && [ "$(grep -c 'within the bound$' out/group_values.log)" = 4 ] && grep -q "^groupKeyed: rank and size equal the reference$" out/group_values.log
+    leg "the six group kernels: digests equal their hawk twins, built units equal their NumPy references" $?
     "$PYTHON" wave_unit.py > out/wave_values.log 2>&1 && grep -q "within the bound$" out/wave_values.log
     leg "the math kernel as a built unit is within its ulp bound of the normal arm" $?
+fi
+
+# The small values of a launch, the terminated mask and the sums over all the samples under a contract.
+mkdir -p out/samples_driver
+$raise --entry $example/physics/small_kernels.cpp --kernel physics::samplePlace --root $example/physics \
+    -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/samples_driver $link \
+    > out/samples_driver.log 2>&1 && [ "$(ls out/samples_driver/*.ir | wc -l | tr -d ' ')" = 1 ] && [ ! -s out/samples_driver/left.txt ]
+leg "raise driver raises the kernel of the sample index, position and count" $?
+
+mkdir -p out/finish_driver
+$raise --entry $example/physics/small_kernels.cpp --kernel physics::finishAbove --root $example/physics \
+    -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/finish_driver $link \
+    > out/finish_driver.log 2>&1 && [ "$(ls out/finish_driver/*.ir | wc -l | tr -d ' ')" = 1 ] && [ ! -s out/finish_driver/left.txt ]
+leg "raise driver raises the kernel that finishes samples through the terminated mask" $?
+
+mkdir -p out/sums_driver
+$raise --entry $example/physics/small_kernels.cpp --kernel physics::sampleSums --root $example/physics \
+    -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/sums_driver $link \
+    > out/sums_driver.log 2>&1 && [ "$(ls out/sums_driver/*.ir | wc -l | tr -d ' ')" = 1 ] && [ ! -s out/sums_driver/left.txt ]
+leg "raise driver raises the kernel of the sums, minimum, maximum and mean over all the samples" $?
+
+mkdir -p out/scatter_driver
+$raise --entry $example/physics/small_kernels.cpp --kernel physics::scatterTotals --root $example/physics \
+    -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/scatter_driver $link \
+    > out/scatter_driver.log 2>&1 && [ "$(ls out/scatter_driver/*.ir | wc -l | tr -d ' ')" = 1 ] && [ ! -s out/scatter_driver/left.txt ]
+leg "raise driver raises the kernel that scatters by key under the default and the ordered contract" $?
+
+$CXX $flags -fsyntax-only "-I$aether" -I$example/physics/include small_normal.cpp > out/small_normal.log 2>&1
+status=$?; [ $status != 0 ] && status=0 || status=1
+for entry in sampleIndex samplePosition sampleCount Terminated sum min max mean scatter; do
+    grep -q "aether::$entry cannot run in a native build" out/small_normal.log || status=1
+done
+leg "the small values, built in a normal build, stop at compile time with one message each" $status
+
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" small_check.py > out/small_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/small_values.log)" = 4 ] \
+        && grep -q "^samplePlace: index, position and count equal the reference$" out/small_values.log \
+        && grep -q "^finishAbove: result and mask equal the reference$" out/small_values.log \
+        && [ "$(grep -c '^sampleSums .*within the bound$' out/small_values.log)" = 4 ] \
+        && [ "$(grep -c '^sampleSums .*: equal the reference$' out/small_values.log)" = 2 ] \
+        && [ "$(grep -c '^scatterTotals .*within the bound$' out/small_values.log)" = 2 ]
+    leg "the small-value kernels: digests equal their hawk twins, built units equal their NumPy references" $?
+fi
+
+# Scalar calls: the trace arm's overloads are generated from the writers' vocabulary table.
+(cd "$rs/writers" && RAPTOR_IR_LIB="$RAPTOR_IR/target/release/libraptor_ir.a" cargo test --release --features old-contract --test trace_overloads > "$here/out/overloads_test.log" 2>&1)
+leg "the committed trace overloads are what the writers' vocabulary table generates" $?
+
+mkdir -p out/scalars_driver
+$raise --entry $example/physics/scalar_kernels.cpp --kernel physics::mathUnary --kernel physics::mathRounding \
+    --kernel physics::mathBinary --kernel physics::mathFlags --kernel physics::integerHelpers --root $example/physics \
+    -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/scalars_driver $link \
+    > out/scalars_driver.log 2>&1 && [ "$(ls out/scalars_driver/*.ir | wc -l | tr -d ' ')" = 5 ] && [ ! -s out/scalars_driver/left.txt ]
+leg "raise driver raises the five scalar-call kernels (math calls, rounding, two and three operands, tests, integer helpers)" $?
+
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" scalar_check.py > out/scalar_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/scalar_values.log)" = 5 ] \
+        && [ "$(grep -c 'within the bound$' out/scalar_values.log)" = 3 ] && grep -q "^mathFlags: equal to the reference$" out/scalar_values.log \
+        && grep -q "^integerHelpers: equal to the reference$" out/scalar_values.log
+    leg "the five scalar-call kernels: digests equal their hawk twins (integers: nodes built directly), built units equal their NumPy references" $?
+fi
+# Atomic updates: the library's own calls on the slot of a plane are raised as the IR update.
+$CXX $flags -DAETHER_CPP_MODE -fsyntax-only "-I$aether" -I$example/physics/include $example/physics/atomic_kernels.cpp > out/atomic_normal.log 2>&1
+leg "the atomic-update kernels, unchanged, build on the library's own atomic header" $?
+
+mkdir -p out/atomics_driver
+$raise --entry $example/physics/atomic_kernels.cpp --kernel physics::atomicFolds --kernel physics::atomicOld --kernel physics::atomicBits \
+    --root $example/physics -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/atomics_driver $link \
+    > out/atomics_driver.log 2>&1 && [ "$(ls out/atomics_driver/*.ir | wc -l | tr -d ' ')" = 3 ] && [ ! -s out/atomics_driver/left.txt ]
+leg "raise driver raises the three atomic-update kernels (min and max, exchange, compare-exchange and fetch-add, and, xor)" $?
+
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" atomic_check.py > out/atomic_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/atomic_values.log)" = 3 ] \
+        && [ "$(grep -c ': equal to the reference$' out/atomic_values.log)" = 3 ]
+    leg "the three atomic-update kernels: digests equal their hawk twins, built units equal their NumPy references" $?
+fi
+# Edge rules and the extent of a plane: the library's own calls on a lookup plane are raised as the IR read and the axis extent.
+mkdir -p out/edges_driver
+$raise --entry $example/physics/edge_kernels.cpp --kernel physics::tableEdges --root $example/physics \
+    -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/edges_driver $link \
+    > out/edges_driver.log 2>&1 && [ "$(ls out/edges_driver/*.ir | wc -l | tr -d ' ')" = 1 ] && [ ! -s out/edges_driver/left.txt ]
+leg "raise driver raises the edge-rule kernel (clamp, wrap, unchecked reads of a lookup plane, and its extent)" $?
+
+$raise --entry $example/negative/edge_custom.h --kernel bad::customEdge --root $example/negative \
+    --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/driver $link > out/edge_custom.log 2>&1
+[ $? != 0 ] && grep -q "an edge rule is aether::edge::clamp, aether::edge::wrap or aether::edge::unchecked" out/edge_custom.log
+leg "raise driver refuses a read under an edge rule of the kernel's own, by name" $?
+
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" edge_check.py > out/edge_values.log 2>&1 && grep -q "^digest tableEdges equal True$" out/edge_values.log \
+        && grep -q "^tableEdges: equal to the reference$" out/edge_values.log
+    leg "the edge-rule kernel: digest equals its hawk twin, built unit equals its NumPy reference" $?
 fi
 if [ $red = 0 ]; then echo "ALL OK"; else echo "RED LEGS: $red"; exit 1; fi

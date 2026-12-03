@@ -1,0 +1,75 @@
+// Copyright 2026 Alessandro Masat
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+/**
+ * @file SampleReduce.h
+ * @brief The sum, minimum, maximum and mean of a value over all the samples of
+ * the run, as a kernel's body writes them.
+ *
+ *     y = aether::sum(x, aether::contract::ordered);
+ *
+ * gives every sample the one value the whole run reduces to. What a reduction
+ * over samples means is stated by the IR a kernel is raised into; a single call
+ * has no other samples to reduce over, so every entry stops a native build with
+ * the one message of `aether/raise/refusal.h`. The trace arm replaces this
+ * header with one that records the reduction (`aether/raise/arm`).
+ */
+
+#include "aether/accum/Contract.h"
+#include "aether/raise/refusal.h"
+
+namespace aether {
+
+/** @brief The sum of `x` over all the samples, added in the order the target
+ * chooses. */
+template<class V>
+V sum(const V&)
+{
+    static_assert(detail::notRunnable<V>, AETHER_NOT_RUNNABLE("aether::sum"));
+    return detail::refusedValue<V>();
+}
+
+/** @brief The sum of `x` over all the samples, added in sample order. */
+template<class V>
+V sum(const V&, contract::Ordered)
+{
+    static_assert(detail::notRunnable<V>, AETHER_NOT_RUNNABLE("aether::sum"));
+    return detail::refusedValue<V>();
+}
+
+/** @brief The sum of `x` over all the samples, with the rounding error of each
+ * addition carried along. */
+template<class V>
+V sum(const V&, contract::Compensated)
+{
+    static_assert(detail::notRunnable<V>, AETHER_NOT_RUNNABLE("aether::sum"));
+    return detail::refusedValue<V>();
+}
+
+/** @brief The smallest value of `x` over all the samples. */
+template<class V>
+V min(const V&)
+{
+    static_assert(detail::notRunnable<V>, AETHER_NOT_RUNNABLE("aether::min"));
+    return detail::refusedValue<V>();
+}
+
+/** @brief The largest value of `x` over all the samples. */
+template<class V>
+V max(const V&)
+{
+    static_assert(detail::notRunnable<V>, AETHER_NOT_RUNNABLE("aether::max"));
+    return detail::refusedValue<V>();
+}
+
+/** @brief The mean of `x` over all the samples. */
+template<class V>
+V mean(const V&)
+{
+    static_assert(detail::notRunnable<V>, AETHER_NOT_RUNNABLE("aether::mean"));
+    return detail::refusedValue<V>();
+}
+
+} // namespace aether

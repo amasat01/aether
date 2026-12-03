@@ -43,6 +43,13 @@ impl Report {
             "cut-by-preprocessor" => {
                 "a statement cut by a preprocessor conditional is left; keep each `#if` branch around whole statements"
             }
+            "group-late" => {
+                "a group is declared as the first statement of the kernel's body; move `aether::Group g = aether::group(...)` to the top"
+            }
+            "group-twice" => "a kernel holds one group; remove the second declaration",
+            "group-nested" => {
+                "a group is declared at the top level of the body, not inside a branch, a loop or a block; declare it as the first statement"
+            }
             "while" => "a `while` without `aether::bounded(condition, bound)` is left; state its bound",
             "switch" | "switch-return-and-break" => {
                 "a switch the reader cannot write is left; end every case in `break`, or every case in `return` of a value, with `default` last"
@@ -99,6 +106,7 @@ pub fn analyse(text: &str) -> Analysis {
     }
     for f in &funcs {
         census.function.clone_from(&f.name);
+        census.group_declarations(&f.body);
         census.visit(&f.body, &mut Vec::new(), &exits);
     }
     census.reports.sort_by_key(|r| r.line);
@@ -532,6 +540,37 @@ impl Census<'_, '_> {
             function,
             span,
         });
+    }
+
+    /// Reports every group declaration of a function body that is not the one allowed place: the
+    /// first statement of the body, once.
+    fn group_declarations(&mut self, body: &Stmt) {
+        let Kind::Block(statements) = &body.kind else {
+            return;
+        };
+        let mut declared = false;
+        for (position, s) in statements.iter().enumerate() {
+            if is_group_declaration(self.src, s) {
+                if declared {
+                    self.report(s.line, "group-twice");
+                } else if position > 0 {
+                    self.report(s.line, "group-late");
+                }
+                declared = true;
+            } else {
+                self.nested_group_declarations(s);
+            }
+        }
+    }
+
+    /// Reports the group declarations below `s`, which no statement of the body's top level is.
+    fn nested_group_declarations(&mut self, s: &Stmt) {
+        for child in s.children() {
+            if is_group_declaration(self.src, child) {
+                self.report(child.line, "group-nested");
+            }
+            self.nested_group_declarations(child);
+        }
     }
 
     /// Notes the `return` that ends each early-return chain of a function body.
@@ -1157,6 +1196,26 @@ impl Renderer<'_, '_> {
         }
         out.push_str(&self.span(pos, to, kids, Level::Plain));
         out
+    }
+}
+
+/// True when `s` declares a group: `aether::Group g = ...;`, or `auto g = aether::group(...);`.
+fn is_group_declaration(src: &Source, s: &Stmt) -> bool {
+    if !matches!(s.kind, Kind::Expr(_)) {
+        return false;
+    }
+    let words = src.words_in(s.start, s.end);
+    let words = words.strip_prefix(&["aether", "::"]).unwrap_or(&words);
+    match words {
+        ["Group", name, "=" | "{" | "(", ..] => is_name(name),
+        ["auto", name, "=", rest @ ..] => {
+            is_name(name)
+                && rest
+                    .strip_prefix(&["aether", "::"])
+                    .unwrap_or(rest)
+                    .starts_with(&["group", "("])
+        }
+        _ => false,
     }
 }
 

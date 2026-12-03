@@ -130,3 +130,52 @@ inline void k(PerSample<Real> v, Mutable<Real> y) {
         "keep each `#if` branch around whole statements",
     );
 }
+
+/// The error is the refusal of a misplaced group declaration: the file, the line, the kind and the way out.
+fn assert_names_group(err: &RaiseError, file: &Path, line: usize, kind: &str, way: &str) {
+    assert_eq!(err.step, "group");
+    let place = format!("{}:{line}: {kind} in m::k", file.display());
+    for wanted in [place.as_str(), way] {
+        assert!(err.message.contains(wanted), "{wanted}\n{err}");
+    }
+}
+
+#[test]
+fn a_group_declared_after_another_statement_stops_the_raise_by_name() {
+    let kernel = "\
+inline void k(PerSample<Real> v, Mutable<Real> y) {
+    Real doubled = v * 2.0;
+    aether::Group g = aether::group(aether::lanes(8));
+    y = g.sum(doubled);
+}
+";
+    let (err, file) = refused("refused_group_late", kernel);
+    assert_names_group(&err, &file, 9, "group-late", "first statement");
+}
+
+#[test]
+fn a_second_group_stops_the_raise_by_name() {
+    let kernel = "\
+inline void k(PerSample<Real> v, Mutable<Real> y) {
+    aether::Group g = aether::group(aether::lanes(8));
+    aether::Group h = aether::group(aether::lanes(4));
+    y = g.sum(v) + h.sum(v);
+}
+";
+    let (err, file) = refused("refused_group_twice", kernel);
+    assert_names_group(&err, &file, 9, "group-twice", "one group");
+}
+
+#[test]
+fn a_group_inside_a_branch_stops_the_raise_by_name() {
+    let kernel = "\
+inline void k(PerSample<Real> v, Mutable<Real> y) {
+    if (v > 1.0) {
+        aether::Group g = aether::group(aether::lanes(8));
+        y = g.sum(v);
+    }
+}
+";
+    let (err, file) = refused("refused_group_nested", kernel);
+    assert_names_group(&err, &file, 9, "group-nested", "not inside a branch");
+}

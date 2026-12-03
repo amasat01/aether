@@ -25,7 +25,13 @@
 #include <utility>
 #include <vector>
 
+#include "aether/group/Tags.h"
+#include "aether/raise/finish.h"
+#include "aether/raise/group.h"
 #include "aether/raise/real.h"
+#include "aether/raise/reduce.h"
+#include "aether/raise/samples.h"
+#include "aether/raise/scatter.h"
 #include "aether/raise/views.h"
 
 namespace aether::trace::raising {
@@ -145,6 +151,45 @@ struct Arg<aether::SampleIndex> {
     }
 };
 
+/** @brief An axis parameter: a lane axis of the launch, named by the parameter.
+ * It adds no plane; the group may span it. */
+template<std::size_t Extent>
+struct Arg<aether::Axis<Extent>> {
+    static aether::Axis<Extent> make(const Param& p)
+    {
+        if (std::string(p.role) != "axis") {
+            std::fprintf(stderr,
+                "raise: parameter %s is an axis and has the role %s\n", p.name,
+                p.role);
+            std::exit(4);
+        }
+        const bool runtime = Extent == aether::dyn;
+        groups::state().grid.emplace_back(
+            p.name, runtime ? -1 : static_cast<long>(Extent));
+        run().declared.push_back(std::string("axis ") + p.name + " "
+            + (runtime ? std::string("dyn") : std::to_string(Extent)));
+        return aether::Axis<Extent>(p.name);
+    }
+};
+
+/** @brief The terminated mask parameter: finished by the one assignment of the
+ * kernel, named by the parameter. */
+template<>
+struct Arg<aether::Terminated> {
+    static aether::Terminated make(const Param& p)
+    {
+        if (std::string(p.role) != "terminated") {
+            std::fprintf(stderr,
+                "raise: parameter %s is a terminated mask and has the role "
+                "%s\n",
+                p.name, p.role);
+            std::exit(4);
+        }
+        run().declared.push_back(std::string("terminated ") + p.name + " bool");
+        return aether::Terminated(p.name);
+    }
+};
+
 /**
  * @brief The arguments of a kernel; braces fix the order they are made in, so
  * the leaves follow the parameters.
@@ -161,25 +206,57 @@ template<class... A>
 std::string record(
     void (*body)(A...), const std::array<Param, sizeof...(A)>& params)
 {
-    run() = Run{ };
+    run()           = Run{ };
+    groups::state() = groups::State{ };
     tape().sinks.clear();
+    tape().finishes.clear();
     std::tuple<A...> args
         = arguments<A...>(params, std::index_sequence_for<A...>{ });
     char entry       = 0; // the kernel's frames lie below this local
     tape().stackBase = &entry;
     std::apply(body, args);
     tape().stackBase = nullptr;
-    std::vector<rx_node> roots;
+    std::vector<std::pair<std::string, rx_node>> assigned;
     for (auto& [plane, value] : run().written) {
-        roots.push_back(makeNode(
-            "Assign", value->dtype(), { value->node() }, assignFields(plane)));
+        assigned.emplace_back(plane,
+            makeNode("Assign", value->dtype(), { value->node() },
+                assignFields(plane)));
     }
     for (auto& [plane, at] : run().views) {
         run().declared[at] = plane->report();
         if (const rx_node root = plane->assignRoot(); root != kNone)
+            assigned.emplace_back(plane->name, root);
+    }
+    std::vector<rx_node> roots;
+    if (groups::state().declared) {
+        // The group is the rest of the body: the sinks made in the author's
+        // order, then the planes assigned, are its body and it is the root.
+        roots = tape().sinks;
+        for (const auto& [plane, root] : assigned)
+            roots.push_back(root);
+        roots = { groups::build(roots) };
+    } else {
+        // The updates come first, in the author's order; the planes assigned
+        // follow in the order of the parameters, the order hawk lists them in.
+        const auto position = [&](const std::string& name) {
+            return std::find_if(params.begin(), params.end(),
+                       [&](const Param& p) { return name == p.name; })
+                - params.begin();
+        };
+        std::stable_sort(assigned.begin(), assigned.end(),
+            [&](const auto& a, const auto& b) {
+                return position(a.first) < position(b.first);
+            });
+        roots = tape().sinks;
+        for (const auto& [plane, root] : assigned)
             roots.push_back(root);
     }
-    roots.insert(roots.end(), tape().sinks.begin(), tape().sinks.end());
+    roots.insert(roots.end(), tape().finishes.begin(), tape().finishes.end());
+    for (auto& [plane, at] : run().views) {
+        if (const rx_node companion = plane->companionRoot();
+            companion != kNone)
+            roots.push_back(companion);
+    }
     std::size_t length = 0;
     rx_dump(tape().ctx, roots.data(), roots.size(), nullptr, 0, &length);
     std::string text(length + 1, '\0');

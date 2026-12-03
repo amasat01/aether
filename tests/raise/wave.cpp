@@ -5,25 +5,8 @@
 #include <string>
 
 #ifdef AETHER_TRACE
+#include "aether/raise/overloads.h" // the generated overloads of the library's math names for a traced scalar
 #include "aether/raise/trace.h"
-namespace aether {
-using Real = trace::Real;
-namespace math {
-// What the library's math names mean for a traced scalar: one node of the function's kind.
-// Plain overloads, so they win over the library's templates and take a literal beside a traced value.
-#define AETHER_TRACE_UNARY(NAME) \
-    inline Real NAME(const Real& x) { return Real(trace::makeOp(#NAME, {x.node()})); }
-#define AETHER_TRACE_BINARY(NAME) \
-    inline Real NAME(const Real& a, const Real& b) { return Real(trace::makeOp(#NAME, {a.node(), b.node()})); }
-AETHER_TRACE_UNARY(sinh)
-AETHER_TRACE_UNARY(cbrt)
-AETHER_TRACE_BINARY(atan2)
-AETHER_TRACE_BINARY(hypot)
-AETHER_TRACE_BINARY(fmod)
-#undef AETHER_TRACE_UNARY
-#undef AETHER_TRACE_BINARY
-} // namespace math
-} // namespace aether
 #else
 namespace aether { using Real = double; }
 #endif

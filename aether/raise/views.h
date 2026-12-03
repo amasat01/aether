@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "aether/raise/real.h"
+#include "aether/view/Edge.h"
 
 namespace aether {
 
@@ -54,6 +55,24 @@ namespace trace::planes {
 {
     std::fprintf(stderr, "raise: %s\n", message.c_str());
     std::exit(code);
+}
+
+/** @brief The IR text of the edge rule `rule` of an indexed read
+ * (`aether::edge::clamp`, `wrap` or `unchecked`); any other function is
+ * refused. The parameter is the type of `aether::EdgeRule`, which
+ * `aether/group/Tags.h` declares after it includes this header's.
+ */
+inline const char* edgeName(std::size_t (*rule)(int, std::size_t))
+{
+    if (rule == &edge::clamp<int>)
+        return "clamp";
+    if (rule == &edge::wrap<int>)
+        return "wrap";
+    if (rule == &edge::unchecked<int>)
+        return "unchecked";
+    refuse(4,
+        "an edge rule is aether::edge::clamp, aether::edge::wrap or "
+        "aether::edge::unchecked");
 }
 
 /** @brief The element type of a view: the traced value it reads as, and its
@@ -133,6 +152,13 @@ struct ViewPlane {
     bool sampleWrite = false, computedStore = false, computedAccum = false;
     rx_node leaf = kNone;
     PlaneValue value;
+    /** @brief Whether a compensated accumulate into the plane has made its
+     * companion plane. */
+    bool compensated     = false;
+    rx_node companionKey = kNone;
+    /** @brief The end of the name of the companion plane that holds the
+     * correction of a compensated add. */
+    static constexpr const char* companionSuffix = "_c";
 
     ViewPlane(std::string n, const char* d, const char* t, Shape s, bool ro)
         : name(std::move(n))
@@ -219,8 +245,13 @@ struct ViewPlane {
         for (std::size_t i = 0; i < shape.size(); ++i)
             dims = (i ? dims + "x" : std::string()) + std::to_string(shape[i]);
         const std::string type = tag == nullptr ? dtype : "index";
-        return role() + " " + name + " " + type + " " + dims + " "
-            + (computedRead ? "dyn" : "-");
+        const std::string line = role() + " " + name + " " + type + " " + dims
+            + " " + (computedRead ? "dyn" : "-");
+        if (!compensated)
+            return line;
+        // The companion plane is declared like the plane it corrects.
+        return line + "\n" + role() + " " + name + companionSuffix + " " + type
+            + " " + dims + " -";
     }
 
     /** @brief The assign of a written sample element that the kernel set, or
@@ -295,15 +326,17 @@ struct ViewPlane {
      * written as the library's default output plane with no edge rule: the
      * caller's index is taken as in range.
      */
-    rx_node update(const char* op, const char* summation, rx_node value_,
-        rx_node index) const
+    rx_node update(const std::string& target, const char* op,
+        const char* summation, rx_node value_, rx_node index,
+        const char* order = "any") const
     {
         return makeNode("Update", dtype, { value_, index },
             std::string(
                 "(('kind', 'update'), ('role', 'plane_out'), ('name', '")
-                + name + "'), ('op', '" + op
+                + target + "'), ('op', '" + op
                 + "'), ('conflict', 'unique'), ('summation', '" + summation
-                + "'), ('order', 'any'), ('returns_old', False), ('reduced', "
+                + "'), ('order', '" + order
+                + "'), ('returns_old', False), ('reduced', "
                   "None), "
                   "('edge', 'unchecked'), ('axes', ()))");
     }
@@ -313,23 +346,51 @@ struct ViewPlane {
         requireWritable("stores to");
         requireUnconditional("a store at a computed index");
         computedStore = true;
-        tape().sinks.push_back(update("store", "auto", value_, index));
+        tape().sinks.push_back(update(name, "store", "auto", value_, index));
     }
 
-    void accumulate(rx_node value_, rx_node index)
+    /** @brief The accumulate of `value_` into the plane at `index` under the
+     * summation and the order a contract states. */
+    void accumulate(rx_node value_, rx_node index,
+        const char* summation = "plain", const char* order = "any")
     {
         requireWritable("accumulates into");
         requireUnconditional("an accumulate at a computed index");
         computedAccum = true;
-        tape().sinks.push_back(update("add", "plain", value_, index));
+        tape().sinks.push_back(
+            update(name, "add", summation, value_, index, order));
+        if (std::string(summation) == "compensated" && !compensated) {
+            compensated  = true;
+            companionKey = index;
+        }
     }
 
-    /** @brief The read at a computed index; an index outside the plane is
-     * clamped into it. */
-    rx_node gather(rx_node index)
+    /** @brief The zero commit into the companion plane of a compensated add,
+     * at the key of its first add, or `kNone`. The correction of each add lands
+     * in the companion plane; the commit binds the plane, once, after the
+     * kernel's own statements. */
+    rx_node companionRoot() const
+    {
+        if (!compensated)
+            return kNone;
+        return update(name + companionSuffix, "add", "auto", Real(0.0).node(),
+            companionKey);
+    }
+
+    /** @brief The read at a computed index under the edge rule `edge`; the
+     * element-wise form `plane(k)` clamps. */
+    rx_node gather(rx_node index, const char* edge = "clamp")
     {
         return makeNode("At", dtype, { tableLeaf(), index },
-            "(('kind', 'at'), ('literal', None), ('edge', 'clamp'))");
+            std::string("(('kind', 'at'), ('literal', None), ('edge', '") + edge
+                + "'))");
+    }
+
+    /** @brief The extent of axis `axis` of the plane as a table. */
+    rx_node axisExtent(long axis)
+    {
+        return makeNode("AxisExtent", "i32", { tableLeaf() },
+            "(('axis', " + std::to_string(axis) + "),)");
     }
 
     /** @brief Component `k` of the sample's vector element. */
@@ -409,6 +470,20 @@ public:
                       "computed index");
         plane_.accumulate(v.node(), index_);
         return *this;
+    }
+
+    /** @brief The plane the slot is in. */
+    ViewPlane& plane() const { return plane_; }
+    /** @brief The computed index of the slot; a component of the sample's own
+     * element has none, and an update by key refuses it. */
+    rx_node key() const
+    {
+        if (component_)
+            refuse(4,
+                "plane " + plane_.name
+                    + ": an atomic update needs an element at a computed "
+                      "index, plane(k)");
+        return index_;
     }
 
 private:
@@ -506,6 +581,28 @@ public:
     trace::planes::Slot<Value> operator()(const Int& k) const
     {
         return { *plane_, k.node(), false, 0, true };
+    }
+    /** @brief The plane this view stands for, as the recording of a scatter
+     * reaches it. */
+    trace::planes::ViewPlane& plane() const { return *plane_; }
+    /** @brief The element at a computed index under the edge rule `rule`
+     * (`aether::edge::clamp`, `wrap` or `unchecked`), read as a table. */
+    Value at(const Int& k, std::size_t (*rule)(int, std::size_t)) const
+    {
+        return Value(plane_->valueOf(
+            plane_->gather(k.node(), trace::planes::edgeName(rule))));
+    }
+    /** @brief The extent of mode `i` of the plane as a table; a mode of the
+     * element itself is not an axis and is refused. */
+    Int extent(std::size_t i) const
+    {
+        const std::size_t modes = plane_->shape.size();
+        if (i < modes)
+            trace::planes::refuse(4,
+                "plane " + plane_->name
+                    + ": extent(i) asks for a mode of the element, not an "
+                      "axis");
+        return Int(plane_->axisExtent(static_cast<long>(i - modes)));
     }
 
 private:

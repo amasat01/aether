@@ -81,6 +81,7 @@ pub fn run(req: &Request) -> Res<Summary> {
     let files = closure(req, &flags)?;
     write_depfile(req, &files)?;
     let left = rewrite_project(req, &files, &mirror, &shadow)?;
+    refuse_misplaced_groups(&left)?;
     check_quotes(req, &files, &mirror)?;
     let kernels = find_kernels(req, &files)?;
     let main = generate(req, &mirror, &shadow, &kernels)?;
@@ -222,6 +223,18 @@ pub fn rewrite_project(
         .fold(String::new(), |all, line| all + line + "\n");
     write_file(&req.out.join("left.txt"), &listing, "rewrite")?;
     Ok(left)
+}
+
+/// Step 2b: a group declared anywhere but as the first statement of a body, or twice, has no
+/// meaning in the IR, so the raise stops at the first one, naming its file and line.
+///
+/// # Errors
+/// The first misplaced group declaration.
+pub fn refuse_misplaced_groups(left: &[Left]) -> Res<()> {
+    match left.iter().find(|l| l.report.kind.starts_with("group-")) {
+        Some(l) => Err(RaiseError::new("group", describe(l))),
+        None => Ok(()),
+    }
 }
 
 /// One line about a left statement: where, what, in which function, and the way out.

@@ -1,0 +1,155 @@
+"""The kernels written with the small values of a launch, the terminated mask and the sums over all the
+samples under a contract, raised by the driver, against hawk. For each kernel: a hawk-authored twin,
+the digest of the canonical form of both, and the built unit on random inputs against a NumPy
+reference stated here (the oracle)."""
+import pathlib
+
+import numpy as np
+
+import hawk
+from hawk import Mutable, Terminated, _ir
+from hawk.trace import decl
+from hawk.trace.kernel import Kernel
+from hawk.trace.value import n_samples, sample_index, sample_position
+
+here = pathlib.Path(__file__).parent
+SAMPLES = 10
+RNG = np.random.default_rng(20261203)
+EPS = np.finfo(np.float64).eps
+
+
+@hawk.kernel
+def samplePlace(index: Mutable[hawk.Index], position: Mutable[hawk.Index], count: Mutable[hawk.Index]):
+    index = sample_index()
+    position = sample_position()
+    count = n_samples()
+
+
+@hawk.kernel(steps=1)  # the one step the raise states: the repeat until done is the runner's, not the author's
+def finishAbove(x: hawk.Scalar, y: Mutable[hawk.Scalar], terminated: Terminated):
+    y = x * 2.0
+    terminated = y > 3.0
+
+
+@hawk.kernel
+def scatterTotals(key: hawk.Index, value: hawk.Scalar, bins: hawk.WideOut[hawk.Scalar],
+                  orderedBins: hawk.WideOut[hawk.Scalar]):
+    hawk.scatter(bins)[key] += value
+    hawk.scatter(orderedBins, contract="ordered")[key] += value
+
+
+@hawk.kernel
+def sampleSums(x: hawk.Scalar, total: Mutable[hawk.Scalar], ordered: Mutable[hawk.Scalar],
+               compensated: Mutable[hawk.Scalar], least: Mutable[hawk.Scalar], greatest: Mutable[hawk.Scalar],
+               average: Mutable[hawk.Scalar]):
+    total = x + hawk.sum(x)
+    ordered = x + hawk.sum(x, contract="ordered")
+    compensated = x + hawk.sum(x, contract="compensated")
+    least = x + hawk.min(x)
+    greatest = x + hawk.max(x)
+    average = x + hawk.mean(x)
+
+
+TWINS = {"samplePlace": samplePlace, "finishAbove": finishAbove, "sampleSums": sampleSums,
+         "scatterTotals": scatterTotals}
+
+
+def declaration(role: str, name: str, dtype: str):
+    """The hawk declaration of one plane of a raised kernel, from its report line."""
+    if role == "plane_in":
+        return decl.Plane("in", hawk.Index if dtype == "index" else hawk.Scalar)
+    if role == "plane_out":
+        return hawk.WideOut[hawk.Scalar]
+    if role == "terminated":
+        return Terminated
+    if role == "mutable":
+        return Mutable[hawk.Index if dtype == "i32" else hawk.Scalar]
+    raise SystemExit(f"{name}: no declaration for role {role}")
+
+
+def raised(directory: str, name: str) -> Kernel:
+    """The kernel hawk makes of a raised IR document and its plane report."""
+    out = here / "out" / directory
+    roots = _ir.new_context().load((out / f"physics_{name}.ir").read_text())
+    planes = {}
+    for line in (out / f"physics_{name}.planes").read_text().splitlines():
+        role, plane, dtype, *_ = line.split()
+        planes[plane] = declaration(role, plane, dtype)
+    return Kernel(f"{name}_raised", tuple(roots), planes)
+
+
+def sample_values() -> list[str]:
+    """samplePlace on ten samples: the oracle is `np.arange`, and the sample count."""
+    index, position, count = (np.zeros(SAMPLES, dtype=np.int64) for _ in range(3))
+    raised("samples_driver", "samplePlace")(index=index, position=position, count=count)
+    same = (np.array_equal(index, np.arange(SAMPLES)) and np.array_equal(position, np.arange(SAMPLES))
+            and np.array_equal(count, np.full(SAMPLES, SAMPLES)))
+    return [f"samplePlace: index, position and count {'equal' if same else 'DIFFER from'} the reference"]
+
+
+def finish_values() -> list[str]:
+    """finishAbove on random inputs, some samples already finished: a finished sample is left alone,
+    the others get twice their value, and the mask gains the samples whose result is above three
+    (the NumPy reference)."""
+    x = RNG.uniform(-1.0, 3.0, size=SAMPLES)
+    before = np.arange(SAMPLES) % 3 == 0
+    y, mask = np.zeros(SAMPLES), before.copy()
+    raised("finish_driver", "finishAbove")(x=x, y=y, terminated=mask)
+    want_y = np.where(before, 0.0, 2.0 * x)
+    want_mask = before | (np.where(before, 0.0, 2.0 * x) > 3.0)
+    same = np.array_equal(y, want_y) and np.array_equal(mask, want_mask)
+    return [f"finishAbove: result and mask {'equal' if same else 'DIFFER from'} the reference"]
+
+
+def summed(name: str, got, want, magnitude: float) -> str:
+    """One report line: the worst difference from the reference against `EPS * magnitude`."""
+    limit = EPS * magnitude
+    difference = float(np.max(np.abs(np.asarray(got) - want)))
+    state = "within the bound" if difference <= limit else "OUTSIDE the bound"
+    return f"{name}: worst difference {difference:.3g}, bound {limit:.3g}: {state}"
+
+
+def sum_values() -> list[str]:
+    """sampleSums on random inputs: each output is the sample's value plus a reduction over all the samples.
+    The oracle is NumPy over the whole input. The minimum and the maximum are exact. Adding n values in any
+    order differs from the exact sum by at most n - 1 roundings, each at most one epsilon of the sum of the
+    magnitudes; the final addition of the sample's value is one more, of at most the magnitude again. The
+    mean is that sum with n divisions of terms n times smaller on top: within two epsilon of the sum of the
+    magnitudes, and the final addition is one more."""
+    x = RNG.normal(size=SAMPLES)
+    outputs = {name: np.zeros(SAMPLES) for name in ("total", "ordered", "compensated", "least", "greatest", "average")}
+    raised("sums_driver", "sampleSums")(x=x, **outputs)
+    magnitude = np.abs(x).sum()
+    lines = []
+    for name in ("total", "ordered", "compensated"):
+        lines.append(summed(f"sampleSums {name}", outputs[name], x + x.sum(), (SAMPLES + 2) * magnitude))
+    lines.append(summed("sampleSums average", outputs["average"], x + x.mean(), 3.0 * magnitude))
+    for name, want in (("least", x + x.min()), ("greatest", x + x.max())):
+        lines.append(f"sampleSums {name}: {'equal' if np.array_equal(outputs[name], want) else 'DIFFER from'} the reference")
+    return lines
+
+
+def scatter_values() -> list[str]:
+    """scatterTotals on random keys: both planes against `np.add.at`, the oracle. The adds that meet at
+    one bin differ from the exact sum by at most n - 1 roundings of a partial sum, each at most one epsilon
+    of that bin's sum of magnitudes (n values at most)."""
+    bins_count = 4
+    key = RNG.integers(0, bins_count, size=SAMPLES * 4).astype(np.int32)
+    value = RNG.normal(size=key.size)
+    want, magnitude = np.zeros(bins_count), np.zeros(bins_count)
+    np.add.at(want, key, value)
+    np.add.at(magnitude, key, np.abs(value))
+    bins, ordered = np.zeros(bins_count), np.zeros(bins_count)
+    raised("scatter_driver", "scatterTotals")(key=key, value=value, bins=bins, orderedBins=ordered)
+    return [summed("scatterTotals bins", bins, want, key.size * magnitude.max()),
+            summed("scatterTotals orderedBins", ordered, want, key.size * magnitude.max())]
+
+
+DIRECTORIES = {"samplePlace": "samples_driver", "finishAbove": "finish_driver", "sampleSums": "sums_driver",
+               "scatterTotals": "scatter_driver"}
+
+if __name__ == "__main__":
+    for name, twin in TWINS.items():
+        same = _ir.digest(twin.walk) == _ir.digest(raised(DIRECTORIES[name], name).walk)
+        print(f"digest {name} equal {same}")
+    print("\n".join(sample_values() + finish_values() + sum_values() + scatter_values()))

@@ -38,6 +38,9 @@ struct Tape {
     rx_ctx* ctx = rx_ctx_new();
     std::vector<Var*> live;
     std::vector<rx_node> sinks;
+    /// The finishes of the terminated masks: they close the kernel's roots,
+    /// after every plane it assigns.
+    std::vector<rx_node> finishes;
     int loopDepth   = 0;
     int branchDepth = 0; // traced branches being recorded now
     const char* stackBase
@@ -101,6 +104,18 @@ inline rx_node makeNode(const char* cls, const char* dtype,
     const std::vector<rx_node>& ops, const std::string& fields)
 {
     return makeNode(cls, dtype, Shape{ }, ops, fields);
+}
+
+/** @brief A node the IR builds from constructor parameters, its type decided by
+ * the IR; `#i` in `params` is `refs[i]`. */
+inline rx_node makeNew(const char* cls, const std::string& params,
+    const std::vector<rx_node>& refs = { })
+{
+    rx_node out = 0;
+    check(rx_new(tape().ctx, cls, params.c_str(), params.size(), refs.data(),
+              refs.size(), &out),
+        cls);
+    return out;
 }
 
 /** @brief An operation whose result type the IR infers; `literal` is the text

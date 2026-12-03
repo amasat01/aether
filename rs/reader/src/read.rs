@@ -543,7 +543,8 @@ pub struct Function {
 pub struct Param {
     /// The name; "" when the parameter is unnamed.
     pub name: String,
-    /// The role its type spells: `plane_in`, `uniform` or `mutable`; none for any other type.
+    /// The role its type spells: `plane_in`, `uniform`, `mutable`, a view role, `sample_index`,
+    /// `axis` or `terminated`; none for any other type.
     pub role: Option<&'static str>,
     /// The type as written, without the name and any default value.
     pub type_text: String,
@@ -806,18 +807,27 @@ impl Parser<'_, '_> {
     /// `<`: `aether::PerSample<T>` gives `PerSample`, while `std::array<PerSample<T>, 2>` gives
     /// `array`, which is no role. A view (`View`, `ScalarView`, `VecView`, `MatView`) is read when
     /// it is const-qualified or its element type is `const`, and written otherwise; `TableView`
-    /// is always read. A `SampleIndex` is the index of the sample being run.
+    /// is always read. A `SampleIndex` is the index of the sample being run, an `Axis` an axis of
+    /// the launch shape, a `Terminated` the mask of finished samples.
     fn type_role(&self, from: usize, to: usize) -> Option<&'static str> {
         let angle = (from..to)
             .find(|&j| self.s.word(j) == "<")
             .filter(|&j| j > from);
         let Some(angle) = angle else {
-            return (to > from && self.s.word(to - 1) == "SampleIndex").then_some("sample_index");
+            if to == from {
+                return None;
+            }
+            return match self.s.word(to - 1) {
+                "SampleIndex" => Some("sample_index"),
+                "Terminated" => Some("terminated"),
+                _ => None,
+            };
         };
         match self.s.word(angle - 1) {
             "PerSample" => Some("plane_in"),
             "Uniform" => Some("uniform"),
             "Mutable" => Some("mutable"),
+            "Axis" => Some("axis"),
             "TableView" => Some("view_read"),
             "View" | "ScalarView" | "VecView" | "MatView" => {
                 let const_view = (from..angle).any(|j| self.s.word(j) == "const");

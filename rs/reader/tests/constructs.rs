@@ -850,3 +850,50 @@ fn a_sample_index_has_its_own_role_and_an_alias_hides_a_view_role() {
         [Some("sample_index"), Some("sample_index"), None, None]
     );
 }
+
+#[test]
+fn an_axis_parameter_has_its_own_role() {
+    let got = roles("void k(aether::Axis<4> col, Axis<aether::dyn> row, Real x) { }");
+    let roles: Vec<_> = got.iter().map(|g| g.1).collect();
+    assert_eq!(roles, [Some("axis"), Some("axis"), None]);
+}
+
+#[test]
+fn a_terminated_mask_has_its_own_role() {
+    let got = roles("void k(aether::Terminated done, Terminated t, Real x) { }");
+    let roles: Vec<_> = got.iter().map(|g| g.1).collect();
+    assert_eq!(roles, [Some("terminated"), Some("terminated"), None]);
+}
+
+#[test]
+fn a_group_declared_first_and_once_is_not_reported() {
+    let a = run("aether::Group g = aether::group(aether::lanes(8)); y = g.sum(x);");
+    assert_eq!(a.reports, []);
+    let a = run("auto g = aether::group(aether::lanes(8)); y = g.sum(x);");
+    assert_eq!(a.reports, []);
+}
+
+#[test]
+fn a_group_declared_after_another_statement_is_reported_with_its_line() {
+    let a = run("y = 1;\naether::Group g = aether::group(aether::lanes(8));");
+    assert_eq!(kinds(&a), ["group-late"]);
+    assert_eq!(a.reports[0].line, 3);
+}
+
+#[test]
+fn a_second_group_is_reported_with_its_line() {
+    let a = run("aether::Group g = aether::group(aether::lanes(8));\nGroup h = aether::group(aether::lanes(4));");
+    assert_eq!(kinds(&a), ["group-twice"]);
+    assert_eq!(a.reports[0].line, 3);
+}
+
+#[test]
+fn a_group_inside_a_branch_a_loop_or_a_block_is_reported() {
+    let a = run("if (c) {\n aether::Group g = aether::group(aether::lanes(8));\n }");
+    assert_eq!(kinds(&a), ["group-nested"]);
+    assert_eq!(a.reports[0].line, 3);
+    let a = run("for (int k = 0; k < 2; ++k) { Group g = aether::group(aether::lanes(8)); }");
+    assert_eq!(kinds(&a), ["group-nested"]);
+    let a = run("{ aether::Group g = aether::group(aether::lanes(8)); }");
+    assert_eq!(kinds(&a), ["group-nested"]);
+}
