@@ -39,6 +39,79 @@ fn active_line(live_count: Option<&str>) -> String {
     }
 }
 
+/// The sink positions of each fold among `sinks`, as `(operation, positions)` in the order the
+/// operations first appear.
+fn folds(sinks: &[SumSink]) -> Vec<(&str, Vec<i64>)> {
+    let mut folds: Vec<(&str, Vec<i64>)> = vec![];
+    for (position, sink) in (0_i64..).zip(sinks) {
+        match folds.iter_mut().find(|(op, _)| *op == sink.op) {
+            Some((_, positions)) => positions.push(position),
+            None => folds.push((&sink.op, vec![position])),
+        }
+    }
+    folds
+}
+
+/// The lines that start every column of the `rows` rows in `array` from the identity of its own
+/// sink's operation.
+fn identities(sinks: &[SumSink], rows: i64, array: &str) -> Result<String, Refusal> {
+    let (width, first) = (sinks.len() as i64, &sinks[0]);
+    if sinks.iter().all(|sink| sink.op == first.op) {
+        return identity_fill(&first.op, rows * width, array, &first.element);
+    }
+    let mut lines = String::new();
+    for (position, sink) in (0_i64..).zip(sinks) {
+        if sink.op == "sum" {
+            continue; // the array is zeroed
+        }
+        let identity = format!(
+            "hawk_abi::ssIdentity_<{}, {}>()",
+            op_code(&sink.op)?,
+            sink.element
+        );
+        lines.push_str(&format!(
+            "    for (int hawk_q = 0; hawk_q < {rows}; ++hawk_q) {array}[hawk_q * {width} + {position}] = {identity};\n"
+        ));
+    }
+    Ok(lines)
+}
+
+/// The warp sums that fold the columns of the `rows` rows in `array` and hand each to
+/// `hawk_ss_store`. A warp sum takes one operation for all its columns, so sinks of different
+/// folds ride one warp sum for each operation, over a copy of that operation's columns.
+fn warp_sums(sinks: &[SumSink], rows: i64, array: &str) -> Result<Vec<String>, Refusal> {
+    let width = sinks.len() as i64;
+    let folds = folds(sinks);
+    if let [(op, _)] = folds.as_slice() {
+        let (columns, code) = (rows * width, op_code(op)?);
+        return Ok(vec![format!(
+            "    hawk_abi::sampleSumWarp_<{columns}, {code}>({array}, hawk_ss_store);"
+        )]);
+    }
+    let element = &sinks[0].element;
+    let mut lines = vec![];
+    for (op, positions) in folds {
+        let at: Vec<String> = (0..rows)
+            .flat_map(|row| {
+                positions
+                    .iter()
+                    .map(move |position| (row * width + position).to_string())
+            })
+            .collect();
+        let (columns, code, at) = (at.len(), op_code(op)?, at.join(", "));
+        lines.extend([
+            "    {".to_string(),
+            format!("    const int hawk_at[{columns}] = {{{at}}};"),
+            format!("    {element} hawk_part[{columns}];"),
+            "#pragma unroll".to_string(),
+            format!("    for (int hawk_k = 0; hawk_k < {columns}; ++hawk_k) hawk_part[hawk_k] = {array}[hawk_at[hawk_k]];"),
+            format!("    hawk_abi::sampleSumWarp_<{columns}, {code}>(hawk_part, [&](int hawk_c, auto hawk_s, auto hawk_e) {{ hawk_ss_store(hawk_at[hawk_c], hawk_s, hawk_e); }});"),
+            "    }".to_string(),
+        ]);
+    }
+    Ok(lines)
+}
+
 /// The frame for one row per warp: the prologue's early return becomes a skip of the body.
 fn single_row_frame(
     sinks: &[SumSink],
@@ -48,7 +121,7 @@ fn single_row_frame(
     let (width, first) = (sinks.len() as i64, &sinks[0]);
     let exit_line = "    if (hawk_flat >= count) return;\n    {";
     let plain = index_prologue(&Geometry::default());
-    let fill = identity_fill(&first.op, width, TERMS, &first.element)?;
+    let fill = identities(sinks, 1, TERMS)?;
     let replacement = [
         "    if ((hawk_flat & ~31LL) >= count) return;".to_string(),
         format!("    {} {TERMS}[{width}] = {{}};", first.element),
@@ -56,13 +129,12 @@ fn single_row_frame(
         "    if (hawk_active) {".to_string(),
     ];
     let opened = plain.replace(exit_line, &replacement.join("\n"));
-    let code = op_code(&first.op)?;
-    let closed = [
+    let mut closed = vec![
         "    }".to_string(),
         "    const long long hawk_row = (base + hawk_flat) >> 5;".to_string(),
         store.to_string(),
-        format!("    hawk_abi::sampleSumWarp_<{width}, {code}>({TERMS}, hawk_ss_store);"),
     ];
+    closed.extend(warp_sums(sinks, 1, TERMS)?);
     Ok((opened, closed.join("\n")))
 }
 
@@ -79,7 +151,7 @@ fn folded_rows_frame(
     let plain = index_prologue(&Geometry::default());
     // the prologue's own flat-index line: the thread
     let lane_line = plain.split("    if (hawk_flat").next().unwrap_or("");
-    let fill = identity_fill(&first.op, columns, "hawk_terms", element)?;
+    let fill = identities(sinks, rows, "hawk_terms")?;
     let opened = [
         lane_line.trim_end_matches('\n').to_string(),
         "    const long long hawk_gid = hawk_flat;".to_string(),
@@ -98,22 +170,21 @@ fn folded_rows_frame(
         active_line(live_count),
         "    if (hawk_active) {".to_string(),
     ];
-    let code = op_code(&first.op)?;
-    let closed = [
+    let mut closed = vec![
         "    }\n    }".to_string(),
         "    const long long hawk_row0 = (base + hawk_wbase + (hawk_gid & 31)) >> 5;".to_string(),
         store.to_string(),
-        format!("    hawk_abi::sampleSumWarp_<{columns}, {code}>(hawk_terms, hawk_ss_store);"),
     ];
+    closed.extend(warp_sums(sinks, rows, "hawk_terms")?);
     Ok((opened.join("\n"), closed.join("\n")))
 }
 
-/// The refusal of sinks of different folds, for every device path (plain and banded): the warp sum takes one fold for all its
-/// columns, and the band form is chosen once for all of them.
-pub(super) fn refuse_mixed_folds(name: &str, sinks: &[SumSink]) -> Result<(), Refusal> {
+/// The refusal of sinks of different folds in a banded mode: the band form, a sum's accumulator or a
+/// bare band, is chosen once for all of them.
+pub(super) fn refuse_banded_mixed_folds(name: &str, sinks: &[SumSink]) -> Result<(), Refusal> {
     if sinks.iter().any(|sink| sink.op != sinks[0].op) {
         return Err(fault(format!(
-            "{name}: sample reductions of different folds in one kernel are not written on the device yet"
+            "{name}: sample reductions of different folds in one banded kernel are not written on the device yet"
         )));
     }
     Ok(())
@@ -170,17 +241,29 @@ mod tests {
     }
 
     #[test]
-    fn sinks_of_different_folds_are_refused_by_the_kernel_name() {
-        let refusal = refuse_mixed_folds("k", &[sink("min"), sink("max")]);
-        let message = format!("{:?}", refusal.expect_err("a refusal"));
-        assert!(message.contains(
-            "k: sample reductions of different folds in one kernel are not written on the device yet"
-        ));
-        assert!(refuse_mixed_folds("k", &[sink("min"), sink("min")]).is_ok());
+    fn each_fold_of_a_kernel_rides_a_warp_sum_of_its_own_over_its_columns_of_every_row() {
+        let sinks = [sink("sum"), sink("max"), sink("sum")];
+        let text = warp_sums(&sinks, 2, "terms").unwrap().join("\n");
+        assert!(text.contains("const int hawk_at[4] = {0, 2, 3, 5};"));
+        assert!(text.contains("sampleSumWarp_<4, 0>(hawk_part"));
+        assert!(text.contains("const int hawk_at[2] = {1, 4};"));
+        assert!(text.contains("sampleSumWarp_<2, 1>(hawk_part"));
+        let fill = identities(&sinks, 2, "terms").unwrap();
+        assert_eq!(fill.lines().count(), 1);
+        assert!(fill.contains("terms[hawk_q * 3 + 1] = hawk_abi::ssIdentity_<1, double>();"));
     }
 
     #[test]
-    fn a_sum_and_a_maximum_are_refused_in_a_banded_mode_too() {
+    fn sinks_of_one_fold_ride_one_warp_sum_over_the_terms_themselves() {
+        let sinks = [sink("max"), sink("max")];
+        assert_eq!(
+            warp_sums(&sinks, 2, "terms").unwrap(),
+            vec!["    hawk_abi::sampleSumWarp_<4, 1>(terms, hawk_ss_store);"]
+        );
+    }
+
+    #[test]
+    fn a_sum_and_a_maximum_are_refused_in_a_banded_mode_by_the_kernel_name() {
         let banded = |op: &str, element: &str| SumSink {
             element: element.into(),
             ..sink(op)
@@ -189,7 +272,11 @@ mod tests {
             banded("sum", "aether::banded::BandAccum"),
             banded("max", "aether::banded::BandAccum"),
         ];
-        assert!(refuse_mixed_folds("k", &sinks).is_err());
+        let refusal = refuse_banded_mixed_folds("k", &sinks);
+        assert!(format!("{:?}", refusal.expect_err("a refusal")).contains(
+            "k: sample reductions of different folds in one banded kernel are not written on the device yet"
+        ));
+        assert!(refuse_banded_mixed_folds("k", &sinks[..1]).is_ok());
     }
 
     #[test]

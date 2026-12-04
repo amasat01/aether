@@ -180,7 +180,7 @@ fn unpack(ctx: *mut RxCtx, walk: u32, w: &Walk) -> Result<String, Refusal> {
 
 /// The sample-sum sinks of the unit, with the element type the mode gives their plane: a banded
 /// mode sums in accumulators,
-/// not in the plane's element type. Sinks of different folds are refused here, where they are first known.
+/// not in the plane's element type. A banded mode's sinks of different folds are refused here, where they are first known.
 fn sample_sum_sinks(
     ctx: *mut RxCtx,
     unit: &Unit,
@@ -189,7 +189,6 @@ fn sample_sum_sinks(
 ) -> Result<Vec<sums::SumSink>, Refusal> {
     let sum_nodes = sums::sample_sum_nodes(ctx, &unit.sinks)?;
     let mut sum_sinks = sums::sum_sinks(ctx, &sum_nodes, w)?;
-    super::sums::refuse_mixed_folds(&unit.name, &sum_sinks)?;
     if !sum_sinks.is_empty() {
         sums::refuse_grouped_sum(&unit.name, unit.active.as_ref())?;
         super::sums::refuse_unwritten_sum_geometry(
@@ -199,6 +198,7 @@ fn sample_sum_sinks(
         )?;
     }
     if mode.cells {
+        super::sums::refuse_banded_mixed_folds(&unit.name, &sum_sinks)?;
         let accumulator = if sum_sinks.first().is_some_and(|sink| sink.op == "sum") {
             "BandAccum"
         } else {
