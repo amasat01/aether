@@ -50,7 +50,31 @@ def choleskyFromSolve(l: Matrix[3, 3], b: Vector[3], x: Mutable[Vector[3]]):
     x = m.cho_solve(factor, b)
 
 
-TWINS = {"choleskyFromSolve": choleskyFromSolve}
+@hawk.kernel
+def factorStatus3(a: Matrix[3, 3], luFailed: Mutable[Scalar], luSecond: Mutable[Scalar], cholFailed: Mutable[Scalar],
+                  cholSecond: Mutable[Scalar], eighSet: Mutable[Scalar], eighClose: Mutable[Scalar]):
+    _, lu_info = m.lu(a)
+    _, chol_info = m.cholesky(a)
+    _, _, eigh_info = m.eigh(a)
+    luFailed = m.where(lu_info > 0, 1.0, 0.0)
+    luSecond = m.where(lu_info == 2, 1.0, 0.0)
+    cholFailed = m.where(chol_info > 0, 1.0, 0.0)
+    cholSecond = m.where(chol_info == 2, 1.0, 0.0)
+    eighSet = m.where(eigh_info > 0, 1.0, 0.0)
+    eighClose = m.where(eigh_info == 2, 1.0, 0.0)
+
+
+@hawk.kernel
+def eighParts(a: Matrix[3, 3], values: Mutable[Vector[3]], first: Mutable[Vector[3]], second: Mutable[Vector[3]],
+              third: Mutable[Vector[3]]):
+    w, v, _ = m.eigh(a)
+    values = m.vec(w[0], w[1], w[2])
+    first = m.vec(v[0, 0], v[1, 0], v[2, 0])
+    second = m.vec(v[0, 1], v[1, 1], v[2, 1])
+    third = m.vec(v[0, 2], v[1, 2], v[2, 2])
+
+
+TWINS = {"choleskyFromSolve": choleskyFromSolve, "factorStatus3": factorStatus3, "eighParts": eighParts}
 for order in ORDERS:
     TWINS[f"luSolve{order}"] = lu_twin(order)
     TWINS[f"choleskySolve{order}"] = cholesky_twin(order)
@@ -90,6 +114,86 @@ def verdict(label: str, got, want, magnitude, conditioning, order: int) -> str:
     limit = 4.0 * order**2 * EPS * conditioning * magnitude
     worst = float(np.max(np.abs(got - want) / limit))
     return f"{label}: worst difference is {worst:.3g} of its bound: {'within' if worst <= 1.0 else 'OUTSIDE'} the bound"
+
+
+def status_matrices() -> np.ndarray:
+    """Symmetric 3 x 3 matrices, SIZE of them: regular ones that are positive definite with well
+    separated eigenvalues, and three kinds of the singular and the repeated, whose arithmetic is
+    exact (small integers): a zero second pivot, a negative second diagonal and equal eigenvalues."""
+    base = RNG.uniform(-1.0, 1.0, (SIZE, 3, 3))
+    regular = np.einsum("nij,nkj->nik", base, base) + np.diag([1.0, 3.0, 9.0])
+    singular = np.array([[1.0, 2.0, 0.0], [2.0, 4.0, 0.0], [0.0, 0.0, 1.0]])
+    indefinite = np.diag([4.0, -1.0, 9.0])
+    repeated = 2.0 * np.eye(3)
+    third = SIZE // 4
+    for kind, matrix in enumerate((singular, indefinite, repeated)):
+        regular[kind * third:(kind + 1) * third] = matrix
+    return regular
+
+
+def expected_status(matrices: np.ndarray) -> dict[str, np.ndarray]:
+    """What each status must read, from NumPy alone. A zero pivot of the LU factor with partial
+    pivoting falls at the first column that depends on the ones before it (rank of the leading
+    columns), a failed Cholesky column at the first leading minor that is not positive definite
+    (NumPy's cholesky raises on it), and the eigendecomposition reports close eigenvalues (status 2)
+    when a gap of NumPy's eigenvalues is within N eps ||S||_F, the library's stated measure. The
+    matrices here converge, so the status is 2 exactly when it is set."""
+    lu, chol, close = [], [], []
+    for matrix in matrices:
+        lu.append(next((k for k in (1, 2, 3) if np.linalg.matrix_rank(matrix[:, :k]) < k), 0))
+        failed = 0
+        for k in (1, 2, 3):
+            try:
+                np.linalg.cholesky(matrix[:k, :k])
+            except np.linalg.LinAlgError:
+                failed = k
+                break
+        chol.append(failed)
+        gap = np.min(np.diff(np.linalg.eigvalsh(matrix)))
+        close.append(gap <= 3 * EPS * np.linalg.norm(matrix))
+    lu, chol, close = np.array(lu), np.array(chol), np.array(close)
+    return {"luFailed": lu > 0, "luSecond": lu == 2, "cholFailed": chol > 0, "cholSecond": chol == 2,
+            "eighSet": close, "eighClose": close}
+
+
+def status_checks() -> list[str]:
+    """The built status unit on regular and on singular matrices: every flag equals NumPy's."""
+    matrices = status_matrices()
+    plane = np.ascontiguousarray(matrices.reshape(SIZE, 9).T)
+    got = {name: np.zeros(SIZE) for name in ("luFailed", "luSecond", "cholFailed", "cholSecond", "eighSet", "eighClose")}
+    raised("factorStatus3")(a=plane, **got)
+    lines = []
+    for name, want in expected_status(matrices).items():
+        lines.append(f"factorStatus3 {name}: {int(want.sum())} of {SIZE} set, "
+                     f"{'equal' if np.array_equal(got[name], want.astype(float)) else 'DIFFERENT'} to NumPy's")
+    return lines
+
+
+def eigh_checks() -> list[str]:
+    """The built eigendecomposition read by element, on random symmetric matrices with separated
+    eigenvalues, against NumPy's eigh. A Jacobi sweep run to convergence is backward stable, so the
+    eigenvalues are within c n^2 eps ||S||_F of NumPy's and an eigenvector column within that over
+    the smallest gap (Davis-Kahan), up to the sign the library fixes (largest component positive);
+    the factor 2 for NumPy's own error gives 4 n^2 eps ||S||_F."""
+    n = 3
+    base = RNG.uniform(-1.0, 1.0, (SIZE, n, n))
+    matrices = 0.5 * (base + base.transpose(0, 2, 1)) + np.diag([-4.0, 0.0, 4.0])
+    plane = np.ascontiguousarray(matrices.reshape(SIZE, n * n).T)
+    values, columns = np.zeros((n, SIZE)), [np.zeros((n, SIZE)) for _ in range(n)]
+    raised("eighParts")(a=plane, values=values, first=columns[0], second=columns[1], third=columns[2])
+    want_w, want_v = np.linalg.eigh(matrices)
+    # the library's sign: the largest component of each column positive
+    largest = np.take_along_axis(want_v, np.abs(want_v).argmax(axis=1)[:, None, :], axis=1)
+    want_v = want_v * np.where(largest < 0, -1.0, 1.0)
+    bound = 4.0 * n**2 * EPS * np.linalg.norm(matrices, axis=(1, 2))
+    gap = np.min(np.diff(want_w, axis=1), axis=1)
+    got_v = np.stack([plane_.T for plane_ in columns], axis=2)
+    worst_w = float(np.max(np.abs(values.T - want_w).max(axis=1) / bound))
+    worst_v = float(np.max(np.abs(got_v - want_v).max(axis=(1, 2)) / (bound / gap)))
+    return [f"eighParts eigenvalues: worst difference is {worst_w:.3g} of its bound: "
+            f"{'within' if worst_w <= 1.0 else 'OUTSIDE'} the bound",
+            f"eighParts eigenvector columns: worst difference is {worst_v:.3g} of its bound: "
+            f"{'within' if worst_v <= 1.0 else 'OUTSIDE'} the bound"]
 
 
 def values_checks() -> list[str]:
@@ -150,3 +254,5 @@ if __name__ == "__main__":
         same = _ir.digest(twin.walk) == _ir.digest(raised(name).walk)
         print(f"digest {name} equal {same}")
     print("\n".join(values_checks()))
+    print("\n".join(status_checks()))
+    print("\n".join(eigh_checks()))

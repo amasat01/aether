@@ -1,6 +1,7 @@
 // Kernels on the library's factorisations: the LU solve with a vector and a
 // matrix of right-hand sides and the determinant, the Cholesky solve and the
-// factor itself, and the Cholesky factor of a triangle the kernel was given.
+// factor itself, the Cholesky factor of a triangle the kernel was given, the
+// status of each factorisation and the eigendecomposition read by element.
 // They are raised, and their values are checked against NumPy.
 #pragma once
 
@@ -19,6 +20,7 @@ namespace physics {
 
 using aether::dyn;
 using aether::extents;
+using aether::Int32;
 using aether::Item;
 using aether::Real;
 using aether::SampleIndex;
@@ -78,6 +80,51 @@ inline void choleskyFromSolve(const View<const double, extents<3, 3, dyn>> l,
     Item<Real, 3> solution;
     aether::linalg::choSolve(factor, rhs, solution);
     x[i] = solution;
+}
+
+/// Whether each factorisation of an `N x N` matrix failed, and whether its
+/// status is the second column's, so that a status told apart by its value and
+/// not only by being set shows: the LU factor (a zero pivot), the Cholesky
+/// factor (a column not positive) and the eigendecomposition (status bit 2,
+/// eigenvalues too close).
+template<std::size_t N>
+void factorStatus(const View<const double, extents<N, N, dyn>> a,
+    View<double, extents<dyn>> luFailed, View<double, extents<dyn>> luSecond,
+    View<double, extents<dyn>> cholFailed,
+    View<double, extents<dyn>> cholSecond, View<double, extents<dyn>> eighSet,
+    View<double, extents<dyn>> eighClose, SampleIndex i)
+{
+    Item<Real, N, N> matrix = a[i].get();
+    auto lu                 = aether::linalg::lu<N>(matrix);
+    auto chol               = aether::linalg::cholesky<N>(matrix);
+    auto eig                = aether::linalg::eigh<N>(matrix);
+    Int32 luStatus          = lu.info;
+    luFailed[i]             = (luStatus > 0) ? Real(1.0) : Real(0.0);
+    luSecond[i]             = (lu.info == 2) ? Real(1.0) : Real(0.0);
+    cholFailed[i]           = (chol.info > 0) ? Real(1.0) : Real(0.0);
+    cholSecond[i]           = (chol.info == 2) ? Real(1.0) : Real(0.0);
+    eighSet[i]              = (eig.info > 0) ? Real(1.0) : Real(0.0);
+    eighClose[i]            = (eig.info == 2) ? Real(1.0) : Real(0.0);
+}
+
+/// The eigenvalues and the three eigenvector columns of a symmetric 3 x 3
+/// matrix, each read from the decomposition by element: `w[k]` and
+/// `v[row * 3 + column]`.
+inline void eighParts(const View<const double, extents<3, 3, dyn>> a,
+    View<double, extents<3, dyn>> values, View<double, extents<3, dyn>> first,
+    View<double, extents<3, dyn>> second, View<double, extents<3, dyn>> third,
+    SampleIndex i)
+{
+    Item<Real, 3, 3> matrix = a[i].get();
+    auto eig                = aether::linalg::eigh<3>(matrix);
+    Item<Real, 3> w{ eig.w[0], eig.w[1], eig.w[2] };
+    Item<Real, 3> c0{ eig.v[0], eig.v[3], eig.v[6] };
+    Item<Real, 3> c1{ eig.v[1], eig.v[4], eig.v[7] };
+    Item<Real, 3> c2{ eig.v[2], eig.v[5], eig.v[8] };
+    values[i] = w;
+    first[i]  = c0;
+    second[i] = c1;
+    third[i]  = c2;
 }
 
 } // namespace physics

@@ -8,10 +8,11 @@
  * @brief The traced `aether::linalg`: factorisations, solves and the
  * determinant, with the spelling of the library's own calls.
  *
- * A factor is a value of the IR of the matrix's shape. `lu` and `cholesky`
- * return it; `luSolve`, `choSolve` and `choleskyFactor` fill an
- * `Item` the caller declared, as the library's do; `luDet` returns the
- * determinant. Each call records one operation the IR has for it.
+ * A factor is a value of the IR of the matrix's shape, with its `info`. `lu`,
+ * `cholesky` and `eigh` return it, `eigh` with its `w` and `v` read by
+ * element; `luSolve`, `choSolve` and `choleskyFactor` fill an `Item` the caller
+ * declared, as the library's do; `luDet` returns the determinant. Each call
+ * records one operation the IR has for it.
  */
 
 #include <cstddef>
@@ -39,8 +40,12 @@ public:
     explicit Lu(rx_node node)
         : Var(node, "f64",
               { static_cast<std::int64_t>(N), static_cast<std::int64_t>(N) })
+        , info(trace::Int32(trace::makeOp("lu_info", { node })))
     {
     }
+
+    /** @brief The status of the factorisation, as the library's. */
+    trace::Int32 info;
 };
 
 /** @brief The Cholesky factor of an `N x N` matrix and its status. */
@@ -61,8 +66,75 @@ public:
     explicit Cholesky(rx_node node)
         : Var(node, "f64",
               { static_cast<std::int64_t>(N), static_cast<std::int64_t>(N) })
+        , info(trace::Int32(trace::makeOp("chol_info", { node })))
     {
     }
+
+    /** @brief The status of the factorisation, as the library's. */
+    trace::Int32 info;
+};
+
+/**
+ * @brief The eigenvalues or the eigenvectors of an `Eigh`, read by element as
+ * the library's arrays are: `w[k]` is eigenvalue `k`, `v[i * N + j]` is row `i`
+ * of eigenvector column `j`.
+ */
+template<std::size_t... Es>
+class Elements final {
+public:
+    Elements() = default;
+
+    /** @brief The elements of the node `node`, which has the shape `Es...`. */
+    explicit Elements(rx_node node)
+        : items_(node)
+    {
+    }
+
+    /** @brief Element `k`, counted in row-major order. */
+    trace::Real operator[](std::size_t k) const
+    {
+        if constexpr (sizeof...(Es) == 1) {
+            return items_(k);
+        } else {
+            constexpr std::size_t columns = (Es, ...);
+            return items_(k / columns, k % columns);
+        }
+    }
+
+private:
+    Item<trace::Real, Es...> items_;
+};
+
+/** @brief The eigendecomposition of a symmetric `N x N` matrix. */
+template<class T, std::size_t N>
+class Eigh;
+
+template<std::size_t N>
+class Eigh<trace::Real, N> final : public trace::Var {
+public:
+    /** @brief A decomposition not yet made. */
+    Eigh()
+        : Var(trace::kNone, "f64",
+              { static_cast<std::int64_t>(N), static_cast<std::int64_t>(N) })
+    {
+    }
+
+    /** @brief The decomposition of the node `node`. */
+    explicit Eigh(rx_node node)
+        : Var(node, "f64",
+              { static_cast<std::int64_t>(N), static_cast<std::int64_t>(N) })
+        , w(trace::makeOp("eigh_w", { node }))
+        , v(trace::makeOp("eigh_v", { node }))
+        , info(trace::Int32(trace::makeOp("eigh_info", { node })))
+    {
+    }
+
+    /** @brief The eigenvalues, ascending. */
+    Elements<N> w;
+    /** @brief The eigenvectors as columns, row-major. */
+    Elements<N, N> v;
+    /** @brief The status bits of the decomposition, as the library's. */
+    trace::Int32 info;
 };
 
 /** @brief `P A = L U` of the `N x N` matrix `a`. */
@@ -85,6 +157,14 @@ template<class T, std::size_t N>
 trace::Real luDet(const Lu<T, N>& f)
 {
     return trace::Real(trace::makeOp("lu_det", { f.node() }));
+}
+
+/** @brief The eigendecomposition of the symmetric part of the `N x N` matrix
+ * `a`. */
+template<std::size_t N, class A>
+Eigh<trace::Real, N> eigh(const A& a)
+{
+    return Eigh<trace::Real, N>(trace::makeOp("eigh", { a.node() }));
 }
 
 /** @brief The Cholesky factor of the symmetric part of the `N x N` matrix

@@ -190,3 +190,63 @@ fn a_vector_computed_by_an_operation_is_one_local_of_the_library_vector_type() {
         assert!(text.contains(line), "{line}\n{text}");
     }
 }
+
+/// The refusal of a store of the operation `kind` over `operands` planes, of the given result shape.
+fn refusal_of(kind: &str, shape: &[i64], operands: usize) -> aether_writers::Refusal {
+    let g = Graph::new();
+    let planes: Vec<u32> = ["a", "b"][..operands].iter().map(|n| g.plane(n)).collect();
+    let value = g.make_shaped(
+        "Op",
+        "f64",
+        shape,
+        &planes,
+        &format!("(('kind', '{kind}'), ('literal', None))"),
+    );
+    kernel_text(g.0, &[g.store(value)], "k").unwrap_err()
+}
+
+#[test]
+fn a_least_squares_solve_has_no_author_spelling_and_is_refused_by_name() {
+    // aether's linear algebra has no least-squares call: production lowers `lstsq` and `lstsq_info`
+    // into the normal equations or a QR factor, which no author writes
+    for (kind, shape, operands) in [("lstsq", &[3][..], 2), ("lstsq_info", &[][..], 1)] {
+        let why = refusal_of(kind, shape, operands);
+        assert_eq!(why.kind, RefusalKind::NotWritten, "{kind}");
+        assert!(
+            why.reason.contains("kernel k")
+                && why.reason.contains(&format!("the operation {kind}")),
+            "{}",
+            why.reason
+        );
+    }
+}
+
+#[test]
+fn the_eigenvalues_and_eigenvectors_read_as_a_whole_are_refused_by_name() {
+    // the library's decomposition holds them in arrays read by element, so a whole read has no spelling
+    for (kind, shape) in [("eigh_w", &[3][..]), ("eigh_v", &[3, 3][..])] {
+        let why = refusal_of(kind, shape, 1);
+        assert_eq!(why.kind, RefusalKind::NotWritten, "{kind}");
+        assert!(
+            why.reason
+                .contains(&format!("the operation {kind} read as a whole value")),
+            "{}",
+            why.reason
+        );
+    }
+}
+
+#[test]
+fn the_four_values_of_a_ray_intersection_read_as_a_whole_are_refused_by_name() {
+    // the library hands them back in an array read by element, so a whole read has no spelling
+    for (kind, operands) in [("ray_tri", 2), ("ray_aabb", 2), ("ray_sphere", 2)] {
+        let why = refusal_of(kind, &[4], operands);
+        assert_eq!(why.kind, RefusalKind::NotWritten, "{kind}");
+        assert!(
+            why.reason
+                .contains(&format!("the operation {kind} read as a whole value")),
+            "{}",
+            why.reason
+        );
+    }
+}

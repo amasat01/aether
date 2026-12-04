@@ -406,14 +406,33 @@ leg "the factorisation kernels, unchanged, build on the library's own linalg hea
 
 mkdir -p out/factors_driver
 $raise --entry $example/physics/factor_kernels.cpp --kernel physics::luSolve2 --kernel physics::luSolve3 --kernel physics::luSolve4 \
-    --kernel physics::choleskySolve2 --kernel physics::choleskySolve3 --kernel physics::choleskySolve4 --kernel physics::choleskyFromSolve \
+    --kernel physics::choleskySolve2 --kernel physics::choleskySolve3 --kernel physics::choleskySolve4 --kernel physics::choleskyFromSolve --kernel physics::factorStatus3 --kernel physics::eighParts \
     --root $example/physics -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/factors_driver $link \
-    > out/factors_driver.log 2>&1 && [ "$(ls out/factors_driver/*.ir | wc -l | tr -d ' ')" = 7 ] && [ ! -s out/factors_driver/left.txt ]
-leg "raise driver raises the seven factorisation kernels (LU solve of a vector and of two columns and the determinant, Cholesky solve and triangle, a built triangle; orders 2, 3 and 4)" $?
+    > out/factors_driver.log 2>&1 && [ "$(ls out/factors_driver/*.ir | wc -l | tr -d ' ')" = 9 ] && [ ! -s out/factors_driver/left.txt ]
+leg "raise driver raises the nine factorisation kernels (LU solve of a vector and of two columns and the determinant, Cholesky solve and triangle, a built triangle, the statuses, the eigendecomposition read by element; orders 2, 3 and 4)" $?
 
 if [ -n "${PYTHON:-}" ]; then
-    "$PYTHON" factor_check.py > out/factor_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/factor_values.log)" = 7 ] \
-        && [ "$(grep -c 'within the bound$' out/factor_values.log)" = 16 ]
-    leg "the seven factorisation kernels: digests equal their hawk twins, built units within their bound of NumPy" $?
+    "$PYTHON" factor_check.py > out/factor_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/factor_values.log)" = 9 ] \
+        && [ "$(grep -c 'within the bound$' out/factor_values.log)" = 18 ] \
+        && [ "$(grep -c ' equal to NumPy' out/factor_values.log)" = 6 ]
+    leg "the nine factorisation kernels: digests equal their hawk twins, built units within their bound of NumPy and every status equal to NumPy's" $?
+fi
+# Ray intersections and quaternion operations: the library's own calls on an item, the four values of an
+# intersection read by element.
+$CXX $flags -DAETHER_CPP_MODE -include raptor_facts.h "-I$RAPTOR_IR/rs/wings/cards/cpu" -fsyntax-only "-I$aether" -I$example/physics/include \
+    $example/physics/geometry_kernels.cpp > out/geometry_normal.log 2>&1
+leg "the ray and quaternion kernels, unchanged, build on the library's own geometry and expression headers" $?
+
+mkdir -p out/geometry_driver
+$raise --entry $example/physics/geometry_kernels.cpp --kernel physics::rayHits --kernel physics::quaternionOps \
+    --root $example/physics -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/geometry_driver $link \
+    > out/geometry_driver.log 2>&1 && [ "$(ls out/geometry_driver/*.ir | wc -l | tr -d ' ')" = 2 ] && [ ! -s out/geometry_driver/left.txt ]
+leg "raise driver raises the ray kernel (a triangle, a box and a sphere) and the quaternion kernel (the six operations)" $?
+
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" geometry_check.py > out/geometry_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/geometry_values.log)" = 2 ] \
+        && [ "$(grep -c 'within the bound$' out/geometry_values.log)" = 9 ] \
+        && [ "$(grep -c 'hit flags equal to NumPy' out/geometry_values.log)" = 3 ]
+    leg "the ray and quaternion kernels: digests equal their hawk twins, built units within their bound of NumPy" $?
 fi
 if [ $red = 0 ]; then echo "ALL OK"; else echo "RED LEGS: $red"; exit 1; fi

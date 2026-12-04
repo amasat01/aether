@@ -10,9 +10,9 @@
  *
  * The value holds one node of the IR, of the vector's or the matrix's shape.
  * `dot`, `cross`, `norm`, `outer`, the matrix products `A * x` and `A * B`,
- * `transpose`, the component-wise arithmetic and the read of one component
- * each record the operation the IR has for it; nothing is unrolled into
- * scalars. A `Real` element is the only element type the trace
+ * `transpose`, the quaternion operations, the component-wise arithmetic and the
+ * read of one component each record the operation the IR has for it; nothing is
+ * unrolled into scalars. A `Real` element is the only element type the trace
  * arm has.
  */
 
@@ -128,6 +128,55 @@ public:
         static_assert(Rank == 1 && Size == 3,
             "Item::cross: only 3-vectors have a cross product");
         return Item(trace::makeOp("cross", { node(), other.node() }));
+    }
+
+    /** @brief The Hamilton product of two quaternions (`w, x, y, z`). */
+    Item quatMul(const Item& other) const
+    {
+        static_assert(Rank == 1 && Size == 4,
+            "Item::quatMul: only 4-vectors are quaternions");
+        return Item(trace::makeOp("quat_mul", { node(), other.node() }));
+    }
+
+    /** @brief The conjugate of a quaternion. */
+    Item quatConj() const
+    {
+        static_assert(Rank == 1 && Size == 4,
+            "Item::quatConj: only 4-vectors are quaternions");
+        return Item(trace::makeOp("quat_conj", { node() }));
+    }
+
+    /** @brief The reciprocal of a quaternion. */
+    Item quatReciprocal() const
+    {
+        static_assert(Rank == 1 && Size == 4,
+            "Item::quatReciprocal: only 4-vectors are quaternions");
+        return Item(trace::makeOp("quat_recip", { node() }));
+    }
+
+    /** @brief The 3-vector `v` rotated by this unit quaternion. */
+    Item<trace::Real, 3> quatRotate(const Item<trace::Real, 3>& v) const
+    {
+        static_assert(Rank == 1 && Size == 4,
+            "Item::quatRotate: only 4-vectors are quaternions");
+        return Item<trace::Real, 3>(
+            trace::makeOp("quat_rotate", { node(), v.node() }));
+    }
+
+    /** @brief A 3-vector as the quaternion with no real part. */
+    Item<trace::Real, 4> asPureQuaternion() const
+    {
+        static_assert(Rank == 1 && Size == 3,
+            "Item::asPureQuaternion: only 3-vectors have a pure quaternion");
+        return Item<trace::Real, 4>(trace::makeOp("as_pure", { node() }));
+    }
+
+    /** @brief The vector part of a quaternion. */
+    Item<trace::Real, 3> asBack3DVector() const
+    {
+        static_assert(Rank == 1 && Size == 4,
+            "Item::asBack3DVector: only quaternions have a vector part");
+        return Item<trace::Real, 3>(trace::makeOp("as_vec3", { node() }));
     }
 
 private:

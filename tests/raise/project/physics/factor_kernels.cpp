@@ -61,4 +61,15 @@ inline void choleskySolve4(const View<const double, extents<4, 4, dyn>> a,
     choleskySolves<4>(a, b, x, lower, i);
 }
 
+/// `factorStatus` of a 3 x 3 matrix.
+inline void factorStatus3(const View<const double, extents<3, 3, dyn>> a,
+    View<double, extents<dyn>> luFailed, View<double, extents<dyn>> luSecond,
+    View<double, extents<dyn>> cholFailed,
+    View<double, extents<dyn>> cholSecond, View<double, extents<dyn>> eighSet,
+    View<double, extents<dyn>> eighClose, SampleIndex i)
+{
+    factorStatus<3>(
+        a, luFailed, luSecond, cholFailed, cholSecond, eighSet, eighClose, i);
+}
+
 } // namespace physics

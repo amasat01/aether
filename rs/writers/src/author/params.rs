@@ -126,6 +126,7 @@ pub(super) fn scalar_type(g: &Graph<'_>, dtype: &str) -> Result<&'static str, Re
     match dtype {
         "f64" => Ok("aether::Real"),
         "i32" => Ok("aether::Int"),
+        "int32" => Ok("aether::Int32"),
         other => Err(g.refuse(format!("a value of type {other}"))),
     }
 }

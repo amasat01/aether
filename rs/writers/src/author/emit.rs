@@ -45,7 +45,7 @@ pub(super) struct Emitter<'g> {
 
 /// Whether a type tag marks a factor of the library's own factor types.
 fn is_factor(tag: Option<&str>) -> bool {
-    matches!(tag, Some("lu_factor" | "chol_factor"))
+    matches!(tag, Some("lu_factor" | "chol_factor" | "eigh_factor"))
 }
 
 /// Removes the parentheses that wrap the whole of `text`.
@@ -202,9 +202,15 @@ impl<'g> Emitter<'g> {
         }
         let class = self.g.class(node)?;
         let ty = door::ttype_of(self.g.ctx, node)?;
-        // A factor is a value of the library's own factor type, held by a local of that type.
-        if class == "Op" && is_factor(ty.tag.as_deref()) {
-            let name = self.fresh("factor");
+        // A factor, and the four values of a ray intersection, are values of the library's own
+        // types, held by a local of that type.
+        let ray = class == "Op"
+            && matches!(
+                OpKind::of(self.g.ctx, node)?,
+                OpKind::RayTri | OpKind::RayAabb | OpKind::RaySphere
+            );
+        if class == "Op" && (is_factor(ty.tag.as_deref()) || ray) {
+            let name = self.fresh(if ray { "ray" } else { "factor" });
             let depth = self.variance(node)?;
             self.push(depth, format!("auto {name} = {};", unparen(&text)))?;
             return Ok(name);
@@ -298,7 +304,7 @@ impl<'g> Emitter<'g> {
             door::Scalar::Real(v) => (dtype == "f64").then(|| real_literal(v)),
             door::Scalar::Int(v) => match dtype.as_str() {
                 "f64" => Some(real_literal(v as f64)),
-                "i32" => Some(v.to_string()),
+                "i32" | "int32" => Some(v.to_string()),
                 _ => None,
             },
             _ => None,
@@ -332,7 +338,22 @@ impl<'g> Emitter<'g> {
             OpKind::Sum if door::ttype_of(self.g.ctx, operands[0])?.shape.len() == 1 => {
                 self.vector_product(kind, &operands)
             }
-            OpKind::Lu | OpKind::Chol => self.factorisation(node, kind, &operands),
+            OpKind::Lu | OpKind::Chol | OpKind::Eigh => self.factorisation(node, kind, &operands),
+            OpKind::RayTri | OpKind::RayAabb | OpKind::RaySphere => Err(self.g.refuse(format!(
+                "the operation {kind} read as a whole value; the library's intersection is read by element"
+            ))),
+            OpKind::QuatMul
+            | OpKind::QuatConj
+            | OpKind::QuatRecip
+            | OpKind::QuatRotate
+            | OpKind::AsPure
+            | OpKind::AsVec3 => self.quaternion(kind, &operands),
+            OpKind::LuInfo | OpKind::CholInfo | OpKind::EighInfo => {
+                Ok(format!("{}.info", self.expr(operands[0])?))
+            }
+            OpKind::EighW | OpKind::EighV => Err(self.g.refuse(format!(
+                "the operation {kind} read as a whole value; the library's decomposition is read by element"
+            ))),
             OpKind::CholFrom => self.factor_from(node, &operands),
             OpKind::LuSolve | OpKind::ChoSolve | OpKind::CholFactor => {
                 self.solve(node, kind, &operands)
@@ -354,6 +375,60 @@ impl<'g> Emitter<'g> {
         }
     }
 
+    /// The call that returns the four values of a ray intersection. The library hands them back in
+    /// an array read by element, so a whole read of them has no spelling.
+    fn ray(&mut self, kind: OpKind, operands: &[u32]) -> Result<String, Refusal> {
+        let call = match kind {
+            OpKind::RayTri => "rayTriangle",
+            OpKind::RayAabb => "rayAabb",
+            _ => "raySphere",
+        };
+        let mut arguments = Vec::new();
+        for &operand in operands {
+            arguments.push(self.expr(operand)?);
+        }
+        self.includes.insert("aether/geometry/geometry.h");
+        Ok(format!(
+            "aether::geometry::{call}<aether::Real>({})",
+            arguments.join(", ")
+        ))
+    }
+
+    /// The local that holds the four values of a ray intersection, made at the first read.
+    fn held_ray(&mut self, node: u32, kind: OpKind) -> Result<String, Refusal> {
+        if let Some(name) = self.memo.get(&node) {
+            return Ok(name.clone());
+        }
+        let operands = self.g.operands(node)?;
+        let call = self.ray(kind, &operands)?;
+        let name = self.local_if_shared(node, call)?;
+        self.memo.insert(node, name.clone());
+        Ok(name)
+    }
+
+    /// A quaternion operation: the member call of the library's vector on its first operand.
+    fn quaternion(&mut self, kind: OpKind, operands: &[u32]) -> Result<String, Refusal> {
+        let receiver = self.expr(operands[0])?;
+        let call = match kind {
+            OpKind::QuatMul => "quatMul",
+            OpKind::QuatConj => "quatConj",
+            OpKind::QuatRecip => "quatReciprocal",
+            OpKind::QuatRotate => "quatRotate",
+            OpKind::AsPure => "asPureQuaternion",
+            _ => "asBack3DVector",
+        };
+        let arguments = match operands.get(1) {
+            Some(&other) => self.expr(other)?,
+            None => String::new(),
+        };
+        self.includes.insert("aether/expr/nodes/Quaternion.h");
+        // the vector part is a segment of the quaternion
+        if kind == OpKind::AsVec3 {
+            self.includes.insert("aether/expr/nodes/Structural.h");
+        }
+        Ok(format!("{receiver}.{call}({arguments})"))
+    }
+
     /// The factorisation of a square matrix: the call that returns the factor.
     fn factorisation(
         &mut self,
@@ -364,7 +439,11 @@ impl<'g> Emitter<'g> {
         let order = door::ttype_of(self.g.ctx, node)?.shape[0];
         let matrix = self.expr(operands[0])?;
         self.includes.insert("aether/linalg/linalg.h");
-        let name = if kind == OpKind::Lu { "lu" } else { "cholesky" };
+        let name = match kind {
+            OpKind::Lu => "lu",
+            OpKind::Chol => "cholesky",
+            _ => "eigh",
+        };
         Ok(format!("aether::linalg::{name}<{order}>({matrix})"))
     }
 
@@ -462,6 +541,24 @@ impl<'g> Emitter<'g> {
         let at: Vec<String> = at.iter().map(ToString::to_string).collect();
         if self.g.class(vector)? == "Leaf" {
             return self.vector_element(vector, &format!("eval<{}>()", at.join(", ")));
+        }
+        // the library's decomposition holds its eigenvalues and eigenvectors in arrays read by element
+        if let Some(part @ (OpKind::EighW | OpKind::EighV)) = OpKind::of_op(self.g.ctx, vector)? {
+            let decomposition = self.g.operands(vector)?[0];
+            let held = self.expr(decomposition)?;
+            return Ok(match part {
+                OpKind::EighW => format!("{held}.w[{}]", at[0]),
+                _ => {
+                    let order = door::ttype_of(self.g.ctx, vector)?.shape[0];
+                    format!("{held}.v[{} * {order} + {}]", at[0], at[1])
+                }
+            });
+        }
+        if let Some(kind @ (OpKind::RayTri | OpKind::RayAabb | OpKind::RaySphere)) =
+            OpKind::of_op(self.g.ctx, vector)?
+        {
+            let held = self.held_ray(vector, kind)?;
+            return Ok(format!("{held}.v[{}]", at[0]));
         }
         let held = self.expr(vector)?;
         Ok(format!("{held}.get<{}>()", at.join(", ")))

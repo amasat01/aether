@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "raptor_ir.h"
+#include "raptor_ir_front.h"
 
 namespace aether::trace {
 
@@ -265,6 +266,30 @@ inline Int operator+(const Int& a, const Int& b)
 {
     return Int(makeOp("add", { a.node(), b.node() }));
 }
+
+/**
+ * @brief A traced 32-bit integer: the status of a factorisation, which the
+ * normal arm holds as `std::int32_t`. It is not `Int`, the wide integer, and
+ * the IR refuses to mix the two without a conversion.
+ */
+class Int32 : public Var {
+public:
+    Int32()
+        : Var(kNone, "int32")
+    {
+    }
+    Int32(int literal) // NOLINT(google-explicit-constructor): a literal is a
+                       // value
+        : Var(makeNode("Const", "int32", { },
+                  "(('literal', " + std::to_string(literal) + "),)"),
+              "int32")
+    {
+    }
+    explicit Int32(rx_node node)
+        : Var(node, "int32")
+    {
+    }
+};
 inline Bool operator!(Bool b)
 {
     return { makeOp("lnot", { b.node }) };
@@ -339,6 +364,30 @@ inline Bool operator==(const Int& a, const Int& b)
     return { makeOp("eq", { a.node(), b.node() }) };
 }
 inline Bool operator!=(const Int& a, const Int& b)
+{
+    return { makeOp("ne", { a.node(), b.node() }) };
+}
+inline Bool operator>(const Int32& a, const Int32& b)
+{
+    return { makeOp("gt", { a.node(), b.node() }) };
+}
+inline Bool operator<(const Int32& a, const Int32& b)
+{
+    return { makeOp("lt", { a.node(), b.node() }) };
+}
+inline Bool operator>=(const Int32& a, const Int32& b)
+{
+    return { makeOp("ge", { a.node(), b.node() }) };
+}
+inline Bool operator<=(const Int32& a, const Int32& b)
+{
+    return { makeOp("le", { a.node(), b.node() }) };
+}
+inline Bool operator==(const Int32& a, const Int32& b)
+{
+    return { makeOp("eq", { a.node(), b.node() }) };
+}
+inline Bool operator!=(const Int32& a, const Int32& b)
 {
     return { makeOp("ne", { a.node(), b.node() }) };
 }

@@ -270,8 +270,12 @@ struct ViewPlane {
     {
         if (value.node() == kNone)
             return kNone;
-        return makeNode(
-            "Assign", dtype, shape, { value.node() }, assignFields(name));
+        // the plane keeps the tag of the value stored into it (a quaternion
+        // stays one)
+        rx_type stored;
+        check(rx_ttype_of(tape().ctx, value.node(), &stored), "Assign");
+        return makeNode("Assign", dtype, shape, { value.node() },
+            assignFields(name), stored.tag[0] != '\0' ? stored.tag : nullptr);
     }
 
     /** @brief `plane[i] = v` (and `+=`, `-=` through `base`): the sample's own
