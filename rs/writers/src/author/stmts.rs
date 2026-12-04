@@ -88,16 +88,15 @@ impl Emitter<'_> {
         Ok(vec![format!("{name} = {};", unparen(&text))])
     }
 
-    /// The stores of a vector plane's components, under the branch that guards them if any.
+    /// The stores of a vector plane's components, under the branch that guards them if any. A
+    /// choice between two vectors is stored whole, as the choice of its two values.
     fn vector_stores(&mut self, name: &str, value: u32) -> Result<Vec<String>, Refusal> {
         if self.g.class(value)? != "Select" {
             return self.component_stores(name, value);
         }
         let parts = self.g.operands(value)?;
         if !self.is_prior(parts[2], name)? {
-            return Err(self
-                .g
-                .refuse(format!("a choice between vectors for the plane {name}")));
+            return self.component_stores(name, value);
         }
         let condition = self.expr(parts[0])?;
         let stores = self.component_stores(name, parts[1])?;

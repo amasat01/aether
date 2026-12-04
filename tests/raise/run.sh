@@ -383,20 +383,37 @@ if [ -n "${PYTHON:-}" ]; then
         && grep -q "^vectorNegations native: equal to NumPy$" out/vectors_native_check.log
     leg "the vector negation kernel run natively equals NumPy" $?
 fi
+# Sums and means over the lanes along some axes, read back per lane: raised with the key and the count the lane
+# coordinates give; in lane order the sum is an element the trace arm's context does not declare, refused by name.
+mkdir -p out/lane_sums_driver out/lane_sums_ordered
+$raise --entry $example/physics/lane_sum_kernels.cpp --kernel physics::rowShares --kernel physics::rowCentred --kernel physics::rowCompensated \
+    --kernel physics::columnShares --root $example/physics -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" \
+    --out out/lane_sums_driver $link > out/lane_sums_driver.log 2>&1 && [ "$(ls out/lane_sums_driver/*.ir | wc -l | tr -d ' ')" = 4 ] \
+    && [ ! -s out/lane_sums_driver/left.txt ]
+leg "raise driver raises the sums and the mean over some axes (kept row or kept column, auto and compensated contracts)" $?
+$raise --entry $example/physics/lane_sum_kernels.cpp --kernel physics::columnOrdered --root $example/physics -I $example/physics/include \
+    --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/lane_sums_ordered $link > out/lane_sums_ordered.log 2>&1
+[ $? != 0 ] && grep -q 'BlockSum: unknown class' out/lane_sums_ordered.log
+leg "a sum over some axes in lane order is refused by name: the trace arm's context does not declare BlockSum" $?
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" lane_sum_check.py > out/lane_sum_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/lane_sum_values.log)" = 4 ] \
+        && [ "$(grep -c 'within the bound$' out/lane_sum_values.log)" = 4 ]
+    leg "the four kernels over some axes: digests equal their hawk twins, built units within their bound of NumPy" $?
+fi
 # Matrices: the product with a vector, the product of two matrices, the transpose and the component-wise product.
 $CXX $flags -DAETHER_CPP_MODE -fsyntax-only "-I$aether" -I$example/physics/include $example/physics/matrix_kernels.cpp > out/matrices_normal.log 2>&1
 leg "the matrix kernels, unchanged, build on the library's own matrix headers" $?
 
 mkdir -p out/matrices_driver
-$raise --entry $example/physics/matrix_kernels.cpp --kernel physics::matrixProducts --kernel physics::matrixTransposes --kernel physics::matrixSquares \
+$raise --entry $example/physics/matrix_kernels.cpp --kernel physics::matrixProducts --kernel physics::matrixTransposes --kernel physics::matrixSquares --kernel physics::vectorChoices \
     --root $example/physics -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/matrices_driver $link \
-    > out/matrices_driver.log 2>&1 && [ "$(ls out/matrices_driver/*.ir | wc -l | tr -d ' ')" = 3 ] && [ ! -s out/matrices_driver/left.txt ]
-leg "raise driver raises the three matrix kernels (matrix times vector, matrix times matrix of square and non-square shapes, transpose, component-wise product)" $?
+    > out/matrices_driver.log 2>&1 && [ "$(ls out/matrices_driver/*.ir | wc -l | tr -d ' ')" = 4 ] && [ ! -s out/matrices_driver/left.txt ]
+leg "raise driver raises the four matrix kernels (matrix times vector, matrix times matrix of square and non-square shapes, transpose, component-wise product, the choice between vectors and the splat)" $?
 
 if [ -n "${PYTHON:-}" ]; then
-    "$PYTHON" matrix_check.py > out/matrix_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/matrix_values.log)" = 3 ] \
-        && [ "$(grep -c 'within the bound$' out/matrix_values.log)" = 6 ]
-    leg "the three matrix kernels: digests equal their hawk twins, built units within their ulp bound of NumPy" $?
+    "$PYTHON" matrix_check.py > out/matrix_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/matrix_values.log)" = 4 ] \
+        && [ "$(grep -c 'within the bound$' out/matrix_values.log)" = 10 ]
+    leg "the four matrix kernels: digests equal their hawk twins, built units within their ulp bound of NumPy" $?
 fi
 # Factorisations: the library's LU and Cholesky factors, their solves, the determinant and the stored triangle. The
 # library's linalg headers need the facts header of the raptor wing in a normal build.

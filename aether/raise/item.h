@@ -65,6 +65,12 @@ public:
     {
     }
 
+    /** @brief The value whose every component is `value`: a splat. */
+    static Item filled(const trace::Real& value)
+    {
+        return Item(trace::makeOp("splat", { value.node() }, shapeLiteral()));
+    }
+
     /** @brief The component at the static position `Is...`. */
     template<std::size_t... Is>
     trace::Real get() const
@@ -180,6 +186,16 @@ public:
     }
 
 private:
+    /** @brief The IR's text of this shape: `(3,)` for a vector, `(3, 3)` for a
+     * matrix. */
+    static std::string shapeLiteral()
+    {
+        std::string text;
+        for (const std::size_t extent : { Es... })
+            text += (text.empty() ? "" : ", ") + std::to_string(extent);
+        return "(" + text + (Rank == 1 ? ",)" : ")");
+    }
+
     static rx_node nodeOf(const trace::Real& value) { return value.node(); }
 
     /** @brief The IR's text of a component position: the integer of a vector,

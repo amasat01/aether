@@ -272,3 +272,61 @@ fn a_qr_factor_and_its_solves_have_no_author_spelling_and_are_refused_by_name() 
         );
     }
 }
+
+#[test]
+fn a_choice_between_a_vector_and_a_splat_is_written_with_the_items_factory_and_a_local() {
+    let g = Graph::new();
+    let read = g.make_shaped(
+        "Leaf",
+        "f64",
+        &[3],
+        &[],
+        "(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', 'v'), ('quantity', None), ('wire_index', 0), ('sorted', False), ('axes', ()))",
+    );
+    let level = g.plane("a");
+    let flat = g.make_shaped(
+        "Op",
+        "f64",
+        &[3],
+        &[level],
+        "(('kind', 'splat'), ('literal', (3,)))",
+    );
+    let above = g.make(
+        "Op",
+        "bool",
+        &[level, level],
+        "(('kind', 'gt'), ('literal', None))",
+    );
+    let chosen = g.make_shaped("Select", "f64", &[3], &[above, read, flat], "()");
+    let root = g.store(g.op("norm", &[chosen]));
+    let text = kernel_text(g.0, &[root], "k").unwrap();
+    for line in [
+        "    aether::Item<aether::Real, 3> value0 = aether::Item<aether::Real, 3>::filled(a);",
+        "    aether::Item<aether::Real, 3> value1 = a > a ? v[i].get() : value0;",
+        "    y = value1.norm();",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+}
+
+#[test]
+fn a_sum_over_the_samples_by_key_is_refused_by_name_for_the_axes_the_ir_does_not_state() {
+    let g = Graph::new();
+    let key = g.make("Const", "i32", &[], "(('literal', 1),)");
+    let count = g.make("Const", "i32", &[], "(('literal', 4),)");
+    let sum = g.make(
+        "ReduceSamples",
+        "f64",
+        &[g.plane("a")],
+        &format!("(('op', 'sum'), ('key', #{key}), ('count', #{count}), ('contract', 'auto'), ('kept', (('row', None),)))"),
+    );
+    let why = kernel_text(g.0, &[g.store(sum)], "k").unwrap_err();
+    assert_eq!(why.kind, RefusalKind::NotWritten);
+    assert!(
+        why.reason.contains("kernel k")
+            && why.reason.contains("a reduction over the samples by key")
+            && why.reason.contains("launch axes"),
+        "{}",
+        why.reason
+    );
+}

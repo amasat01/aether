@@ -1,10 +1,11 @@
 // Kernels on the library's matrix value: the product of a matrix and a vector,
-// the product of two matrices, the transpose, and the component-wise product
-// of two matrices. The shapes are not square, so a swapped operand or a
-// transpose left out changes the shape and not only the value. Each matrix is
-// materialized before it is read, as the library's lazy expressions require,
-// so that the same text builds in the normal arm. They are raised, and their
-// values are checked against NumPy.
+// the product of two matrices, the transpose, the component-wise product of two
+// matrices, and the choice by a condition between two vectors, one of them
+// possibly a vector of one value. The shapes are not square, so a swapped
+// operand or a transpose left out changes the shape and not only the value.
+// Each matrix is materialized before it is read, as the library's lazy
+// expressions require, so that the same text builds in the normal arm. They are
+// raised, and their values are checked against NumPy.
 #pragma once
 
 #include "aether/expr/Assign.h"
@@ -77,6 +78,30 @@ inline void matrixSquares(const View<const double, extents<3, 3, dyn>> a,
     Mat33 cw     = p.cwiseMul(q);
     product[i]   = pq;
     entrywise[i] = cw;
+}
+
+/// The choice by a condition on the sample between two vectors, between a
+/// vector and the vector of zeros, between a matrix and the matrix of one value
+/// read from a plane, and the same choice written as a branch.
+inline void vectorChoices(aether::PerSample<Real> t,
+    aether::PerSample<Real> level, const View<const double, extents<3, dyn>> a,
+    const View<const double, extents<3, dyn>> b,
+    const View<const double, extents<3, 3, dyn>> q,
+    View<double, extents<3, dyn>> kept, View<double, extents<3, dyn>> chosen,
+    View<double, extents<3, 3, dyn>> leveled,
+    View<double, extents<3, dyn>> branched, SampleIndex i)
+{
+    Vec3 u     = a[i].get();
+    Vec3 v     = b[i].get();
+    Mat33 grid = q[i].get();
+    kept[i]    = (t > 0.5) ? u : Vec3::filled(0.0);
+    chosen[i]  = (t > 0.5) ? u : v;
+    leveled[i] = (t > 0.5) ? grid : Mat33::filled(level);
+    Vec3 w     = u;
+    if (t > 0.5) {
+        w = v;
+    }
+    branched[i] = w;
 }
 
 } // namespace physics

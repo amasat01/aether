@@ -215,9 +215,10 @@ impl<'g> Emitter<'g> {
             self.push(depth, format!("auto {name} = {};", unparen(&text)))?;
             return Ok(name);
         }
-        // A vector or matrix computed by an operation is always held by a local: the library's
-        // vector arithmetic is lazy, and only a value held in an `Item` can be read by component.
-        let vector = class == "Op" && !ty.shape.is_empty();
+        // A vector or matrix computed by an operation, or chosen between by a condition, is always
+        // held by a local: the library's vector arithmetic is lazy, and only a value held in an
+        // `Item` can be read by component or be one side of a choice.
+        let vector = matches!(class, "Op" | "Select") && !ty.shape.is_empty();
         let cheap = matches!(
             class,
             "Leaf"
@@ -332,6 +333,7 @@ impl<'g> Emitter<'g> {
                 self.vector_element(operands[0], &at)
             }
             OpKind::Vec => self.vec(node, &operands),
+            OpKind::Splat => self.splat(node, operands[0]),
             OpKind::Dot | OpKind::Cross | OpKind::Norm | OpKind::Outer => {
                 self.vector_product(kind, &operands)
             }
@@ -597,6 +599,14 @@ impl<'g> Emitter<'g> {
         Ok(format!("{declared}{{{}}}", texts.join(", ")))
     }
 
+    /// A vector or a matrix whose components are all one scalar: the item's factory for it.
+    fn splat(&mut self, node: u32, value: u32) -> Result<String, Refusal> {
+        let ty = door::ttype_of(self.g.ctx, node)?;
+        let declared = self.item_type(&ty.shape, &ty.dtype)?;
+        let text = self.operand(value, true)?;
+        Ok(format!("{declared}::filled({})", unparen(&text)))
+    }
+
     /// The dot, cross or outer product of two vectors, or the length or component sum of one.
     fn vector_product(&mut self, kind: OpKind, operands: &[u32]) -> Result<String, Refusal> {
         let first = self.expr(operands[0])?;
@@ -767,10 +777,13 @@ impl<'g> Emitter<'g> {
     fn reduce_samples(&mut self, node: u32) -> Result<String, Refusal> {
         self.includes.insert("aether/accum/SampleReduce.h");
         let (op, contract) = (self.g.text(node, "op")?, self.g.text(node, "contract")?);
-        let kept = door::field_node_list(self.g.ctx, node, "kept")?.unwrap_or_default();
-        let keyed = door::field_scalar(self.g.ctx, node, "key")? != door::Scalar::Absent;
-        if keyed || !kept.is_empty() {
-            return Err(self.g.refuse("a reduction over the samples by key"));
+        let keyed = door::field_refs(self.g.ctx, node, "key")?.is_some_and(|key| !key.is_empty());
+        let kept = !door::field_axes(self.g.ctx, node, "kept")?.is_empty();
+        if keyed || kept {
+            // the launch axes the kernel declares (the parameters `aether::over` names) are not in the IR
+            return Err(self.g.refuse(
+                "a reduction over the samples by key: the IR does not state the launch axes the written kernel declares",
+            ));
         }
         let value = self.g.operands(node)?[0];
         if let Some(mean_of) = self.mean_operand(value, &op, &contract)? {

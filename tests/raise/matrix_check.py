@@ -40,7 +40,20 @@ def matrixSquares(a: Matrix[3, 3], b: Matrix[3, 3], product: Mutable[Matrix[3, 3
     entrywise = a * b
 
 
-TWINS = {"matrixProducts": matrixProducts, "matrixTransposes": matrixTransposes, "matrixSquares": matrixSquares}
+@hawk.kernel
+def vectorChoices(t: Scalar, level: Scalar, a: Vector[3], b: Vector[3], q: Matrix[3, 3], kept: Mutable[Vector[3]],
+                  chosen: Mutable[Vector[3]], leveled: Mutable[Matrix[3, 3]], branched: Mutable[Vector[3]]):
+    kept = m.where(t > 0.5, a, 0.0)
+    chosen = m.where(t > 0.5, a, b)
+    leveled = m.where(t > 0.5, q, level)
+    w = a
+    if t > 0.5:
+        w = b
+    branched = w
+
+
+TWINS = {"matrixProducts": matrixProducts, "matrixTransposes": matrixTransposes, "matrixSquares": matrixSquares,
+         "vectorChoices": vectorChoices}
 
 
 def declaration(role: str, shape: str):
@@ -115,6 +128,22 @@ def values_checks() -> list[str]:
                          3 * (np.abs(tp) @ np.abs(tq)), "matrixSquares"))
     lines.append(verdict("matrixSquares component-wise product", samples(entrywise, 3, 3), tp * tq,
                          np.abs(tp * tq), "matrixSquares"))
+    # A choice moves a value and rounds nothing, so each result equals the NumPy choice exactly (bound 0).
+    t, level, a, b, q = draw(), draw(), draw(3), draw(3), draw(3, 3)
+    kept, chosen, leveled, branched = np.zeros((3, SIZE)), np.zeros((3, SIZE)), np.zeros((9, SIZE)), np.zeros((3, SIZE))
+    raised("vectorChoices")(t=t[0], level=level[0], a=a, b=b, q=q, kept=kept, chosen=chosen, leveled=leveled,
+                            branched=branched)
+    above = (t[0] > 0.5)[:, None]
+    ta, tb, tq = samples(a, 3), samples(b, 3), samples(q, 3, 3)
+    for label, got, want in (
+        ("vector or zeros", samples(kept, 3), np.where(above, ta, 0.0)),
+        ("vector or vector", samples(chosen, 3), np.where(above, ta, tb)),
+        ("matrix or its fill", samples(leveled, 3, 3), np.where(above[:, :, None], tq, level[0][:, None, None])),
+        ("vector or vector, written as a branch", samples(branched, 3), np.where(above, tb, ta)),
+    ):
+        worst = float(np.max(np.abs(got - want)))
+        lines.append(f"vectorChoices {label}: worst difference {worst:.3g}, bound 0: "
+                     f"{'within' if worst == 0.0 else 'OUTSIDE'} the bound")
     return lines
 
 

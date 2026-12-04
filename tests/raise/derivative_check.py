@@ -1,10 +1,11 @@
-"""The reverse derivative of a kernel that solves with LU, written back as C++ by the author writer.
+"""Derivatives of the factorisation kernels, written back as C++ by the author writer.
 
-hawk differentiates the raised LU solve kernel; the derivative's IR holds the solve against the transposed
-factor, which the library spells `luSolveT`. The written text is built natively as a normal build of the
-library and its values are checked against hawk's own run of the same derivative and against the derivative
-NumPy computes in closed form (the oracle). The derivative of the Cholesky solve kernel holds constructs with
-no author spelling (a vector splat, a choice between vectors): its refusal is pinned by name.
+hawk differentiates the raised kernels: the reverse derivative of the LU solve (its IR holds the solve against
+the transposed factor, which the library spells `luSolveT`), and the reverse and forward derivatives of the
+Cholesky solve and of the solves against the Cholesky triangle (their IR holds the triangular solves, a choice
+between a matrix and a splat of zero, and the library's own symmetrisation). Each written text is built natively
+as a normal build of the library and its values are checked against hawk's own run of the same derivative and
+against the derivative NumPy computes in closed form (the oracle).
 
 usage  derivative_check.py <author_text binary> <work folder> <aether folder> <facts folder>
        with CXX set; the raised kernels are the ones run.sh leaves under out/factors_driver
@@ -18,7 +19,7 @@ import sys
 import numpy as np
 
 from hawk import _ir
-from hawk.diff import vjp
+from hawk.diff import jvp, vjp
 from hawk.trace.kernel import Kernel
 
 import factor_check
@@ -92,67 +93,197 @@ def run_native(text: str, name: str, planes: dict[str, np.ndarray]) -> dict[str,
     return {plane: values.reshape(planes[plane].shape) for plane, values in printed.items()}
 
 
+def draw(*shape):
+    """One uniform plane in (-1, 1): its components first, one column per sample."""
+    return RNG.uniform(-1.0, 1.0, (int(np.prod(shape)), SIZE))
+
+
+def samples(plane, *shape):
+    """A plane as one array per sample, as NumPy's batched solve takes them."""
+    return plane.T.reshape((SIZE,) + shape)
+
+
+def planar(per_sample):
+    """The plane of an array that holds one matrix or vector per sample."""
+    return np.ascontiguousarray(per_sample.reshape(SIZE, -1).T)
+
+
+def transposed(matrices):
+    """Each sample's matrix transposed."""
+    return matrices.transpose(0, 2, 1)
+
+
+def ratio_to_limit(difference, limit):
+    """The difference as a fraction of its limit; where the limit is zero (an entry that is exactly zero, as the
+    part above a triangle's diagonal) the difference must be zero too, else the fraction is infinite."""
+    limit = np.broadcast_to(limit, difference.shape)
+    return np.divide(difference, limit, out=np.where(difference == 0.0, 0.0, np.inf), where=limit > 0.0)
+
+
+def check_derivative(name, derived, inputs, outputs, wants, limits, spelling) -> list[str]:
+    """Write the derivative `derived`, run the text natively on `inputs`, and compare each output plane with
+    its closed form `wants[plane]` and with hawk's run of the derivative, within `limits[plane]`.
+    `outputs` maps each written plane to its component shape; `spelling` is a call the text must contain."""
+    code, text = write(derived, name)
+    assert code == 0, text
+    assert spelling in text, f"{name}: the text lacks {spelling}"
+    zeros = {plane: np.zeros((int(np.prod(shape)), SIZE)) for plane, shape in outputs.items()}
+    native = run_native(text, name, {**inputs, **zeros})
+    hawk_run = Kernel(name, derived)(**inputs)
+    lines = []
+    for plane, shape in outputs.items():
+        got = samples(native[plane], *shape)
+        for oracle, want in (("NumPy", wants[plane]),
+                             ("hawk's run", samples(np.asarray(hawk_run[plane]).reshape(-1, SIZE), *shape))):
+            worst = float(np.max(ratio_to_limit(np.abs(got - want), limits[plane])))
+            lines.append(f"{name} {plane}: native against {oracle}, worst difference is {worst:.3g} of its bound: "
+                         f"{'within' if worst <= 1.0 else 'OUTSIDE'} the bound")
+    return lines
+
+
 def lu_reverse_lines() -> list[str]:
     """The written reverse derivative of the LU solve kernel, run natively against hawk's run and NumPy's."""
-    derived = vjp(factor_check.raised(f"luSolve{ORDER}"), wrt=("a", "b"))
-    code, text = write(derived, "luSolve3_reverse")
-    assert code == 0, text
-    assert "aether::linalg::luSolveT" in text, "the derivative holds the solve against the transposed factor"
-
-    def draw(*shape):
-        return RNG.uniform(-1.0, 1.0, (int(np.prod(shape)), SIZE))
-
-    def samples(plane, *shape):
-        return plane.T.reshape((SIZE,) + shape)
-
     n = ORDER
     a, b, c = draw(n, n), draw(n), draw(n, 2)
     ta = samples(a, n, n) + n * np.eye(n)    # diagonally dominant, so well conditioned
-    a = np.ascontiguousarray(ta.reshape(SIZE, n * n).T)
+    a = planar(ta)
     bar_x, bar_xs, bar_det = draw(n), draw(n, 2), RNG.uniform(-1.0, 1.0, SIZE)
     inputs = {"a": a, "b": b, "c": c, "bar_x": bar_x, "bar_xs": bar_xs, "bar_det": bar_det}
-    native = run_native(text, "luSolve3_reverse", {**inputs, "bar_a": np.zeros((n * n, SIZE)), "bar_b": np.zeros((n, SIZE))})
-    hawk_run = Kernel("luSolve3_reverse", derived)(**inputs)
 
     # The oracle: x = A^-1 b, xs = A^-1 c, det A, so with the solve against A^T (a linear map) of a cotangent
     # bar_b = A^-T bar_x and  bar_A = -bar_b x^T - (A^-T bar_xs) xs^T + bar_det det(A) A^-T.
-    inverse_t = np.linalg.inv(ta).transpose(0, 2, 1)
+    inverse_t = transposed(np.linalg.inv(ta))
     x = np.linalg.solve(ta, samples(b, n)[..., None])[..., 0]
     xs = np.linalg.solve(ta, samples(c, n, 2))
     want_b = np.einsum("nij,nj->ni", inverse_t, samples(bar_x, n))
     terms = (-np.einsum("ni,nj->nij", want_b, x), -np.einsum("nik,njk->nij", inverse_t @ samples(bar_xs, n, 2), xs),
              (bar_det * np.linalg.det(ta))[:, None, None] * inverse_t)
-    want_a = sum(terms)
     # Each term is a product of at most two solves, each within c n^2 eps cond of its exact value (backward
     # stability of LU on these matrices), and the reference is within as much: 4 n^2 eps cond times the sum of the
     # magnitudes of the terms bounds the difference, per element.
     cond = np.linalg.cond(ta)[:, None, None]
-    limit_a = 4.0 * n**2 * EPS * cond * sum(np.abs(term) for term in terms)
-    limit_b = 4.0 * n**2 * EPS * cond[:, :, 0] * (np.abs(inverse_t) @ np.abs(samples(bar_x, n))[..., None])[..., 0]
-    lines = []
-    for label, got, want, limit in (
-        ("bar_a", samples(native["bar_a"], n, n), want_a, limit_a),
-        ("bar_b", samples(native["bar_b"], n), want_b, limit_b),
-    ):
-        worst = float(np.max(np.abs(got - want) / limit))
-        lines.append(f"luSolve3_reverse {label}: native against NumPy, worst difference is {worst:.3g} of its bound: "
-                     f"{'within' if worst <= 1.0 else 'OUTSIDE'} the bound")
-    for label, shape, key, limit in (("bar_a", (n, n), "bar_a", limit_a), ("bar_b", (n,), "bar_b", limit_b)):
-        got, ran = samples(native[key], *shape), samples(np.asarray(hawk_run[key]).reshape(-1, SIZE), *shape)
-        worst = float(np.max(np.abs(got - ran) / limit))
-        lines.append(f"luSolve3_reverse {label}: native against hawk's run, worst difference is {worst:.3g} of its bound: "
-                     f"{'within' if worst <= 1.0 else 'OUTSIDE'} the bound")
+    limits = {"bar_a": 4.0 * n**2 * EPS * cond * sum(np.abs(term) for term in terms),
+              "bar_b": 4.0 * n**2 * EPS * cond[:, :, 0] * (np.abs(inverse_t) @ np.abs(samples(bar_x, n))[..., None])[..., 0]}
+    derived = vjp(factor_check.raised(f"luSolve{ORDER}"), wrt=("a", "b"))
+    return check_derivative("luSolve3_reverse", derived, inputs, {"bar_a": (n, n), "bar_b": (n,)},
+                            {"bar_a": sum(terms), "bar_b": want_b}, limits, "aether::linalg::luSolveT")
+
+
+# The derivatives of the Cholesky factor L = chol(S) of a symmetric S, in the symmetric convention the library's
+# derivative states (S and its perturbation are symmetric; the cotangent of S is returned symmetric):
+#   forward  dL = L Phi(L^-1 dS L^-T)               reverse  bar_S = sym(L^-T Phi(L^T bar_L) L^-1)
+# where Phi keeps the lower triangle and halves the diagonal and bar_L is lower triangular (Murray, "Differentiation
+# of the Cholesky decomposition", 2016).
+
+def phi(matrices):
+    """The lower triangle of each matrix with its diagonal halved."""
+    return np.tril(matrices) - 0.5 * np.einsum("nij,ij->nij", matrices, np.eye(ORDER))
+
+
+def spd_samples():
+    """Symmetric positive definite matrices (as in factor_check), their Cholesky factors and condition numbers."""
+    ta = samples(draw(ORDER, ORDER), ORDER, ORDER) + ORDER * np.eye(ORDER)
+    s = ta @ transposed(ta) + ORDER * np.eye(ORDER)
+    return s, np.linalg.cholesky(s), np.linalg.cond(s)[:, None, None]
+
+
+# Each derivative below is a chain of at most STAGES stages (a solve, a product, the triangle, the symmetrisation),
+# each within 4 n^2 eps cond of its exact value for a backward stable factor and solves, so the written text and
+# the closed form differ by at most STAGES times that, times the sum of the magnitudes of the terms.
+STAGES = 4
+
+
+def stage_limit(magnitude, cond):
+    """The bound for a result whose terms have the summed magnitude `magnitude`."""
+    return STAGES * 4.0 * ORDER**2 * EPS * cond * magnitude
+
+
+def cholesky_lines() -> list[str]:
+    """The reverse and forward derivatives of the Cholesky solve kernel (the solve and the stored triangle)."""
+    n = ORDER
+    s, lower, cond = spd_samples()
+    b, bar_x, dot_b = draw(n), draw(n), draw(n)
+    bar_lower = np.tril(samples(draw(n, n), n, n))
+    dot_s = samples(draw(n, n), n, n)
+    dot_s = 0.5 * (dot_s + transposed(dot_s))
+    inputs = {"a": planar(s), "b": b}
+    inverse_s, inverse_l = np.linalg.inv(s), np.linalg.inv(lower)
+    x = np.einsum("nij,nj->ni", inverse_s, samples(b, n))
+    solved = np.einsum("nij,nj->ni", inverse_s, samples(bar_x, n))    # bar_b = S^-1 bar_x (S is symmetric)
+    # bar_S = sym(L^-T Phi(L^T bar_L) L^-1) from the factor and -sym(bar_b x^T) from the solve
+    from_factor = transposed(inverse_l) @ phi(transposed(lower) @ bar_lower) @ inverse_l
+    from_solve = -np.einsum("ni,nj->nij", solved, x)
+    sym = lambda matrices: 0.5 * (matrices + transposed(matrices))
+    magnitude = (sym(np.abs(transposed(inverse_l)) @ np.abs(phi(transposed(lower) @ bar_lower)) @ np.abs(inverse_l))
+                 + sym(np.abs(from_solve)))
+    reverse_inputs = {**inputs, "bar_x": bar_x, "bar_lower": planar(bar_lower)}
+    lines = check_derivative(
+        "choleskySolve3_reverse", vjp(factor_check.raised("choleskySolve3"), wrt=("a", "b")), reverse_inputs,
+        {"bar_a": (n, n), "bar_b": (n,)}, {"bar_a": sym(from_factor) + sym(from_solve), "bar_b": solved},
+        {"bar_a": stage_limit(magnitude, cond), "bar_b": stage_limit(np.einsum("nij,nj->ni", np.abs(inverse_s),
+                                                                    np.abs(samples(bar_x, n))), cond[:, :, 0])},
+        "aether::linalg::triUpperT")
+    # dot_x = S^-1 (dot_b - dot_S x) and dot_L = L Phi(L^-1 dot_S L^-T)
+    forward_inputs = {**inputs, "dot_a": planar(dot_s), "dot_b": dot_b}
+    dot_x = np.einsum("nij,nj->ni", inverse_s, samples(dot_b, n) - np.einsum("nij,nj->ni", dot_s, x))
+    inner = inverse_l @ dot_s @ transposed(inverse_l)
+    dot_lower = lower @ phi(inner)
+    magnitude_x = np.einsum("nij,nj->ni", np.abs(inverse_s),
+                            np.abs(samples(dot_b, n)) + np.einsum("nij,nj->ni", np.abs(dot_s), np.abs(x)))
+    magnitude_l = np.abs(lower) @ np.abs(phi(np.abs(inverse_l) @ np.abs(dot_s) @ transposed(np.abs(inverse_l))))
+    lines += check_derivative(
+        "choleskySolve3_forward", jvp(factor_check.raised("choleskySolve3"), wrt=("a", "b")), forward_inputs,
+        {"dot_x": (n,), "dot_lower": (n, n)}, {"dot_x": dot_x, "dot_lower": dot_lower},
+        {"dot_x": stage_limit(magnitude_x, cond[:, :, 0]), "dot_lower": stage_limit(magnitude_l, cond)},
+        "aether::linalg::choSolve")
     return lines
 
 
-def cholesky_refusal_lines() -> list[str]:
-    """The reverse derivative of the Cholesky solve kernel is refused, naming the construct that has no spelling."""
-    derived = vjp(factor_check.raised(f"choleskySolve{ORDER}"), wrt=("a", "b"))
-    code, reason = write(derived, "choleskySolve3_reverse")
-    refused = code == 3 and "the operation splat has no author spelling" in reason
-    return [f"choleskySolve3_reverse refused by name: {'yes' if refused else 'NO'}: {reason}"]
+def triangular_lines() -> list[str]:
+    """The reverse and forward derivatives of the kernel that solves against the Cholesky triangle: `L x = b` and
+    `L^T xs = c`, differentiated in the matrix and the first right-hand side."""
+    n = ORDER
+    s, lower, cond = spd_samples()
+    b, c, bar_x, bar_xs, dot_b = draw(n), draw(n, 2), draw(n), draw(n, 2), draw(n)
+    dot_s = samples(draw(n, n), n, n)
+    dot_s = 0.5 * (dot_s + transposed(dot_s))
+    inputs = {"a": planar(s), "b": b, "c": c}
+    inverse_l = np.linalg.inv(lower)
+    x = np.einsum("nij,nj->ni", inverse_l, samples(b, n))
+    xs = transposed(inverse_l) @ samples(c, n, 2)
+    sym = lambda matrices: 0.5 * (matrices + transposed(matrices))
+    # reverse: bar_b = L^-T bar_x; x = L^-1 b gives bar_L = -bar_b x^T and xs = L^-T c gives -xs (L^-1 bar_xs)^T,
+    # on the lower triangle; then the cotangent of S as above
+    bar_b = np.einsum("nji,nj->ni", inverse_l, samples(bar_x, n))
+    bar_l = np.tril(-np.einsum("ni,nj->nij", bar_b, x) - xs @ transposed(inverse_l @ samples(bar_xs, n, 2)))
+    want_a = sym(transposed(inverse_l) @ phi(transposed(lower) @ bar_l) @ inverse_l)
+    abs_inverse = np.abs(inverse_l)
+    abs_bar_l = np.abs(np.einsum("ni,nj->nij", np.einsum("nji,nj->ni", abs_inverse, np.abs(samples(bar_x, n))), np.abs(x))) \
+        + np.abs(xs) @ transposed(abs_inverse @ np.abs(samples(bar_xs, n, 2)))
+    magnitude = sym(transposed(abs_inverse) @ np.abs(phi(transposed(np.abs(lower)) @ np.tril(abs_bar_l))) @ abs_inverse)
+    reverse_inputs = {**inputs, "bar_x": bar_x, "bar_xs": bar_xs}
+    lines = check_derivative(
+        "triangularSolve3_reverse", vjp(factor_check.raised("triangularSolve3"), wrt=("a", "b")), reverse_inputs,
+        {"bar_a": (n, n), "bar_b": (n,)}, {"bar_a": want_a, "bar_b": bar_b},
+        {"bar_a": stage_limit(magnitude, cond),
+         "bar_b": stage_limit(np.einsum("nji,nj->ni", abs_inverse, np.abs(samples(bar_x, n))), cond[:, :, 0])},
+        "aether::linalg::triLower")
+    # forward: dot_L = L Phi(L^-1 dot_S L^-T), dot_x = L^-1 (dot_b - dot_L x), dot_xs = -L^-T dot_L^T xs
+    dot_l = lower @ phi(inverse_l @ dot_s @ transposed(inverse_l))
+    dot_x = np.einsum("nij,nj->ni", inverse_l, samples(dot_b, n) - np.einsum("nij,nj->ni", dot_l, x))
+    dot_xs = -transposed(inverse_l) @ transposed(dot_l) @ xs
+    abs_dot_l = np.abs(lower) @ np.abs(phi(abs_inverse @ np.abs(dot_s) @ transposed(abs_inverse)))
+    magnitude_x = np.einsum("nij,nj->ni", abs_inverse, np.abs(samples(dot_b, n)) + np.einsum("nij,nj->ni", abs_dot_l, np.abs(x)))
+    magnitude_xs = transposed(abs_inverse) @ transposed(abs_dot_l) @ np.abs(xs)
+    lines += check_derivative(
+        "triangularSolve3_forward", jvp(factor_check.raised("triangularSolve3"), wrt=("a", "b")),
+        {**inputs, "dot_a": planar(dot_s), "dot_b": dot_b}, {"dot_x": (n,), "dot_xs": (n, 2)},
+        {"dot_x": dot_x, "dot_xs": dot_xs},
+        {"dot_x": stage_limit(magnitude_x, cond[:, :, 0]), "dot_xs": stage_limit(magnitude_xs, cond)},
+        "aether::linalg::triLower")
+    return lines
 
 
 if __name__ == "__main__":
-    print("\n".join(lu_reverse_lines()))
-    print("\n".join(cholesky_refusal_lines()))
+    for lines in (lu_reverse_lines, cholesky_lines, triangular_lines):
+        print("\n".join(lines()))

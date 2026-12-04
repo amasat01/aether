@@ -558,8 +558,8 @@ __attribute__((noinline)) auto choose(
     --tape().branchDepth;
     guard.check("a branch that returns");
     merge(condition, before, afterThen, snapshot());
-    return Value(makeNode(
-        "Select", a.dtype(), { condition.node, a.node(), b.node() }, "()"));
+    return Value(makeNode("Select", a.dtype(), a.shape(),
+        { condition.node, a.node(), b.node() }, "()"));
 }
 
 /** @brief How a loop body is being run: to find what it carries, to record it,

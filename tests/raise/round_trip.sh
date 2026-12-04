@@ -76,21 +76,21 @@ else value_red=$((value_red + 1)); echo "VALUE math kernels on the second IR: RE
 if value_row group_check.py "groupTotal groupRunning groupBefore groupRing groupRows groupKeyed" 6; then
     echo "VALUE group kernels on the second IR: equal to their references (group_check.py)"
 else value_red=$((value_red + 1)); echo "VALUE group kernels on the second IR: RED (see $trips/value_group_check/values.log)"; fi
-if value_row matrix_check.py "matrixProducts matrixTransposes matrixSquares" 3; then
+if value_row matrix_check.py "matrixProducts matrixTransposes matrixSquares vectorChoices" 4; then
     echo "VALUE matrix kernels on the second IR: equal to their references (matrix_check.py)"
 else value_red=$((value_red + 1)); echo "VALUE matrix kernels on the second IR: RED (see $trips/value_matrix_check/values.log)"; fi
 if value_row factor_check.py "luSolve2 luSolve3 luSolve4 choleskySolve2 choleskySolve3 choleskySolve4 choleskyFromSolve factorStatus3 eighParts transposedSolve3 triangularSolve3" 9; then
     echo "VALUE factorisation kernels on the second IR: equal to their references (factor_check.py)"
 else value_red=$((value_red + 1)); echo "VALUE factorisation kernels on the second IR: RED (see $trips/value_factor_check/values.log)"; fi
 
-# hawk's reverse derivative of the LU solve kernel is written back by the writers (the solve against the transposed factor
-# among its operations), built natively and checked against hawk's run and NumPy; the Cholesky one is refused by name.
+# hawk's derivatives of the factorisation kernels (the LU solve's reverse, the Cholesky solve's and the triangular
+# solves' reverse and forward) are written back by the writers, built natively and checked against hawk's run and NumPy.
 mkdir -p "$trips/derivative"
 if PYTHONPATH="$here:${PYTHONPATH:-}" "$PYTHON" derivative_check.py "$writer" "$here/$trips/derivative" "$aether" "$RAPTOR_IR/rs/wings/cards/cpu" \
-    > "$trips/derivative/values.log" 2>&1 && [ "$(grep -c 'within the bound$' "$trips/derivative/values.log")" = 4 ] \
-    && [ "$(grep -c 'refused by name: yes' "$trips/derivative/values.log")" = 1 ]; then
-    echo "VALUE a derivative written back and built natively: equal to hawk's run and NumPy's (derivative_check.py)"
-else value_red=$((value_red + 1)); echo "VALUE a derivative written back and built natively: RED (see $trips/derivative/values.log)"; fi
+    > "$trips/derivative/values.log" 2>&1 && [ "$(grep -c 'within the bound$' "$trips/derivative/values.log")" = 20 ] \
+    && ! grep -q 'OUTSIDE' "$trips/derivative/values.log"; then
+    echo "VALUE derivatives written back and built natively: equal to hawk's run and NumPy's (derivative_check.py)"
+else value_red=$((value_red + 1)); echo "VALUE derivatives written back and built natively: RED (see $trips/derivative/values.log)"; fi
 
 if value_row geometry_check.py "rayHits quaternionOps" 2; then
     echo "VALUE ray and quaternion kernels on the second IR: equal to their references (geometry_check.py)"
@@ -105,16 +105,16 @@ if $CXX -std=c++20 -O1 -DAETHER_CPP_MODE "-I$aether" -DROUND_TRIP_GATHER="\"$her
     echo "VALUE written kernels built natively: equal to their references (round_trip_native_check.py)"
 else value_red=$((value_red + 1)); echo "VALUE written kernels built natively: RED (see $trips/native_build.log, $trips/native_check.log)"; fi
 
-# The written texts of the linear algebra, ray and quaternion kernels build against the library's own headers: the factor types, the
+# The written texts of the linear algebra, ray, quaternion and vector-choice kernels build against the library's own headers: the factor types, the
 # statuses and the arrays of a decomposition are the normal arm's.
-linalg_kernels="luSolve2 luSolve3 luSolve4 choleskySolve2 choleskySolve3 choleskySolve4 choleskyFromSolve factorStatus3 eighParts transposedSolve3 triangularSolve3 rayHits quaternionOps"
+linalg_kernels="luSolve2 luSolve3 luSolve4 choleskySolve2 choleskySolve3 choleskySolve4 choleskyFromSolve factorStatus3 eighParts transposedSolve3 triangularSolve3 rayHits quaternionOps vectorChoices"
 status=0
 for kernel in $linalg_kernels; do
     $CXX -std=c++20 -DAETHER_CPP_MODE -include raptor_facts.h "-I$RAPTOR_IR/rs/wings/cards/cpu" "-I$aether" -x c++ -fsyntax-only \
         "$trips/$kernel/source.h" > "$trips/$kernel/normal_build.log" 2>&1 || status=1
 done
-if [ $status = 0 ]; then echo "VALUE written linear algebra kernels build in a normal build"
-else value_red=$((value_red + 1)); echo "VALUE written linear algebra kernels build in a normal build: RED (see $trips/*/normal_build.log)"; fi
+if [ $status = 0 ]; then echo "VALUE written linear algebra, ray, quaternion and vector-choice kernels build in a normal build"
+else value_red=$((value_red + 1)); echo "VALUE written linear algebra, ray, quaternion and vector-choice kernels build in a normal build: RED (see $trips/*/normal_build.log)"; fi
 
 different=0; [ -f "$trips/different.txt" ] && different=$(wc -l < "$trips/different.txt" | tr -d ' ')
 echo "covered $covered, refused $refused, different $different"

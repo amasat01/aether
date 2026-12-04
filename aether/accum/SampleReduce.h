@@ -10,7 +10,13 @@
  *
  *     y = aether::sum(x, aether::contract::ordered);
  *
- * gives every sample the one value the whole run reduces to. What a reduction
+ * gives every sample the one value the whole run reduces to; beside the axes of
+ * `aether::over(...)` it reduces over the lanes along those axes only and gives
+ * every lane the value of its own coordinates along the others:
+ *
+ *     y = x / aether::sum(x, aether::over(col));
+ *
+ * What a reduction
  * over samples means is stated by the IR a kernel is raised into; a single call
  * has no other samples to reduce over, so every entry stops a native build with
  * the one message of `aether/raise/refusal.h`. The trace arm replaces this
@@ -18,6 +24,7 @@
  */
 
 #include "aether/accum/Contract.h"
+#include "aether/group/Group.h"
 #include "aether/raise/refusal.h"
 
 namespace aether {
@@ -67,6 +74,41 @@ V max(const V&)
 /** @brief The mean of `x` over all the samples. */
 template<class V>
 V mean(const V&)
+{
+    static_assert(detail::notRunnable<V>, AETHER_NOT_RUNNABLE("aether::mean"));
+    return detail::refusedValue<V>();
+}
+
+/** @brief The sum of `x` over the lanes along the axes of `axes`, for each
+ * coordinate along the other axes. */
+template<class V>
+V sum(const V&, const detail::Membership&)
+{
+    static_assert(detail::notRunnable<V>, AETHER_NOT_RUNNABLE("aether::sum"));
+    return detail::refusedValue<V>();
+}
+
+/** @brief `sum(x, axes)`, added in lane order. */
+template<class V>
+V sum(const V&, const detail::Membership&, contract::Ordered)
+{
+    static_assert(detail::notRunnable<V>, AETHER_NOT_RUNNABLE("aether::sum"));
+    return detail::refusedValue<V>();
+}
+
+/** @brief `sum(x, axes)` with the rounding error of each addition carried
+ * along. */
+template<class V>
+V sum(const V&, const detail::Membership&, contract::Compensated)
+{
+    static_assert(detail::notRunnable<V>, AETHER_NOT_RUNNABLE("aether::sum"));
+    return detail::refusedValue<V>();
+}
+
+/** @brief The mean of `x` over the lanes along the axes of `axes`, for each
+ * coordinate along the other axes. */
+template<class V>
+V mean(const V&, const detail::Membership&)
 {
     static_assert(detail::notRunnable<V>, AETHER_NOT_RUNNABLE("aether::mean"));
     return detail::refusedValue<V>();
