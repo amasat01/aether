@@ -10,7 +10,7 @@
 # 30 wheels (the platforms and Pythons hawk ships). The payload is NOT source: `python -m aether_dsc.seal` must run
 # before the build, sealing THIS checkout's aether headers (manifest
 # `aether_dsc/payload_headers.txt`) plus the sibling eagle checkout's
-# `plugin/gref_layout.h` / `plugin/gref_abi.h` into a digest-named blob
+# `plugin/gref_layout.h` / `plugin/gref_abi.h` / `eagle/cuda/WarpShuffle.h` into a digest-named blob
 # under `aether_dsc/_payload/` (gitignored dev-time output; a wheel built
 # without sealing first ships with no payload and fails at import). Sealing
 # also runs the NVRTC-clean gate over every device-reachable header, so the
@@ -47,8 +47,8 @@ jobs:
           path: aether
           fetch-depth: 0
 
-      # The sibling eagle checkout `seal()` reads plugin/gref_layout.h and
-      # plugin/gref_abi.h from (host path only; NVRTC itself is served an
+      # The sibling eagle checkout `seal()` reads plugin/gref_layout.h,
+      # plugin/gref_abi.h and eagle/cuda/WarpShuffle.h from (host path only; NVRTC itself is served an
       # alias). Pinned ref, else a same-named branch, else main.
       - uses: ./aether/.github/actions/companion
         with:

@@ -89,9 +89,13 @@ def test_seal_builds_an_order_independent_digest(tmp_path):
     rtc_dir.mkdir()
     for name in _tools.RTC_SHIM_NAMES:
         (rtc_dir / name).write_text(f"// shim {name}\n")
-    layout = tmp_path / "gref_layout.h"
+    layout = tmp_path / "eagle" / "plugin" / "gref_layout.h"  # an eagle checkout: seal() finds its other headers from here
+    layout.parent.mkdir(parents=True)
     layout.write_text("// layout\n")
-    (tmp_path / "gref_abi.h").write_text("// abi\n")  # seal()'s sibling lookup
+    (layout.parent / "gref_abi.h").write_text("// abi\n")
+    shuffle = tmp_path / "eagle" / "eagle" / "cuda" / "WarpShuffle.h"
+    shuffle.parent.mkdir(parents=True)
+    shuffle.write_text("// shuffle\n")
 
     # A MINIMAL two-file manifest, in each order, so this test does not
     # depend on the real aether tree's current shape.
@@ -145,6 +149,7 @@ def test_payload_includes_the_seven_shims_and_the_layout_and_abi_headers():
         "the REAL host-only gref_abi.h must be sealed too, for the host -I "
         "path — NVRTC never sees it under this content (nvrtc.py aliases it "
         "to gref_layout.h's bytes)")
+    assert "eagle/cuda/WarpShuffle.h" in p.device_headers, "a banded device reduction includes eagle's warp-shuffle header"
 
 
 def test_payload_digest_matches_its_own_content():
