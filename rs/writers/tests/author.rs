@@ -250,3 +250,25 @@ fn the_four_values_of_a_ray_intersection_read_as_a_whole_are_refused_by_name() {
         );
     }
 }
+
+#[test]
+fn a_qr_factor_and_its_solves_have_no_author_spelling_and_are_refused_by_name() {
+    // aether's QR factorisation exists for a team of threads only, so a kernel that is written for one
+    // sample has no call to name; a derivative that holds one of these operations is refused the same way
+    for (kind, shape, operands) in [
+        ("qr", &[3, 2][..], 1),
+        ("qr_solve", &[2][..], 2),
+        ("qr_gram_solve", &[2][..], 2),
+        ("qr_info", &[][..], 1),
+        ("lstsq_gram_solve", &[2][..], 2),
+    ] {
+        let why = refusal_of(kind, shape, operands);
+        assert_eq!(why.kind, RefusalKind::NotWritten, "{kind}");
+        assert!(
+            why.reason.contains("kernel k")
+                && why.reason.contains(&format!("the operation {kind}")),
+            "{}",
+            why.reason
+        );
+    }
+}

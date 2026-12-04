@@ -355,7 +355,12 @@ impl<'g> Emitter<'g> {
                 "the operation {kind} read as a whole value; the library's decomposition is read by element"
             ))),
             OpKind::CholFrom => self.factor_from(node, &operands),
-            OpKind::LuSolve | OpKind::ChoSolve | OpKind::CholFactor => {
+            OpKind::LuSolve
+            | OpKind::LuSolveT
+            | OpKind::ChoSolve
+            | OpKind::TriLower
+            | OpKind::TriUpperT
+            | OpKind::CholFactor => {
                 self.solve(node, kind, &operands)
             }
             OpKind::LuDet => {
@@ -472,20 +477,37 @@ impl<'g> Emitter<'g> {
     fn solve(&mut self, node: u32, kind: OpKind, operands: &[u32]) -> Result<String, Refusal> {
         let ty = door::ttype_of(self.g.ctx, node)?;
         let declared = self.item_type(&ty.shape, &ty.dtype)?;
-        let factor = self.expr(operands[0])?;
+        let mut factor = self.expr(operands[0])?;
+        let columns = match ty.shape.as_slice() {
+            [_, columns] => Some(*columns),
+            _ => None,
+        };
         let call = match kind {
             OpKind::CholFactor => "choleskyFactor".to_string(),
-            _ => {
-                let name = if kind == OpKind::LuSolve {
-                    "luSolve"
+            // the library solves against the lower triangle alone, which the factor holds as `l`
+            OpKind::TriLower | OpKind::TriUpperT => {
+                factor = format!("{factor}.l");
+                let name = if kind == OpKind::TriLower {
+                    "triLower"
                 } else {
-                    "choSolve"
+                    "triUpperT"
                 };
-                let columns = match ty.shape.as_slice() {
-                    [_, columns] => format!("<{columns}>"),
-                    _ => String::new(),
+                let order = ty.shape[0];
+                match columns {
+                    Some(columns) => format!("{name}<{order}, {columns}>"),
+                    None => format!("{name}<{order}>"),
+                }
+            }
+            _ => {
+                let name = match kind {
+                    OpKind::LuSolve => "luSolve",
+                    OpKind::LuSolveT => "luSolveT",
+                    _ => "choSolve",
                 };
-                format!("{name}{columns}")
+                match columns {
+                    Some(columns) => format!("{name}<{columns}>"),
+                    None => name.to_string(),
+                }
             }
         };
         let mut arguments = vec![factor];

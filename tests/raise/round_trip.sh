@@ -79,9 +79,18 @@ else value_red=$((value_red + 1)); echo "VALUE group kernels on the second IR: R
 if value_row matrix_check.py "matrixProducts matrixTransposes matrixSquares" 3; then
     echo "VALUE matrix kernels on the second IR: equal to their references (matrix_check.py)"
 else value_red=$((value_red + 1)); echo "VALUE matrix kernels on the second IR: RED (see $trips/value_matrix_check/values.log)"; fi
-if value_row factor_check.py "luSolve2 luSolve3 luSolve4 choleskySolve2 choleskySolve3 choleskySolve4 choleskyFromSolve factorStatus3 eighParts" 9; then
+if value_row factor_check.py "luSolve2 luSolve3 luSolve4 choleskySolve2 choleskySolve3 choleskySolve4 choleskyFromSolve factorStatus3 eighParts transposedSolve3 triangularSolve3" 9; then
     echo "VALUE factorisation kernels on the second IR: equal to their references (factor_check.py)"
 else value_red=$((value_red + 1)); echo "VALUE factorisation kernels on the second IR: RED (see $trips/value_factor_check/values.log)"; fi
+
+# hawk's reverse derivative of the LU solve kernel is written back by the writers (the solve against the transposed factor
+# among its operations), built natively and checked against hawk's run and NumPy; the Cholesky one is refused by name.
+mkdir -p "$trips/derivative"
+if PYTHONPATH="$here:${PYTHONPATH:-}" "$PYTHON" derivative_check.py "$writer" "$here/$trips/derivative" "$aether" "$RAPTOR_IR/rs/wings/cards/cpu" \
+    > "$trips/derivative/values.log" 2>&1 && [ "$(grep -c 'within the bound$' "$trips/derivative/values.log")" = 4 ] \
+    && [ "$(grep -c 'refused by name: yes' "$trips/derivative/values.log")" = 1 ]; then
+    echo "VALUE a derivative written back and built natively: equal to hawk's run and NumPy's (derivative_check.py)"
+else value_red=$((value_red + 1)); echo "VALUE a derivative written back and built natively: RED (see $trips/derivative/values.log)"; fi
 
 if value_row geometry_check.py "rayHits quaternionOps" 2; then
     echo "VALUE ray and quaternion kernels on the second IR: equal to their references (geometry_check.py)"
@@ -98,7 +107,7 @@ else value_red=$((value_red + 1)); echo "VALUE written kernels built natively: R
 
 # The written texts of the linear algebra, ray and quaternion kernels build against the library's own headers: the factor types, the
 # statuses and the arrays of a decomposition are the normal arm's.
-linalg_kernels="luSolve2 luSolve3 luSolve4 choleskySolve2 choleskySolve3 choleskySolve4 choleskyFromSolve factorStatus3 eighParts rayHits quaternionOps"
+linalg_kernels="luSolve2 luSolve3 luSolve4 choleskySolve2 choleskySolve3 choleskySolve4 choleskyFromSolve factorStatus3 eighParts transposedSolve3 triangularSolve3 rayHits quaternionOps"
 status=0
 for kernel in $linalg_kernels; do
     $CXX -std=c++20 -DAETHER_CPP_MODE -include raptor_facts.h "-I$RAPTOR_IR/rs/wings/cards/cpu" "-I$aether" -x c++ -fsyntax-only \

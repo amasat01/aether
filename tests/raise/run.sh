@@ -407,15 +407,16 @@ leg "the factorisation kernels, unchanged, build on the library's own linalg hea
 mkdir -p out/factors_driver
 $raise --entry $example/physics/factor_kernels.cpp --kernel physics::luSolve2 --kernel physics::luSolve3 --kernel physics::luSolve4 \
     --kernel physics::choleskySolve2 --kernel physics::choleskySolve3 --kernel physics::choleskySolve4 --kernel physics::choleskyFromSolve --kernel physics::factorStatus3 --kernel physics::eighParts \
+    --kernel physics::transposedSolve3 --kernel physics::triangularSolve3 \
     --root $example/physics -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/factors_driver $link \
-    > out/factors_driver.log 2>&1 && [ "$(ls out/factors_driver/*.ir | wc -l | tr -d ' ')" = 9 ] && [ ! -s out/factors_driver/left.txt ]
-leg "raise driver raises the nine factorisation kernels (LU solve of a vector and of two columns and the determinant, Cholesky solve and triangle, a built triangle, the statuses, the eigendecomposition read by element; orders 2, 3 and 4)" $?
+    > out/factors_driver.log 2>&1 && [ "$(ls out/factors_driver/*.ir | wc -l | tr -d ' ')" = 11 ] && [ ! -s out/factors_driver/left.txt ]
+leg "raise driver raises the eleven factorisation kernels (LU solve of a vector and of two columns and the determinant, Cholesky solve and triangle, a built triangle, the statuses, the eigendecomposition read by element, the transposed LU solves, the solves against the Cholesky triangle; orders 2, 3 and 4)" $?
 
 if [ -n "${PYTHON:-}" ]; then
     "$PYTHON" factor_check.py > out/factor_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/factor_values.log)" = 9 ] \
-        && [ "$(grep -c 'within the bound$' out/factor_values.log)" = 18 ] \
+        && [ "$(grep -c 'within the bound$' out/factor_values.log)" = 22 ] \
         && [ "$(grep -c ' equal to NumPy' out/factor_values.log)" = 6 ]
-    leg "the nine factorisation kernels: digests equal their hawk twins, built units within their bound of NumPy and every status equal to NumPy's" $?
+    leg "the factorisation kernels: nine digests equal their hawk twins (hawk spells no transposed or triangular solve), built units within their bound of NumPy and every status equal to NumPy's" $?
 fi
 # Ray intersections and quaternion operations: the library's own calls on an item, the four values of an
 # intersection read by element.

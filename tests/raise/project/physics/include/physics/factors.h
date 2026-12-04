@@ -1,7 +1,9 @@
 // Kernels on the library's factorisations: the LU solve with a vector and a
 // matrix of right-hand sides and the determinant, the Cholesky solve and the
 // factor itself, the Cholesky factor of a triangle the kernel was given, the
-// status of each factorisation and the eigendecomposition read by element.
+// status of each factorisation, the eigendecomposition read by element, the
+// solves against the transposed LU factor and the solves against the triangle
+// of a Cholesky factor.
 // They are raised, and their values are checked against NumPy.
 #pragma once
 
@@ -46,6 +48,49 @@ void luSolves(const View<const double, extents<N, N, dyn>> a,
     x[i]   = solution;
     xs[i]  = solutions;
     det[i] = aether::linalg::luDet(factor);
+}
+
+/// The solves against the transpose of an `N x N` matrix by LU: `a^T x = b` for
+/// a vector and for two right-hand sides.
+template<std::size_t N>
+void transposedSolves(const View<const double, extents<N, N, dyn>> a,
+    const View<const double, extents<N, dyn>> b,
+    const View<const double, extents<N, 2, dyn>> c,
+    View<double, extents<N, dyn>> x, View<double, extents<N, 2, dyn>> xs,
+    SampleIndex i)
+{
+    Item<Real, N, N> matrix = a[i].get();
+    Item<Real, N> rhs       = b[i].get();
+    Item<Real, N, 2> pair   = c[i].get();
+    auto factor             = aether::linalg::lu<N>(matrix);
+    Item<Real, N> solution;
+    aether::linalg::luSolveT(factor, rhs, solution);
+    Item<Real, N, 2> solutions;
+    aether::linalg::luSolveT<2>(factor, pair, solutions);
+    x[i]  = solution;
+    xs[i] = solutions;
+}
+
+/// The solves against the triangle `L` of the Cholesky factor of an `N x N`
+/// matrix alone: `L x = b` for a vector and `L^T x = c` for two right-hand
+/// sides.
+template<std::size_t N>
+void triangularSolves(const View<const double, extents<N, N, dyn>> a,
+    const View<const double, extents<N, dyn>> b,
+    const View<const double, extents<N, 2, dyn>> c,
+    View<double, extents<N, dyn>> x, View<double, extents<N, 2, dyn>> xs,
+    SampleIndex i)
+{
+    Item<Real, N, N> matrix = a[i].get();
+    Item<Real, N> rhs       = b[i].get();
+    Item<Real, N, 2> pair   = c[i].get();
+    auto factor             = aether::linalg::cholesky<N>(matrix);
+    Item<Real, N> forward;
+    aether::linalg::triLower<N>(factor.l, rhs, forward);
+    Item<Real, N, 2> backward;
+    aether::linalg::triUpperT<N, 2>(factor.l, pair, backward);
+    x[i]  = forward;
+    xs[i] = backward;
 }
 
 /// The solve against the Cholesky factor of an `N x N` matrix, and the factor

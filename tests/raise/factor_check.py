@@ -1,5 +1,5 @@
-"""The factorisation kernels (the library's LU and Cholesky factors, their solves, the determinant and
-the stored triangle), raised by the driver, against hawk. For each kernel: a hawk-authored twin and the
+"""The factorisation kernels (the library's LU and Cholesky factors, their solves, the determinant, the
+stored triangle, and the solves against the transposed LU factor and against the Cholesky triangle), raised by the driver, against hawk. For each kernel: a hawk-authored twin and the
 digest of both, and the built unit on random inputs against a NumPy reference stated here (the oracle:
 NumPy's solve, det and cholesky)."""
 import pathlib
@@ -236,6 +236,33 @@ def values_checks() -> list[str]:
                              cond[:, None, None], n))
 
     n = 3
+    a, b, c = draw(n, n), draw(n), draw(n, 2)
+    ta = samples(a, n, n) + n * np.eye(n)
+    a = np.ascontiguousarray(ta.reshape(SIZE, n * n).T)
+    tb, tc = samples(b, n), samples(c, n, 2)
+    x, xs = np.zeros((n, SIZE)), np.zeros((2 * n, SIZE))
+    raised("transposedSolve3")(a=a, b=b, c=c, x=x, xs=xs)
+    cond = np.linalg.cond(ta)
+    want = np.linalg.solve(ta.transpose(0, 2, 1), tb[..., None])[..., 0]
+    lines.append(verdict("transposedSolve3 vector solve", samples(x, n), want, np.abs(want).max(axis=1)[:, None],
+                         cond[:, None], n))
+    want = np.linalg.solve(ta.transpose(0, 2, 1), tc)
+    lines.append(verdict("transposedSolve3 matrix solve", samples(xs, n, 2), want, np.abs(want).max(axis=(1, 2))[:, None, None],
+                         cond[:, None, None], n))
+
+    s = np.einsum("nij,nkj->nik", ta, ta) + n * np.eye(n)
+    plane = np.ascontiguousarray(s.reshape(SIZE, n * n).T)
+    x, xs = np.zeros((n, SIZE)), np.zeros((2 * n, SIZE))
+    raised("triangularSolve3")(a=plane, b=b, c=c, x=x, xs=xs)
+    lower = np.linalg.cholesky(s)
+    cond = np.linalg.cond(lower)
+    want = np.linalg.solve(lower, tb[..., None])[..., 0]
+    lines.append(verdict("triangularSolve3 lower solve", samples(x, n), want, np.abs(want).max(axis=1)[:, None],
+                         cond[:, None], n))
+    want = np.linalg.solve(lower.transpose(0, 2, 1), tc)
+    lines.append(verdict("triangularSolve3 transposed solve", samples(xs, n, 2), want,
+                         np.abs(want).max(axis=(1, 2))[:, None, None], cond[:, None, None], n))
+
     l, b = draw(n, n), draw(n)
     tl = np.tril(samples(l, n, n)) + 2.0 * np.eye(n)
     # the part above the diagonal is ignored: the plane keeps random values there

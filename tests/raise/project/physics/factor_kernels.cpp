@@ -61,6 +61,26 @@ inline void choleskySolve4(const View<const double, extents<4, 4, dyn>> a,
     choleskySolves<4>(a, b, x, lower, i);
 }
 
+/// `transposedSolves` of a 3 x 3 matrix.
+inline void transposedSolve3(const View<const double, extents<3, 3, dyn>> a,
+    const View<const double, extents<3, dyn>> b,
+    const View<const double, extents<3, 2, dyn>> c,
+    View<double, extents<3, dyn>> x, View<double, extents<3, 2, dyn>> xs,
+    SampleIndex i)
+{
+    transposedSolves<3>(a, b, c, x, xs, i);
+}
+
+/// `triangularSolves` of a 3 x 3 matrix.
+inline void triangularSolve3(const View<const double, extents<3, 3, dyn>> a,
+    const View<const double, extents<3, dyn>> b,
+    const View<const double, extents<3, 2, dyn>> c,
+    View<double, extents<3, dyn>> x, View<double, extents<3, 2, dyn>> xs,
+    SampleIndex i)
+{
+    triangularSolves<3>(a, b, c, x, xs, i);
+}
+
 /// `factorStatus` of a 3 x 3 matrix.
 inline void factorStatus3(const View<const double, extents<3, 3, dyn>> a,
     View<double, extents<dyn>> luFailed, View<double, extents<dyn>> luSecond,

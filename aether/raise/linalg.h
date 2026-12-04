@@ -48,6 +48,26 @@ public:
     trace::Int32 info;
 };
 
+/**
+ * @brief The lower triangle `l` of a Cholesky factor, as the library's
+ * triangular solves take it: it names the factor it is read from, so it is
+ * valid while that factor is.
+ */
+class LowerTriangle {
+public:
+    /** @brief The triangle of `factor`. */
+    explicit LowerTriangle(const trace::Var* factor)
+        : factor_(factor)
+    {
+    }
+
+    /** @brief The node of the factor the triangle is read from. */
+    rx_node node() const { return factor_->node(); }
+
+private:
+    const trace::Var* factor_;
+};
+
 /** @brief The Cholesky factor of an `N x N` matrix and its status. */
 template<class T, std::size_t N>
 class Cholesky;
@@ -59,6 +79,7 @@ public:
     Cholesky()
         : Var(trace::kNone, "f64",
               { static_cast<std::int64_t>(N), static_cast<std::int64_t>(N) })
+        , l(this)
     {
     }
 
@@ -66,9 +87,30 @@ public:
     explicit Cholesky(rx_node node)
         : Var(node, "f64",
               { static_cast<std::int64_t>(N), static_cast<std::int64_t>(N) })
+        , l(this)
         , info(trace::Int32(trace::makeOp("chol_info", { node })))
     {
     }
+
+    /** @brief A copy: its triangle is read from the copy. */
+    Cholesky(const Cholesky& other)
+        : Var(other)
+        , l(this)
+        , info(other.info)
+    {
+    }
+
+    /** @brief The factor and status of `other`; the triangle stays this
+     * factor's. */
+    Cholesky& operator=(const Cholesky& other)
+    {
+        Var::operator=(other);
+        info = other.info;
+        return *this;
+    }
+
+    /** @brief The lower triangle, `N x N`, upper part zero. */
+    LowerTriangle l;
 
     /** @brief The status of the factorisation, as the library's. */
     trace::Int32 info;
@@ -152,6 +194,13 @@ void luSolve(const Lu<T, N>& f, const B& b, X&& x)
     x.rebind(trace::makeOp("lu_solve", { f.node(), b.node() }));
 }
 
+/** @brief `A^T x = b` from the LU factor `f`, written into `x`. */
+template<std::size_t K = 1, class T, std::size_t N, class B, class X>
+void luSolveT(const Lu<T, N>& f, const B& b, X&& x)
+{
+    x.rebind(trace::makeOp("lu_solve_t", { f.node(), b.node() }));
+}
+
 /** @brief The determinant from the LU factor `f`. */
 template<class T, std::size_t N>
 trace::Real luDet(const Lu<T, N>& f)
@@ -188,6 +237,22 @@ template<std::size_t K = 1, class T, std::size_t N, class B, class X>
 void choSolve(const Cholesky<T, N>& f, const B& b, X&& x)
 {
     x.rebind(trace::makeOp("cho_solve", { f.node(), b.node() }));
+}
+
+/** @brief `L x = b` for the lower triangle `l` of a Cholesky factor, written
+ * into `x`. */
+template<std::size_t N, std::size_t K = 1, class B, class X>
+void triLower(const LowerTriangle& l, const B& b, X&& x)
+{
+    x.rebind(trace::makeOp("tri_lower", { l.node(), b.node() }));
+}
+
+/** @brief `L^T x = b` for the lower triangle `l` of a Cholesky factor, written
+ * into `x`. */
+template<std::size_t N, std::size_t K = 1, class B, class X>
+void triUpperT(const LowerTriangle& l, const B& b, X&& x)
+{
+    x.rebind(trace::makeOp("tri_upper_t", { l.node(), b.node() }));
 }
 
 /** @brief The lower triangle of the Cholesky factor `f`, written into `out`. */
