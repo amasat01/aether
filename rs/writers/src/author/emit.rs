@@ -311,6 +311,9 @@ impl<'g> Emitter<'g> {
             OpKind::Dot | OpKind::Cross | OpKind::Norm | OpKind::Outer => {
                 self.vector_product(kind, &operands)
             }
+            OpKind::Sum if door::ttype_of(self.g.ctx, operands[0])?.shape.len() == 1 => {
+                self.vector_product(kind, &operands)
+            }
             OpKind::SetComponentAt => Err(self
                 .g
                 .refuse("a vector value outside a store of its components")),
@@ -346,7 +349,7 @@ impl<'g> Emitter<'g> {
         Ok(format!("{declared}{{{}}}", texts.join(", ")))
     }
 
-    /// The dot, cross or outer product of two vectors, or the length of one.
+    /// The dot, cross or outer product of two vectors, or the length or component sum of one.
     fn vector_product(&mut self, kind: OpKind, operands: &[u32]) -> Result<String, Refusal> {
         let first = self.expr(operands[0])?;
         let second = match operands.get(1) {
@@ -357,6 +360,7 @@ impl<'g> Emitter<'g> {
         Ok(match (kind, second) {
             (OpKind::Dot, Some(other)) => format!("{first}.dot({other})"),
             (OpKind::Norm, None) => format!("{first}.norm()"),
+            (OpKind::Sum, None) => format!("{first}.sum()"),
             (OpKind::Cross, Some(other)) => {
                 self.includes.insert("aether/expr/nodes/Geometric.h");
                 format!("{first}.cross({other})")

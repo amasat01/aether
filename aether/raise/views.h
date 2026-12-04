@@ -288,6 +288,15 @@ struct ViewPlane {
         value.rebind(node);
     }
 
+    /** @brief `plane[i] = item`: the whole vector element at once, as the
+     * library's store of an expression into a vector plane. */
+    void storeElement(rx_node node)
+    {
+        requireWritable("writes");
+        sampleWrite = true;
+        value.rebind(node);
+    }
+
     /** @brief The value written so far, for `+=` and `-=`. */
     rx_node written() const
     {
@@ -559,6 +568,17 @@ public:
     SampleRef& operator=(const Value& v)
     {
         plane_.storeOwn(v.node());
+        return *this;
+    }
+    /** @brief `view[i] = item`: the whole element of a vector view. */
+    template<class I>
+        requires(std::remove_const_t<V>::element_extents::Rank > 1)
+        && (std::is_same_v<I,
+            trace::planes::ElementItem<
+                typename std::remove_const_t<V>::element_extents>>)
+    SampleRef& operator=(const I& item)
+    {
+        plane_.storeElement(item.node());
         return *this;
     }
     SampleRef& operator+=(const Value& v)

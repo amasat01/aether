@@ -93,7 +93,7 @@ impl Emitter<'_> {
     }
 
     /// One store per component set in the chain of `set_component_at` over a zero vector or the
-    /// plane's earlier contents.
+    /// plane's earlier contents; any other vector value is stored whole.
     fn component_stores(&mut self, name: &str, value: u32) -> Result<Vec<String>, Refusal> {
         let mut sets = Vec::new();
         let mut at = value;
@@ -102,7 +102,16 @@ impl Emitter<'_> {
             sets.push((parts[1], parts[2]));
             at = parts[0];
         }
-        if sets.is_empty() || !(self.is_prior(at, name)? || self.is_zero_vector(at)?) {
+        if sets.is_empty() {
+            // a vector value that is not built by component: the whole element is stored at once
+            let text = self.expr(value)?;
+            return Ok(vec![format!(
+                "{name}[{}] = {};",
+                self.index(),
+                unparen(&text)
+            )]);
+        }
+        if !(self.is_prior(at, name)? || self.is_zero_vector(at)?) {
             return Err(self
                 .g
                 .refuse(format!("a vector value for the plane {name}")));

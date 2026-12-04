@@ -349,14 +349,22 @@ $CXX $flags -DAETHER_CPP_MODE -fsyntax-only "-I$aether" -I$example/physics/inclu
 leg "the vector kernels, unchanged, build on the library's own vector headers" $?
 
 mkdir -p out/vectors_driver
-$raise --entry $example/physics/vector_kernels.cpp --kernel physics::vectorProducts --kernel physics::vectorAlgebra \
+$raise --entry $example/physics/vector_kernels.cpp --kernel physics::vectorProducts --kernel physics::vectorAlgebra --kernel physics::vectorTotals --kernel physics::vectorStores --kernel physics::vectorNegations \
     --root $example/physics -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/vectors_driver $link \
-    > out/vectors_driver.log 2>&1 && [ "$(ls out/vectors_driver/*.ir | wc -l | tr -d ' ')" = 2 ] && [ ! -s out/vectors_driver/left.txt ]
-leg "raise driver raises the two vector kernels (dot, cross, norm, component-wise arithmetic, a built vector, the outer product)" $?
+    > out/vectors_driver.log 2>&1 && [ "$(ls out/vectors_driver/*.ir | wc -l | tr -d ' ')" = 5 ] && [ ! -s out/vectors_driver/left.txt ]
+leg "raise driver raises the five vector kernels (dot, cross, norm, component sum, a whole-vector store, negation, component-wise arithmetic, a built vector, the outer product)" $?
 
 if [ -n "${PYTHON:-}" ]; then
-    "$PYTHON" vector_check.py > out/vector_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/vector_values.log)" = 2 ] \
-        && [ "$(grep -c 'within the bound$' out/vector_values.log)" = 5 ]
-    leg "the two vector kernels: digests equal their hawk twins, built units within their ulp bound of NumPy" $?
+    "$PYTHON" vector_check.py > out/vector_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/vector_values.log)" = 5 ] \
+        && [ "$(grep -c 'within the bound$' out/vector_values.log)" = 11 ]
+    leg "the five vector kernels: digests equal their hawk twins, built units within their ulp bound of NumPy" $?
+fi
+$CXX $flags -DAETHER_CPP_MODE "-I$aether" -I$example/physics/include vectors_native.cpp -o out/vectors_native > out/vectors_native_build.log 2>&1 \
+    && ./out/vectors_native > out/vectors_native_values.txt
+leg "the vector negation kernel builds in a normal build and runs on the library's own vector headers" $?
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" vectors_native_check.py out/vectors_native_values.txt > out/vectors_native_check.log 2>&1 \
+        && grep -q "^vectorNegations native: equal to NumPy$" out/vectors_native_check.log
+    leg "the vector negation kernel run natively equals NumPy" $?
 fi
 if [ $red = 0 ]; then echo "ALL OK"; else echo "RED LEGS: $red"; exit 1; fi

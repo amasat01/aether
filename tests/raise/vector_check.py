@@ -43,7 +43,26 @@ def vectorAlgebra(a: Vector[3], b: Vector[3], gain: Param, blended: Mutable[Vect
     entry = m.outer(a, b)[1, 2]
 
 
-TWINS = {"vectorProducts": vectorProducts, "vectorAlgebra": vectorAlgebra}
+@hawk.kernel
+def vectorTotals(a: Vector[3], b: Vector[3], total: Mutable[Scalar], gapTotal: Mutable[Scalar]):
+    total = m.sum(a)
+    gapTotal = m.sum(a - b)
+
+
+@hawk.kernel
+def vectorStores(a: Vector[3], b: Vector[3], gap: Mutable[Vector[3]], built: Mutable[Vector[3]]):
+    gap = a - b
+    built = m.vec(a[2], b[0] * 2.0, a[1] + b[1])
+
+
+@hawk.kernel
+def vectorNegations(a: Vector[3], b: Vector[3], negated: Mutable[Vector[3]], flipped: Mutable[Vector[3]]):
+    negated = -a
+    flipped = -(a - b)
+
+
+TWINS = {"vectorProducts": vectorProducts, "vectorAlgebra": vectorAlgebra, "vectorTotals": vectorTotals,
+         "vectorStores": vectorStores, "vectorNegations": vectorNegations}
 
 
 def declaration(role: str, shape: str):
@@ -100,6 +119,27 @@ def values_checks() -> list[str]:
     lines.append(verdict("vectorAlgebra built vector", blended.T, want, np.abs(want) + 1.0, "vectorAlgebra"))
     lines.append(verdict("vectorAlgebra outer entry", entry, np.einsum("ni,nj->nij", ta, tb)[:, 1, 2],
                          np.abs(ta[:, 1] * tb[:, 2]), "vectorAlgebra"))
+    # The sum of three terms differs between two orders of adding by at most two roundings of the
+    # running sum, so the bound is the ulp count of the IR times the sum of the magnitudes it adds.
+    total, gap_total = np.zeros(SIZE), np.zeros(SIZE)
+    raised("vectorTotals")(a=a, b=b, total=total, gapTotal=gap_total)
+    magnitude = np.abs(ta).sum(axis=1) + np.abs(tb).sum(axis=1)
+    lines.append(verdict("vectorTotals component sum", total, ta.sum(axis=1), magnitude, "vectorTotals"))
+    lines.append(verdict("vectorTotals sum of a difference", gap_total, (ta - tb).sum(axis=1), magnitude, "vectorTotals"))
+    # A difference and an assembled vector stored whole: each component is one rounding of a difference or a
+    # product, so the ulp count of the IR times the magnitude of the terms bounds it.
+    gap, built = np.zeros((3, SIZE)), np.zeros((3, SIZE))
+    raised("vectorStores")(a=a, b=b, gap=gap, built=built)
+    lines.append(verdict("vectorStores difference", gap.T, ta - tb, np.abs(ta) + np.abs(tb), "vectorStores"))
+    want = np.stack([ta[:, 2], tb[:, 0] * 2.0, ta[:, 1] + tb[:, 1]], axis=1)
+    lines.append(verdict("vectorStores built vector", built.T, want, np.abs(ta) + np.abs(tb) * 2.0, "vectorStores"))
+    # A negation changes only the sign bit and the difference is one rounding, so the ulp count of the IR (one
+    # operation) times the magnitude of the terms bounds both; the measured difference is zero.
+    negated, flipped = np.zeros((3, SIZE)), np.zeros((3, SIZE))
+    raised("vectorNegations")(a=a, b=b, negated=negated, flipped=flipped)
+    lines.append(verdict("vectorNegations negated vector", negated.T, -ta, np.abs(ta), "vectorNegations"))
+    lines.append(verdict("vectorNegations negated difference", flipped.T, -(ta - tb), np.abs(ta) + np.abs(tb),
+                         "vectorNegations"))
     return lines
 
 

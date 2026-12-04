@@ -96,6 +96,14 @@ public:
         return trace::Real(trace::makeOp("norm", { node() }));
     }
 
+    /** @brief The sum of the components of a vector. */
+    trace::Real sum() const
+    {
+        static_assert(
+            Rank == 1, "Item::sum: only vectors have a component sum");
+        return trace::Real(trace::makeOp("sum", { node() }));
+    }
+
     /** @brief The cross product with another 3-vector. */
     Item cross(const Item& other) const
     {
