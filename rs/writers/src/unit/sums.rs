@@ -155,8 +155,10 @@ pub fn identity_fill(op: &str, width: i64, array: &str, element: &str) -> Result
 
 /// The entry-local `hawk_ss_store(column, sum, compensation)` the row sum calls: column `k` goes to
 /// the `k`-th sink's
-/// planes at row `hawk_row`; a banded (`cells`) mode converts the accumulators on the way out. With
-/// `rows` above one, a column also names which of the folded rows it belongs to.
+/// planes at row `hawk_row`. In a banded (`cells`) mode the row of a sum holds the whole accumulator
+/// (`BandPartial`, which carries its own compensation), so that the rows are rounded once, when they
+/// are folded into the cell; a maximum or minimum leaves as a banded cell. With `rows` above one, a
+/// column also names which of the folded rows it belongs to.
 pub fn store_lambda(
     sinks: &[SumSink],
     rows: i64,
@@ -188,11 +190,14 @@ pub fn store_lambda(
     lines.push("        switch (hawk_col) {".to_string());
     for (k, sink) in sinks.iter().enumerate() {
         lines.push(format!("        case {k}: {{"));
-        lines.push(format!(
-            "            {}.data()[hawk_row] = {out};",
-            binding_name(&sink.role, 0, &sink.name)?
-        ));
-        if sink.op == "sum" || paired {
+        let plane = binding_name(&sink.role, 0, &sink.name)?;
+        let whole = cells && sink.op == "sum";
+        lines.push(if whole {
+            format!("            reinterpret_cast<aether::banded::BandPartial*>({plane}.data())[hawk_row] = hawk_s.partial();")
+        } else {
+            format!("            {plane}.data()[hawk_row] = {out};")
+        });
+        if !whole && (sink.op == "sum" || paired) {
             lines.push(format!(
                 "            {}.data()[hawk_row] = {comp};",
                 binding_name(&sink.role, 0, &format!("{}_comp", sink.name))?
@@ -216,6 +221,15 @@ mod tests {
             name: name.into(),
             element: "double".into(),
         }
+    }
+
+    #[test]
+    fn a_banded_row_of_a_sum_holds_the_whole_accumulator_and_one_of_a_maximum_a_cell() {
+        let text = store_lambda(&[sink("sum", "a")], 1, 0, true).unwrap();
+        assert!(text.contains(".data())[hawk_row] = hawk_s.partial();"));
+        assert!(!text.contains("_comp"));
+        let text = store_lambda(&[sink("max", "b")], 1, 0, true).unwrap();
+        assert!(text.contains(".data()[hawk_row] = hawk_abi::ssOut_(hawk_s);"));
     }
 
     #[test]

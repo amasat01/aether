@@ -152,10 +152,6 @@ template <int OP = 0>
 
 @QUAL@ Real ssOut_(aether::banded::Band s) { return Real(s); }
 
-@QUAL@ Real ssOut_(aether::banded::BandAccum s) { return s.toBandedReal(); }
-
-@QUAL@ Real ssComp_(aether::banded::BandAccum) { return Real{}; }
-
 __device__ __forceinline__ aether::banded::BandAccum ssShfl_(aether::banded::BandAccum v, int off)
 {
     return eagle::cuda::shflXor(0xffffffffu, v, off);
