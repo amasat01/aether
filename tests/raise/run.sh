@@ -222,6 +222,9 @@ status=$?; [ $status != 0 ] && status=0 || status=1
 for entry in sampleIndex samplePosition sampleCount Terminated sum min max mean scatter; do
     grep -q "aether::$entry cannot run in a native build" out/small_normal.log || status=1
 done
+# the automatic contract and the edge rule of a scatter element stop the same way, one message per overload
+$CXX $flags -fsyntax-only "-I$aether" -I$example/physics/include scatter_edge_normal.cpp > out/scatter_edge_normal.log 2>&1 && status=1
+[ "$(grep -c 'aether::scatter cannot run in a native build' out/scatter_edge_normal.log)" = 2 ] || status=1
 leg "the small values, built in a normal build, stop at compile time with one message each" $status
 
 if [ -n "${PYTHON:-}" ]; then
@@ -319,6 +322,19 @@ if [ -n "${PYTHON:-}" ]; then
     "$PYTHON" edge_zero_check.py > out/edge_zero_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/edge_zero_values.log)" = 2 ] \
         && [ "$(grep -c ': equal to the reference$' out/edge_zero_values.log)" = 2 ]
     leg "the zero-edge kernels: digests equal their hawk twins, built units equal their NumPy references" $?
+fi
+# A scatter that states the automatic contract, and an edge rule on the key.
+mkdir -p out/scatter_edge_driver
+$raise --entry $example/physics/scatter_edge_kernels.cpp --kernel physics::scatterAuto --kernel physics::scatterClamp \
+    --kernel physics::scatterWrap --kernel physics::scatterZero --kernel physics::scatterEdgeDefault --root $example/physics \
+    -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/scatter_edge_driver $link \
+    > out/scatter_edge_driver.log 2>&1 && [ "$(ls out/scatter_edge_driver/*.ir | wc -l | tr -d ' ')" = 5 ] && [ ! -s out/scatter_edge_driver/left.txt ]
+leg "raise driver raises the scatter kernels of the automatic contract and of the clamp, wrap and zero edge rules" $?
+
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" scatter_edge_check.py > out/scatter_edge_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/scatter_edge_values.log)" = 5 ] \
+        && [ "$(grep -c 'within the bound$' out/scatter_edge_values.log)" = 5 ]
+    leg "the scatter edge kernels: digests equal their hawk twins, built units equal np.add.at on the mapped key" $?
 fi
 # A loop whose body stores by key runs once per trip, each trip its own commit.
 mkdir -p out/loop_stores_driver

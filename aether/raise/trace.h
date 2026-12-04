@@ -38,6 +38,15 @@ struct Tape {
     rx_ctx* ctx = rx_ctx_new();
     std::vector<Var*> live;
     std::vector<rx_node> sinks;
+    /// The plane each sink commits to, sink by sink; empty for a sink that
+    /// commits to no plane.
+    std::vector<std::string> sinkPlanes;
+    /** @brief Record `sink`, which commits to the plane `plane`. */
+    void commit(rx_node sink, std::string plane = { })
+    {
+        sinks.push_back(sink);
+        sinkPlanes.push_back(std::move(plane));
+    }
     /// The finishes of the terminated masks: they close the kernel's roots,
     /// after every plane it assigns.
     std::vector<rx_node> finishes;
@@ -607,7 +616,8 @@ __attribute__((noinline)) void loop(long start, long stop, long step,
     restore(before);
     const bool stores = t.sinks.size() > sinksBefore;
     t.sinks.resize(sinksBefore); // the discovery run commits nothing
-    if (readPlain || stores) {   // one run per iteration, each at its own index
+    t.sinkPlanes.resize(sinksBefore);
+    if (readPlain || stores) { // one run per iteration, each at its own index
         Exit unrolled;
         unrolled.pass = Pass::Unroll;
         ++t.unrolledDepth;

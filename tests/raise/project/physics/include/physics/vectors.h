@@ -11,6 +11,7 @@
 #include "aether/expr/nodes/Geometric.h"
 #include "aether/expr/nodes/Product.h"
 #include "aether/index/SampleIndex.h"
+#include "aether/macros.h"
 #include "aether/raise/real.h"
 #include "aether/view/Item.h"
 #include "aether/view/View.h"

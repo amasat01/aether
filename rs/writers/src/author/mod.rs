@@ -17,11 +17,15 @@ use params::{Form, Params};
 /// The widest a line of the text may be before it wraps.
 const COLUMN_LIMIT: usize = 80;
 
+/// What precedes a kernel's name: the device annotation an author puts on a kernel meant for a
+/// device, and the function's linkage and return type.
+const SIGNATURE_HEAD: &str = "AETHER_DEVICEHOST() inline void ";
+
 /// The width of one level of indentation.
 const INDENT: usize = 4;
 
 /// The author-form function `name` for the kernel whose statements are `roots`: the includes it
-/// needs and one `inline void` function.
+/// needs and one annotated `inline void` function.
 ///
 /// # Errors
 /// A refusal naming the kernel and the construct that has no author spelling.
@@ -52,6 +56,8 @@ fn assemble(name: &str, params: &Params, mut emitter: Emitter<'_>) -> String {
             }
         }
     }
+    // every kernel is callable from a device, so the text always names the annotation's header
+    emitter.includes.insert("aether/macros.h");
     let mut text = String::new();
     if declarations.iter().any(|d| d.contains("std::int32_t")) {
         text.push_str("#include <cstdint>\n\n");
@@ -62,7 +68,7 @@ fn assemble(name: &str, params: &Params, mut emitter: Emitter<'_>) -> String {
     if emitter.wide_int {
         text.push_str("\nusing aether::Int;\n");
     }
-    text.push_str(&format!("\ninline void {name}("));
+    text.push_str(&format!("\n{SIGNATURE_HEAD}{name}("));
     text.push_str(&wrapped(name, &declarations));
     text.push_str(")\n{\n");
     for line in emitter.blocks.swap_remove(0) {
@@ -76,7 +82,7 @@ fn assemble(name: &str, params: &Params, mut emitter: Emitter<'_>) -> String {
 /// the parenthesis and packed into lines of at most the limit, indented one level.
 fn wrapped(name: &str, declarations: &[String]) -> String {
     let joined = declarations.join(", ");
-    if "inline void ".len() + name.len() + 1 + joined.len() + 2 <= COLUMN_LIMIT {
+    if SIGNATURE_HEAD.len() + name.len() + 1 + joined.len() + 2 <= COLUMN_LIMIT {
         return joined;
     }
     let mut text = String::from("\n    ");

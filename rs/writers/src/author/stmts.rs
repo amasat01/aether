@@ -11,6 +11,28 @@ fn indented(lines: Vec<String>) -> Vec<String> {
     lines.into_iter().map(|l| format!("    {l}")).collect()
 }
 
+/// Whether an add with this summation and order has a scatter spelling, which can carry an edge rule.
+fn scatters(summation: &str, order: &str) -> bool {
+    matches!(
+        (summation, order),
+        ("compensated", "any") | ("auto", "lane") | ("auto", "any")
+    )
+}
+
+/// The element of a scatter into `name` at `place`: the contract is named only when it is not the
+/// default, the edge rule only when the key is checked.
+fn scatter_slot(name: &str, contract: Option<&str>, place: &str, edge: &str) -> String {
+    let target = match contract {
+        Some(word) => format!("aether::scatter({name}, aether::contract::{word})"),
+        None => format!("aether::scatter({name})"),
+    };
+    if edge == "unchecked" {
+        format!("{target}[{place}]")
+    } else {
+        format!("{target}.at({place}, aether::edge::{edge})")
+    }
+}
+
 impl Emitter<'_> {
     /// Writes the statements of the roots, in the order the kernel states them.
     pub fn roots(&mut self, roots: &[u32]) -> Result<(), Refusal> {
@@ -163,9 +185,11 @@ impl Emitter<'_> {
         let (op, summation) = (self.g.text(node, "op")?, self.g.text(node, "summation")?);
         let order = self.g.text(node, "order")?;
         let returns_old = door::field_flag(self.g.ctx, node, "returns_old")?.unwrap_or(false);
+        let edge = self.g.text(node, "edge")?;
         let unusual = self.g.text(node, "conflict")? != "unique"
-            || self.g.text(node, "edge")? != "unchecked"
-            || door::field_scalar(self.g.ctx, node, "reduced")? != Scalar::Absent;
+            || door::field_scalar(self.g.ctx, node, "reduced")? != Scalar::Absent
+            || (edge != "unchecked"
+                && !(op == "add" && !returns_old && scatters(&summation, &order)));
         if unusual {
             return Err(self.g.refuse(format!(
                 "the update of {name} with a conflict, edge or reduction rule"
@@ -190,12 +214,27 @@ impl Emitter<'_> {
                 ("add", "plain", "any", false) => format!("{slot} += {}", texts[0]),
                 ("add", "compensated", "any", false) => {
                     self.includes.insert("aether/accum/Scatter.h");
-                    format!("aether::scatter({name})[{place}] += {}", texts[0])
+                    format!(
+                        "{} += {}",
+                        scatter_slot(&name, None, &place, &edge),
+                        texts[0]
+                    )
                 }
                 ("add", "auto", "lane", false) => {
                     self.includes.insert("aether/accum/Scatter.h");
+                    let contract = Some("ordered");
                     format!(
-                        "aether::scatter({name}, aether::contract::ordered)[{place}] += {}",
+                        "{} += {}",
+                        scatter_slot(&name, contract, &place, &edge),
+                        texts[0]
+                    )
+                }
+                ("add", "auto", "any", false) => {
+                    self.includes.insert("aether/accum/Scatter.h");
+                    let contract = Some("automatic");
+                    format!(
+                        "{} += {}",
+                        scatter_slot(&name, contract, &place, &edge),
                         texts[0]
                     )
                 }

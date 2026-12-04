@@ -209,6 +209,7 @@ std::string record(
     run()           = Run{ };
     groups::state() = groups::State{ };
     tape().sinks.clear();
+    tape().sinkPlanes.clear();
     tape().finishes.clear();
     std::tuple<A...> args
         = arguments<A...>(params, std::index_sequence_for<A...>{ });
@@ -236,19 +237,24 @@ std::string record(
             roots.push_back(root);
         roots = { groups::build(roots) };
     } else {
-        // The updates come first, in the author's order; the planes assigned
-        // follow in the order of the parameters, the order hawk lists them in.
+        // Every sink is listed under the parameter it commits to, an update
+        // by key and an assigned plane alike, in the order of the parameters;
+        // the updates of one parameter keep the author's order. This is the
+        // order hawk lists the sinks of a kernel in, so the two digests agree.
         const auto position = [&](const std::string& name) {
             return std::find_if(params.begin(), params.end(),
                        [&](const Param& p) { return name == p.name; })
                 - params.begin();
         };
-        std::stable_sort(assigned.begin(), assigned.end(),
-            [&](const auto& a, const auto& b) {
-                return position(a.first) < position(b.first);
-            });
-        roots = tape().sinks;
+        std::vector<std::pair<std::ptrdiff_t, rx_node>> placed;
+        for (std::size_t at = 0; at < tape().sinks.size(); ++at)
+            placed.emplace_back(
+                position(tape().sinkPlanes[at]), tape().sinks[at]);
         for (const auto& [plane, root] : assigned)
+            placed.emplace_back(position(plane), root);
+        std::stable_sort(placed.begin(), placed.end(),
+            [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (const auto& [at, root] : placed)
             roots.push_back(root);
     }
     roots.insert(roots.end(), tape().finishes.begin(), tape().finishes.end());

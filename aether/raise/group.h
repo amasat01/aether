@@ -172,7 +172,7 @@ struct ScratchPlane {
     void store(rx_node place, rx_node value) const
     {
         requireTopLevel("a store into a scratch plane");
-        tape().sinks.push_back(makeNew("Update",
+        tape().commit(makeNew("Update",
             "(('name', '" + name
                 + "'), ('value', #0), ('indices', (#1, )), "
                   "('op', 'store'), ('summation', 'auto'), ('role', "
@@ -260,7 +260,7 @@ public:
     void barrier() const
     {
         trace::groups::requireTopLevel("a barrier");
-        trace::tape().sinks.push_back(trace::makeNew("Barrier", "()"));
+        trace::tape().commit(trace::makeNew("Barrier", "()"));
     }
 
     /** @brief Declares the scratch plane `name`; `T` is `Real` or `Int`. */

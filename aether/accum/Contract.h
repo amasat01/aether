@@ -10,8 +10,9 @@
  *
  * `contract::ordered` adds in sample order, so that the bits of the result do
  * not depend on the launch; `contract::compensated` keeps the rounding error of
- * each addition and adds it back. A sum or a scatter named with no contract
- * leaves the choice to the target.
+ * each addition and adds it back; `contract::automatic` states no rule, so the
+ * build chooses. A sum or a scatter named with no contract adds compensated for
+ * a scatter and leaves the choice to the target for a sum.
  */
 
 namespace aether::contract {
@@ -24,5 +25,10 @@ inline constexpr Ordered ordered{ };
  * addition along. */
 struct Compensated { };
 inline constexpr Compensated compensated{ };
+
+/** @brief Tag of a scatter that states no rule: the build chooses how the adds
+ * that meet at one key combine. */
+struct Automatic { };
+inline constexpr Automatic automatic{ };
 
 } // namespace aether::contract

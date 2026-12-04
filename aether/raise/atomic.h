@@ -55,7 +55,7 @@ rx_node record(const trace::planes::Slot<V>& slot, const char* op,
             + summation + "'), ('order', 'any'), ('returns_old', "
             + (returnsOld ? "True" : "False")
             + "), ('reduced', None), ('edge', 'unchecked'), ('axes', ()))");
-    trace::tape().sinks.push_back(node);
+    trace::tape().commit(node, plane.name);
     return node;
 }
 

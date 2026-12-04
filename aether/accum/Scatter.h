@@ -11,7 +11,9 @@
  *     aether::scatter(bins, aether::contract::ordered)[key] += v;
  *
  * Many samples may share a key. Named with no contract the adds are
- * compensated; `contract::ordered` adds each key's values in sample order. What
+ * compensated; `contract::ordered` adds each key's values in sample order and
+ * `contract::automatic` leaves the choice to the build. An element is also
+ * named with an edge rule, `.at(key, aether::edge::clamp)`, as a read is. What
  * a scatter means is stated by the IR a kernel is raised into; a single call
  * has no other samples to meet at a key, so every entry stops a native build
  * with the one message of `aether/raise/refusal.h`. The trace arm replaces this
@@ -21,6 +23,7 @@
 #include "aether/accum/Contract.h"
 #include "aether/raise/real.h"
 #include "aether/raise/refusal.h"
+#include "aether/view/Edge.h"
 
 namespace aether::detail {
 
@@ -33,6 +36,9 @@ struct ScatterElement {
 /** @brief What `scatter(...)` gives: the plane, to be indexed by key. */
 struct ScatterTarget {
     ScatterElement operator[](const Int&) const;
+    /** @brief The element at `key` under the edge rule `rule` (`edge::clamp`,
+     * `wrap`, `zero`). */
+    ScatterElement at(const Int&, std::size_t (*rule)(int, std::size_t)) const;
 };
 
 } // namespace aether::detail
@@ -61,6 +67,16 @@ detail::ScatterTarget scatter(const Plane&, contract::Ordered)
  * no contract is named. */
 template<class Plane>
 detail::ScatterTarget scatter(const Plane&, contract::Compensated)
+{
+    static_assert(
+        detail::notRunnable<Plane>, AETHER_NOT_RUNNABLE("aether::scatter"));
+    return detail::refusedValue<detail::ScatterTarget>();
+}
+
+/** @brief The plane `plane`, to add into by key with the rule left to the
+ * build. */
+template<class Plane>
+detail::ScatterTarget scatter(const Plane&, contract::Automatic)
 {
     static_assert(
         detail::notRunnable<Plane>, AETHER_NOT_RUNNABLE("aether::scatter"));

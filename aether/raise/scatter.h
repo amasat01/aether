@@ -12,7 +12,8 @@
  *
  * With no contract, or `contract::compensated`, the add is a compensated sum
  * in no fixed order; `contract::ordered` states the sample order and leaves the
- * summation to the target.
+ * summation to the target; `contract::automatic` states neither. `.at(key,
+ * rule)` names the edge rule of the element, as a read does.
  */
 
 #include "aether/accum/Contract.h"
@@ -24,19 +25,20 @@ namespace aether::trace::planes {
 /** @brief `scatter(plane, contract)[key]`: the element that `+=` adds into. */
 class ScatterElement {
 public:
-    ScatterElement(
-        ViewPlane& plane, rx_node key, const char* summation, const char* order)
+    ScatterElement(ViewPlane& plane, rx_node key, const char* summation,
+        const char* order, const char* edge)
         : plane_(plane)
         , key_(key)
         , summation_(summation)
         , order_(order)
+        , edge_(edge)
     {
     }
 
     /** @brief Adds `value` into the element. */
     ScatterElement& operator+=(const Real& value)
     {
-        plane_.accumulate(value.node(), key_, summation_, order_);
+        plane_.accumulate(value.node(), key_, summation_, order_, edge_);
         return *this;
     }
 
@@ -45,6 +47,7 @@ private:
     rx_node key_;
     const char* summation_;
     const char* order_;
+    const char* edge_;
 };
 
 /** @brief `scatter(plane, contract)`: the plane, to be indexed by key. */
@@ -60,7 +63,15 @@ public:
     /** @brief The element at `key`. */
     ScatterElement operator[](const Int& key) const
     {
-        return { plane_, key.node(), summation_, order_ };
+        return { plane_, key.node(), summation_, order_, "unchecked" };
+    }
+
+    /** @brief The element at `key` under the edge rule `rule`
+     * (`aether::edge::clamp`, `wrap`, `zero`). */
+    ScatterElement at(
+        const Int& key, std::size_t (*rule)(int, std::size_t)) const
+    {
+        return { plane_, key.node(), summation_, order_, edgeName(rule) };
     }
 
 private:
@@ -93,6 +104,14 @@ template<class Plane>
 trace::planes::ScatterTarget scatter(const Plane& plane, contract::Compensated)
 {
     return { plane.plane(), "compensated", "any" };
+}
+
+/** @brief The plane `plane`, to add into by key with the rule left to the
+ * build. */
+template<class Plane>
+trace::planes::ScatterTarget scatter(const Plane& plane, contract::Automatic)
+{
+    return { plane.plane(), "auto", "any" };
 }
 
 } // namespace aether

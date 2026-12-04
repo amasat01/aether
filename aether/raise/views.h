@@ -351,7 +351,7 @@ struct ViewPlane {
      */
     rx_node update(const std::string& target, const char* op,
         const char* summation, rx_node value_, rx_node index,
-        const char* order = "any") const
+        const char* order = "any", const char* edge = "unchecked") const
     {
         return makeNode("Update", dtype, { value_, index },
             std::string(
@@ -360,8 +360,8 @@ struct ViewPlane {
                 + "'), ('conflict', 'unique'), ('summation', '" + summation
                 + "'), ('order', '" + order
                 + "'), ('returns_old', False), ('reduced', "
-                  "None), "
-                  "('edge', 'unchecked'), ('axes', ()))");
+                  "None), ('edge', '"
+                + std::string(edge) + "'), ('axes', ()))");
     }
 
     void scatter(rx_node value_, rx_node index)
@@ -369,19 +369,20 @@ struct ViewPlane {
         requireWritable("stores to");
         requireUnconditional("a store at a computed index");
         computedStore = true;
-        tape().sinks.push_back(update(name, "store", "auto", value_, index));
+        tape().commit(update(name, "store", "auto", value_, index), name);
     }
 
     /** @brief The accumulate of `value_` into the plane at `index` under the
      * summation and the order a contract states. */
     void accumulate(rx_node value_, rx_node index,
-        const char* summation = "plain", const char* order = "any")
+        const char* summation = "plain", const char* order = "any",
+        const char* edge = "unchecked")
     {
         requireWritable("accumulates into");
         requireUnconditional("an accumulate at a computed index");
         computedAccum = true;
-        tape().sinks.push_back(
-            update(name, "add", summation, value_, index, order));
+        tape().commit(
+            update(name, "add", summation, value_, index, order, edge), name);
         if (std::string(summation) == "compensated" && !compensated) {
             compensated  = true;
             companionKey = index;
