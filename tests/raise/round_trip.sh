@@ -83,6 +83,14 @@ if value_row factor_check.py "luSolve2 luSolve3 luSolve4 choleskySolve2 cholesky
     echo "VALUE factorisation kernels on the second IR: equal to their references (factor_check.py)"
 else value_red=$((value_red + 1)); echo "VALUE factorisation kernels on the second IR: RED (see $trips/value_factor_check/values.log)"; fi
 
+if value_row lane_sum_check.py "rowShares rowCentred rowCompensated columnShares columnOrdered" 10; then
+    echo "VALUE sums and means over some axes on the second IR: equal to their references (lane_sum_check.py)"
+else value_red=$((value_red + 1)); echo "VALUE sums and means over some axes on the second IR: RED (see $trips/value_lane_sum_check/values.log)"; fi
+
+if value_row scatter_edge_check.py "scatterAuto scatterClamp scatterWrap scatterZero scatterEdgeDefault orderedMin orderedMax" 7; then
+    echo "VALUE scatter and ordered fold kernels on the second IR: equal to their references (scatter_edge_check.py)"
+else value_red=$((value_red + 1)); echo "VALUE scatter and ordered fold kernels on the second IR: RED (see $trips/value_scatter_edge_check/values.log)"; fi
+
 # hawk's derivatives of the factorisation kernels (the LU solve's reverse, the Cholesky solve's and the triangular
 # solves' reverse and forward) are written back by the writers, built natively and checked against hawk's run and NumPy.
 mkdir -p "$trips/derivative"

@@ -10,6 +10,7 @@ use std::ffi::c_char;
 extern "C" {
     fn rx_ctx_new() -> *mut RxCtx;
     fn rx_ctx_free(ctx: *mut RxCtx);
+    fn rw_declare_kinds(ctx: *mut RxCtx) -> i32;
     fn rx_load(
         ctx: *mut RxCtx,
         text: *const c_char,
@@ -29,6 +30,12 @@ fn main() {
     let dump = std::fs::read_to_string(file).expect("the dump file is readable");
     // SAFETY: the context is made here, used only through the calls below and freed at the end.
     let ctx = unsafe { rx_ctx_new() };
+    // SAFETY: the context is live; the wing kinds (a sum in lane order is one) are declared before the load.
+    assert_eq!(
+        unsafe { rw_declare_kinds(ctx) },
+        0,
+        "the wing kinds are declared"
+    );
     let mut roots = vec![0u32; 64];
     let mut count = 0usize;
     // SAFETY: the text and the root buffer are valid for the lengths given.

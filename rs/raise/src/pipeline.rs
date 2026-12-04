@@ -139,6 +139,7 @@ fn arm_includes(req: &Request) -> Vec<String> {
         format!("-I{}", req.trace_include.join("aether/raise/arm").display()),
         format!("-I{}", req.trace_include.display()),
         format!("-I{}", req.ir.join("rs/ir/include").display()),
+        format!("-I{}", req.ir.join("rs/wings/include").display()),
     ]
 }
 
@@ -504,12 +505,15 @@ pub fn syntax_gate(req: &Request, flags: &[String], main: &Path, left: &[Left]) 
 pub fn build_and_run(req: &Request, flags: &[String], main: &Path) -> Res<String> {
     let binary = req.out.join("raise_bin");
     let lib = req.ir.join("target/release/libraptor_ir.a");
-    let (main, lib, binary_text) = (
+    let wings = req.ir.join("target/release/libraptor_wings.a");
+    let (main, lib, wings, binary_text) = (
         main.display().to_string(),
         lib.display().to_string(),
+        wings.display().to_string(),
         binary.display().to_string(),
     );
-    let mut arguments = vec!["-O1", main.as_str(), lib.as_str()];
+    // The wings archive declares the kinds the trace arm records; it calls the IR archive, which follows it.
+    let mut arguments = vec!["-O1", main.as_str(), wings.as_str(), lib.as_str()];
     arguments.extend(req.link.iter().map(String::as_str));
     arguments.extend(["-o", binary_text.as_str()]);
     let output = compiler(req, flags, &arguments)?;
@@ -517,7 +521,7 @@ pub fn build_and_run(req: &Request, flags: &[String], main: &Path) -> Res<String
         let first = first_error(&String::from_utf8_lossy(&output.stderr));
         return Err(RaiseError::new(
             "build",
-            format!("{first}; the IR library at {lib} must be built"),
+            format!("{first}; the IR libraries at {lib} and {wings} must be built"),
         ));
     }
     let run = Command::new(&binary)

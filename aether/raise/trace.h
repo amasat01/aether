@@ -28,15 +28,29 @@
 
 #include "raptor_ir.h"
 #include "raptor_ir_front.h"
+#include "raptor_wings_front.h"
 
 namespace aether::trace {
 
 class Var;
 
+/** @brief A new IR context that declares, besides the core classes, the
+ * wing kinds a front end records (a sum in lane order is one of them). */
+inline rx_ctx* newContext()
+{
+    rx_ctx* c = rx_ctx_new();
+    if (rw_declare_kinds(c) != 0) {
+        std::fprintf(
+            stderr, "trace arm: the wing kinds could not be declared\n");
+        std::abort();
+    }
+    return c;
+}
+
 /** @brief The state of one raise: the IR context, the traced variables alive
  * now, the sinks made so far. */
 struct Tape {
-    rx_ctx* ctx = rx_ctx_new();
+    rx_ctx* ctx = newContext();
     std::vector<Var*> live;
     std::vector<rx_node> sinks;
     /// The plane each sink commits to, sink by sink; empty for a sink that

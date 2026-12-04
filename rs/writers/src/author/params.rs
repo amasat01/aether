@@ -158,7 +158,7 @@ fn params_of(g: &Graph<'_>, node: u32) -> Result<Vec<Param>, Refusal> {
             one(g.text(node, "name")?, Form::Updated(element))
         }
         "Finish" => one(g.text(node, "name")?, Form::Terminated),
-        "Group" => {
+        "Group" | "ReduceSamples" | "BlockSum" => {
             let grid = door::field_axes(g.ctx, node, "grid")?;
             Ok(grid
                 .into_iter()

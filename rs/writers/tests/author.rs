@@ -309,24 +309,76 @@ fn a_choice_between_a_vector_and_a_splat_is_written_with_the_items_factory_and_a
     }
 }
 
-#[test]
-fn a_sum_over_the_samples_by_key_is_refused_by_name_for_the_axes_the_ir_does_not_state() {
+/// `y = reduction`, the reduction over the samples of `a` keyed by `row` of a grid of `row` and a
+/// four-wide `col`, with the value and the kept axes given.
+fn keyed_sum_text(value_of: impl Fn(&Graph, u32) -> u32, contract: &str) -> String {
     let g = Graph::new();
     let key = g.make("Const", "i32", &[], "(('literal', 1),)");
     let count = g.make("Const", "i32", &[], "(('literal', 4),)");
+    let value = value_of(&g, g.plane("a"));
     let sum = g.make(
         "ReduceSamples",
         "f64",
-        &[g.plane("a")],
-        &format!("(('op', 'sum'), ('key', #{key}), ('count', #{count}), ('contract', 'auto'), ('kept', (('row', None),)))"),
+        &[value],
+        &format!("(('op', 'sum'), ('key', #{key}), ('count', #{count}), ('contract', '{contract}'), ('kept', (('row', None),)), ('grid', (('row', None), ('col', 4))))"),
     );
-    let why = kernel_text(g.0, &[g.store(sum)], "k").unwrap_err();
-    assert_eq!(why.kind, RefusalKind::NotWritten);
+    kernel_text(g.0, &[g.store(sum)], "k").unwrap()
+}
+
+#[test]
+fn a_sum_over_the_samples_by_key_is_written_over_the_launch_axes_its_grid_states_and_its_kept_axes_do_not(
+) {
+    let text = keyed_sum_text(|_, a| a, "auto");
+    for line in [
+        "aether::Axis<aether::dyn> row",
+        "aether::Axis<4> col",
+        "    y = aether::sum(a, aether::over(col));",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+    let text = keyed_sum_text(|_, a| a, "compensated");
     assert!(
-        why.reason.contains("kernel k")
-            && why.reason.contains("a reduction over the samples by key")
-            && why.reason.contains("launch axes"),
-        "{}",
-        why.reason
+        text.contains("aether::sum(a, aether::over(col), aether::contract::compensated)"),
+        "{text}"
     );
+}
+
+#[test]
+fn a_keyed_sum_of_a_value_over_the_literal_count_of_the_summed_lanes_is_written_as_the_mean() {
+    let text = keyed_sum_text(
+        |g, a| {
+            let lanes = g.make("Const", "f64", &[], "(('literal', 4.0),)");
+            g.op("div", &[a, lanes])
+        },
+        "auto",
+    );
+    assert!(
+        text.contains("    y = aether::mean(a, aether::over(col));"),
+        "{text}"
+    );
+}
+
+/// The text of a kernel that folds `a` into `bins` by the key 3 with the operation `op`, under the order.
+fn fold_text(op: &str, order: &str) -> Result<String, aether_writers::Refusal> {
+    let g = Graph::new();
+    let key = g.make("Const", "i32", &[], "(('literal', 3),)");
+    let fields = format!("(('kind', 'update'), ('role', 'plane_out'), ('name', 'bins'), ('op', '{op}'), ('conflict', 'unique'), ('summation', 'auto'), ('order', '{order}'), ('returns_old', False), ('reduced', None), ('edge', 'unchecked'), ('axes', ()))");
+    let fold = g.make("Update", "f64", &[g.plane("a"), key], &fields);
+    kernel_text(g.0, &[fold], "k")
+}
+
+#[test]
+fn an_update_that_folds_a_minimum_or_a_maximum_in_lane_order_is_written_as_the_ordered_scatter_fold(
+) {
+    for op in ["min", "max"] {
+        let text = fold_text(op, "lane").unwrap();
+        let line = format!("aether::scatter(bins, aether::contract::ordered)[3].{op}(a);");
+        assert!(text.contains(&line), "{line}\n{text}");
+    }
+}
+
+#[test]
+fn an_update_that_folds_a_minimum_in_no_order_keeps_the_atomic_spelling() {
+    let text = fold_text("min", "any").unwrap();
+    assert!(text.contains("aether::accum::atomic::minAt("), "{text}");
 }

@@ -393,6 +393,18 @@ struct ViewPlane {
         }
     }
 
+    /** @brief The fold of `value_` into the plane at `index` by `op` (`min` or
+     * `max`), in the order a contract states. */
+    void fold(rx_node value_, rx_node index, const char* op, const char* order,
+        const char* edge)
+    {
+        requireWritable("folds into");
+        requireUnconditional("a fold at a computed index");
+        computedAccum = true;
+        tape().commit(
+            update(name, op, "auto", value_, index, order, edge), name);
+    }
+
     /** @brief The zero commit into the companion plane of a compensated add,
      * at the key of its first add, or `kNone`. The correction of each add lands
      * in the companion plane; the commit binds the plane, once, after the

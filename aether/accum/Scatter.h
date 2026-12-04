@@ -9,6 +9,12 @@
  * how the adds that meet at one key combine.
  *
  *     aether::scatter(bins, aether::contract::ordered)[key] += v;
+ *     aether::scatter(bins, aether::contract::ordered)[key].min(v);
+ *
+ * `.min` and `.max` fold the values that meet at a key into the plane's
+ * element, in sample order; the contract must be `ordered` (the unordered fold
+ * is `aether::accum::atomic::minAt` and `maxAt`). The winner of each element is
+ * read from the bound plan, not in the kernel body.
  *
  * Many samples may share a key. Named with no contract the adds are
  * compensated; `contract::ordered` adds each key's values in sample order and
@@ -31,6 +37,8 @@ namespace aether::detail {
  * Declared only: the entry that returns it has stopped the build. */
 struct ScatterElement {
     ScatterElement& operator+=(const Real&);
+    ScatterElement& min(const Real&);
+    ScatterElement& max(const Real&);
 };
 
 /** @brief What `scatter(...)` gives: the plane, to be indexed by key. */

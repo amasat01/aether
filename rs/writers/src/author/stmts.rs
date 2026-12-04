@@ -237,6 +237,11 @@ impl Emitter<'_> {
                         texts[0]
                     )
                 }
+                ("min" | "max", "auto", "lane", false) => {
+                    self.includes.insert("aether/accum/Scatter.h");
+                    let element = scatter_slot(&name, Some("ordered"), &place, &edge);
+                    format!("{element}.{op}({})", texts[0])
+                }
                 ("add", "plain", "any", true) => self.atomic_call(&atomic("fetchAddAt"), &texts),
                 ("min", "auto", "any", false) => self.atomic_call(&atomic("minAt"), &texts),
                 ("max", "auto", "any", false) => self.atomic_call(&atomic("maxAt"), &texts),

@@ -2,7 +2,7 @@
 # Raise: kernel bodies written in native C++ are raised to the IR and compared.
 #
 # needs   CXX        a C++20 compiler
-#         RAPTOR_IR  a raptor checkout holding rs/ir/include and a built target/release/libraptor_ir.a
+#         RAPTOR_IR  a raptor checkout holding rs/ir/include, rs/wings/include and the built target/release libraptor_ir.a and libraptor_wings.a
 #         cargo      for the statement reader and the raise driver
 # option  PYTHON     an interpreter that imports hawk with a cpu backend: adds the build-and-run legs
 #         LDLIBS     extra link libraries for the trace arm
@@ -17,8 +17,8 @@ rs=$aether/rs
 raise=$rs/raise/target/release/raise
 reader=$rs/reader/target/release/aether_reader
 arm=$aether/aether/raise/arm
-ir="-I$RAPTOR_IR/rs/ir/include"
-lib="$RAPTOR_IR/target/release/libraptor_ir.a ${LDLIBS:-}"
+ir="-I$RAPTOR_IR/rs/ir/include -I$RAPTOR_IR/rs/wings/include"
+lib="$RAPTOR_IR/target/release/libraptor_wings.a $RAPTOR_IR/target/release/libraptor_ir.a ${LDLIBS:-}"
 flags="-std=c++20 -O1 -Wall -Wextra"
 red=0
 leg() { if [ "$2" = 0 ]; then echo "LEG $1: PASS"; else echo "LEG $1: RED"; red=$((red + 1)); fi; }
@@ -222,9 +222,9 @@ status=$?; [ $status != 0 ] && status=0 || status=1
 for entry in sampleIndex samplePosition sampleCount Terminated sum min max mean scatter; do
     grep -q "aether::$entry cannot run in a native build" out/small_normal.log || status=1
 done
-# the automatic contract and the edge rule of a scatter element stop the same way, one message per overload
+# the automatic contract, the edge rule and the ordered fold of a scatter element stop the same way, one message per overload
 $CXX $flags -fsyntax-only "-I$aether" -I$example/physics/include scatter_edge_normal.cpp > out/scatter_edge_normal.log 2>&1 && status=1
-[ "$(grep -c 'aether::scatter cannot run in a native build' out/scatter_edge_normal.log)" = 2 ] || status=1
+[ "$(grep -c 'aether::scatter cannot run in a native build' out/scatter_edge_normal.log)" = 3 ] || status=1
 leg "the small values, built in a normal build, stop at compile time with one message each" $status
 
 if [ -n "${PYTHON:-}" ]; then
@@ -323,18 +323,20 @@ if [ -n "${PYTHON:-}" ]; then
         && [ "$(grep -c ': equal to the reference$' out/edge_zero_values.log)" = 2 ]
     leg "the zero-edge kernels: digests equal their hawk twins, built units equal their NumPy references" $?
 fi
-# A scatter that states the automatic contract, and an edge rule on the key.
+# A scatter that states the automatic contract, an edge rule on the key, and a fold by key in sample order.
 mkdir -p out/scatter_edge_driver
 $raise --entry $example/physics/scatter_edge_kernels.cpp --kernel physics::scatterAuto --kernel physics::scatterClamp \
-    --kernel physics::scatterWrap --kernel physics::scatterZero --kernel physics::scatterEdgeDefault --root $example/physics \
+    --kernel physics::scatterWrap --kernel physics::scatterZero --kernel physics::scatterEdgeDefault \
+    --kernel physics::orderedMin --kernel physics::orderedMax --root $example/physics \
     -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/scatter_edge_driver $link \
-    > out/scatter_edge_driver.log 2>&1 && [ "$(ls out/scatter_edge_driver/*.ir | wc -l | tr -d ' ')" = 5 ] && [ ! -s out/scatter_edge_driver/left.txt ]
-leg "raise driver raises the scatter kernels of the automatic contract and of the clamp, wrap and zero edge rules" $?
+    > out/scatter_edge_driver.log 2>&1 && [ "$(ls out/scatter_edge_driver/*.ir | wc -l | tr -d ' ')" = 7 ] && [ ! -s out/scatter_edge_driver/left.txt ]
+leg "raise driver raises the scatter kernels of the automatic contract, of the clamp, wrap and zero edge rules and of the ordered minimum and maximum" $?
 
 if [ -n "${PYTHON:-}" ]; then
-    "$PYTHON" scatter_edge_check.py > out/scatter_edge_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/scatter_edge_values.log)" = 5 ] \
-        && [ "$(grep -c 'within the bound$' out/scatter_edge_values.log)" = 5 ]
-    leg "the scatter edge kernels: digests equal their hawk twins, built units equal np.add.at on the mapped key" $?
+    "$PYTHON" scatter_edge_check.py > out/scatter_edge_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/scatter_edge_values.log)" = 7 ] \
+        && [ "$(grep -c 'within the bound$' out/scatter_edge_values.log)" = 5 ] \
+        && [ "$(grep -c ': equal to the reference$' out/scatter_edge_values.log)" = 2 ]
+    leg "the scatter kernels: digests equal their hawk twins, the edge kernels equal np.add.at on the mapped key, the ordered folds equal np.minimum.at and np.maximum.at" $?
 fi
 # A loop whose body stores by key runs once per trip, each trip its own commit.
 mkdir -p out/loop_stores_driver
@@ -384,21 +386,18 @@ if [ -n "${PYTHON:-}" ]; then
     leg "the vector negation kernel run natively equals NumPy" $?
 fi
 # Sums and means over the lanes along some axes, read back per lane: raised with the key and the count the lane
-# coordinates give; in lane order the sum is an element the trace arm's context does not declare, refused by name.
-mkdir -p out/lane_sums_driver out/lane_sums_ordered
+# coordinates give; the sum in lane order is a wing kind, which the trace arm's context declares as hawk's does.
+mkdir -p out/lane_sums_driver
 $raise --entry $example/physics/lane_sum_kernels.cpp --kernel physics::rowShares --kernel physics::rowCentred --kernel physics::rowCompensated \
-    --kernel physics::columnShares --root $example/physics -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" \
-    --out out/lane_sums_driver $link > out/lane_sums_driver.log 2>&1 && [ "$(ls out/lane_sums_driver/*.ir | wc -l | tr -d ' ')" = 4 ] \
+    --kernel physics::columnShares --kernel physics::columnOrdered --root $example/physics -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" \
+    --out out/lane_sums_driver $link > out/lane_sums_driver.log 2>&1 && [ "$(ls out/lane_sums_driver/*.ir | wc -l | tr -d ' ')" = 5 ] \
     && [ ! -s out/lane_sums_driver/left.txt ]
-leg "raise driver raises the sums and the mean over some axes (kept row or kept column, auto and compensated contracts)" $?
-$raise --entry $example/physics/lane_sum_kernels.cpp --kernel physics::columnOrdered --root $example/physics -I $example/physics/include \
-    --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/lane_sums_ordered $link > out/lane_sums_ordered.log 2>&1
-[ $? != 0 ] && grep -q 'BlockSum: unknown class' out/lane_sums_ordered.log
-leg "a sum over some axes in lane order is refused by name: the trace arm's context does not declare BlockSum" $?
+leg "raise driver raises the sums and the mean over some axes (kept row or kept column, auto, compensated and ordered contracts)" $?
 if [ -n "${PYTHON:-}" ]; then
-    "$PYTHON" lane_sum_check.py > out/lane_sum_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/lane_sum_values.log)" = 4 ] \
-        && [ "$(grep -c 'within the bound$' out/lane_sum_values.log)" = 4 ]
-    leg "the four kernels over some axes: digests equal their hawk twins, built units within their bound of NumPy" $?
+    "$PYTHON" lane_sum_check.py > out/lane_sum_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/lane_sum_values.log)" = 5 ] \
+        && [ "$(grep -c '^grid .* equal True$' out/lane_sum_values.log)" = 5 ] \
+        && [ "$(grep -c 'within the bound$' out/lane_sum_values.log)" = 5 ]
+    leg "the five kernels over some axes: digests and launch grids equal their hawk twins, built units within their bound of NumPy" $?
 fi
 # Matrices: the product with a vector, the product of two matrices, the transpose and the component-wise product.
 $CXX $flags -DAETHER_CPP_MODE -fsyntax-only "-I$aether" -I$example/physics/include $example/physics/matrix_kernels.cpp > out/matrices_normal.log 2>&1

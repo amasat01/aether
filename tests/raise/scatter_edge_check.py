@@ -1,10 +1,11 @@
-"""The scatter kernels of the automatic contract and of the edge rules, raised by the driver,
-against hawk. Hawk states a keyed add as compensated, ordered or plain, so each twin is a hawk
+"""The scatter kernels of the automatic contract, of the edge rules and of the ordered minimum and maximum,
+raised by the driver, against hawk. Hawk states a keyed add as compensated, ordered or plain, so each twin is a hawk
 scatter whose Update is restated with the summation and the edge rule the C++ spells, through the
 IR call hawk's own derivatives use. The built units are checked on random keys, some outside the
 plane, against `np.add.at` on the key the rule maps to (the oracle); a bin may differ by one
 rounding per add that meets there, so the bound is the number of samples times epsilon times the
-sum of magnitudes."""
+sum of magnitudes. A fold is exact (a minimum or a maximum is one of the values), so a built unit must equal
+`np.minimum.at` or `np.maximum.at` from the plane's starting value."""
 import pathlib
 
 import numpy as np
@@ -31,6 +32,16 @@ def compensated(key: hawk.Index, value: hawk.Scalar, bins: hawk.WideOut[hawk.Sca
     hawk.scatter(bins)[key] += value
 
 
+@hawk.kernel
+def orderedMin(key: hawk.Index, value: hawk.Scalar, bins: hawk.WideOut[hawk.Scalar]):
+    hawk.scatter(bins, contract="ordered")[key].min(value)
+
+
+@hawk.kernel
+def orderedMax(key: hawk.Index, value: hawk.Scalar, bins: hawk.WideOut[hawk.Scalar]):
+    hawk.scatter(bins, contract="ordered")[key].max(value)
+
+
 def twin(base: Kernel, summation: str, edge: str) -> Kernel:
     """`base` with the Update of `bins` restated: the summation, no stated order, and the edge rule.
     The companion plane of a compensated add keeps the update it has."""
@@ -52,6 +63,23 @@ TWINS = {"scatterAuto": twin(plain, "auto", "unchecked"), "scatterClamp": twin(p
 #: The bin each rule maps a key to; None drops the add.
 MAPS = {"scatterClamp": lambda k: np.clip(k, 0, LENGTH - 1), "scatterEdgeDefault": lambda k: np.clip(k, 0, LENGTH - 1),
         "scatterWrap": lambda k: k % LENGTH, "scatterZero": lambda k: np.where((k >= 0) & (k < LENGTH), k, -1)}
+
+
+FOLDS = {"orderedMin": (orderedMin, np.minimum, np.inf), "orderedMax": (orderedMax, np.maximum, -np.inf)}
+
+
+def fold_checks() -> list[str]:
+    """The built ordered folds on random keys inside the plane, against `np.minimum.at` and `np.maximum.at`."""
+    lines = []
+    value = RNG.normal(size=SIZE)
+    key = RNG.integers(0, LENGTH, SIZE, dtype=np.int32)
+    for name, (_, ufunc, start) in FOLDS.items():
+        bins = np.full(LENGTH, start)
+        common.raised(out, name)(key=key, value=value, bins=bins)
+        want = np.full(LENGTH, start)
+        ufunc.at(want, key, value)
+        lines.append(f"{name}: {'equal to' if np.array_equal(bins, want) else 'DIFFERENT from'} the reference")
+    return lines
 
 
 def values_checks() -> list[str]:
@@ -76,4 +104,6 @@ def values_checks() -> list[str]:
 if __name__ == "__main__":
     for name, kernel in TWINS.items():
         print(common.digest_line(out, name, kernel))
-    print("\n".join(values_checks()))
+    for name, (kernel, _, _) in FOLDS.items():
+        print(common.digest_line(out, name, kernel))
+    print("\n".join(values_checks() + fold_checks()))

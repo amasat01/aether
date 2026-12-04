@@ -10,6 +10,9 @@
  * `v` into the plane at `key`, with the summation and the order the contract
  * states.
  *
+ * `.min(v)` and `.max(v)` of a scatter under `contract::ordered` record the
+ * `Update` that folds `v` into the element in sample order.
+ *
  * With no contract, or `contract::compensated`, the add is a compensated sum
  * in no fixed order; `contract::ordered` states the sample order and leaves the
  * summation to the target; `contract::automatic` states neither. `.at(key,
@@ -42,7 +45,27 @@ public:
         return *this;
     }
 
+    /** @brief Folds `value` into the element as the smallest value met, in
+     * sample order. */
+    ScatterElement& min(const Real& value) { return fold("min", value); }
+
+    /** @brief Folds `value` into the element as the largest value met, in
+     * sample order. */
+    ScatterElement& max(const Real& value) { return fold("max", value); }
+
 private:
+    ScatterElement& fold(const char* op, const Real& value)
+    {
+        if (std::string(order_) != "lane")
+            refuse(4,
+                std::string("aether::scatter(...)[key].") + op
+                    + " needs contract::ordered; an unordered fold is "
+                      "aether::accum::atomic::"
+                    + op + "At");
+        plane_.fold(value.node(), key_, op, order_, edge_);
+        return *this;
+    }
+
     ViewPlane& plane_;
     rx_node key_;
     const char* summation_;

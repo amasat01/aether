@@ -38,7 +38,12 @@ def columnShares(lane: Grid["row", "col":4], x: Scalar, y: Mutable[Scalar]):  # 
     y = x / hawk.sum(x, over="row")
 
 
-TWINS = {k.name: k for k in (rowShares, rowCentred, rowCompensated, columnShares)}
+@hawk.kernel
+def columnOrdered(lane: Grid["row", "col":4], x: Scalar, y: Mutable[Scalar]):  # noqa: F821 axis labels
+    y = x / hawk.sum(x, over="row", contract="ordered")
+
+
+TWINS = {k.name: k for k in (rowShares, rowCentred, rowCompensated, columnShares, columnOrdered)}
 
 
 def raised(name: str) -> Kernel:
@@ -54,6 +59,15 @@ def raised(name: str) -> Kernel:
     return Kernel(f"{name}_raised", tuple(roots), {"lane": Grid[tuple(axes)], **planes})
 
 
+def grids(kernel: Kernel) -> list:
+    """The launch grid each reduction of the kernel states (the digest does not cover it)."""
+    return [
+        _ir.field_pairs(node, "grid")
+        for node in _ir.walk_order(kernel.walk)
+        if _ir.has_feather(node, "reduces_samples")
+    ]
+
+
 def values_checks() -> list[str]:
     """The built units on a grid of lanes, against NumPy. Adding values in any order differs from the
     reference by at most four roundings of a partial sum (five lanes along a column), and the division and the
@@ -63,7 +77,8 @@ def values_checks() -> list[str]:
     total = x.sum(axis=1, keepdims=True)
     mean = x.mean(axis=1, keepdims=True)
     column_total = x.sum(axis=0, keepdims=True)
-    wants = {"columnShares": (x / column_total, np.abs(x / column_total)), "rowShares": (x / total, np.abs(x / total)), "rowCompensated": (x / total, np.abs(x / total)),
+    wants = {"columnShares": (x / column_total, np.abs(x / column_total)),
+             "columnOrdered": (x / column_total, np.abs(x / column_total)), "rowShares": (x / total, np.abs(x / total)), "rowCompensated": (x / total, np.abs(x / total)),
              "rowCentred": (x - mean, np.abs(x) + np.abs(mean))}
     lines = []
     for name, (want, magnitude) in wants.items():
@@ -78,4 +93,5 @@ if __name__ == "__main__":
     for name, twin in TWINS.items():
         same = _ir.digest(twin.walk) == _ir.digest(raised(name).walk)
         print(f"digest {name} equal {same}")
+        print(f"grid {name} equal {grids(twin) == grids(raised(name)) != []}")
     print("\n".join(values_checks()))

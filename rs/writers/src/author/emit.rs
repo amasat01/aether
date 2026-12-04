@@ -263,6 +263,11 @@ impl<'g> Emitter<'g> {
             "GroupReduce" => self.group_reduce(node),
             "GroupScan" => self.group_scan(node),
             "ReduceSamples" => self.reduce_samples(node),
+            "BlockSum" => {
+                self.includes.insert("aether/accum/SampleReduce.h");
+                let contract = self.g.text(node, "contract")?;
+                self.sum_over_axes(node, "sum", &contract)
+            }
             "LoopValue" => self.loop_value(node),
             "Update" => self.update_value(node),
             "LoopIndex" | "LoopCarry" => Err(fault(format!(
@@ -773,17 +778,13 @@ impl<'g> Emitter<'g> {
     }
 
     /// A reduction over all the samples under a contract; the mean is the sum of each value over
-    /// the count.
+    /// the count. A keyed one is over the launch axes the node's `grid` states and its `kept` does not.
     fn reduce_samples(&mut self, node: u32) -> Result<String, Refusal> {
         self.includes.insert("aether/accum/SampleReduce.h");
         let (op, contract) = (self.g.text(node, "op")?, self.g.text(node, "contract")?);
         let keyed = door::field_refs(self.g.ctx, node, "key")?.is_some_and(|key| !key.is_empty());
-        let kept = !door::field_axes(self.g.ctx, node, "kept")?.is_empty();
-        if keyed || kept {
-            // the launch axes the kernel declares (the parameters `aether::over` names) are not in the IR
-            return Err(self.g.refuse(
-                "a reduction over the samples by key: the IR does not state the launch axes the written kernel declares",
-            ));
+        if keyed || !door::field_axes(self.g.ctx, node, "kept")?.is_empty() {
+            return self.sum_over_axes(node, &op, &contract);
         }
         let value = self.g.operands(node)?[0];
         if let Some(mean_of) = self.mean_operand(value, &op, &contract)? {
@@ -800,6 +801,73 @@ impl<'g> Emitter<'g> {
                 .g
                 .refuse(format!("the {op} over the samples under {contract}"))),
         }
+    }
+
+    /// A sum over the launch axes the node's `grid` states and its `kept` does not: `aether::sum` or
+    /// `aether::mean` of the value over those axes, which the kernel declares as parameters.
+    fn sum_over_axes(&mut self, node: u32, op: &str, contract: &str) -> Result<String, Refusal> {
+        let grid = door::field_axes(self.g.ctx, node, "grid")?;
+        let kept = door::field_axes(self.g.ctx, node, "kept")?;
+        if grid.is_empty() {
+            return Err(self
+                .g
+                .refuse("a reduction over the samples by key whose node states no launch grid"));
+        }
+        let summed: Vec<(String, Option<i64>)> = grid
+            .into_iter()
+            .filter(|(label, _)| !kept.iter().any(|(k, _)| k == label))
+            .collect();
+        if op != "sum" || summed.is_empty() {
+            return Err(self.g.refuse(format!(
+                "the {op} over the samples by key over {} launch axes",
+                summed.len()
+            )));
+        }
+        let labels: Vec<&str> = summed.iter().map(|(label, _)| label.as_str()).collect();
+        let over = format!("aether::over({})", labels.join(", "));
+        let value = self.g.operands(node)?[0];
+        if contract == "auto" {
+            if let Some(mean_of) = self.mean_over_operand(value, &summed)? {
+                let text = self.expr(mean_of)?;
+                return Ok(format!("aether::mean({}, {over})", unparen(&text)));
+            }
+        }
+        let text = self.expr(value)?;
+        let text = unparen(&text);
+        match contract {
+            "auto" => Ok(format!("aether::sum({text}, {over})")),
+            "ordered" | "compensated" => Ok(format!(
+                "aether::sum({text}, {over}, aether::contract::{contract})"
+            )),
+            _ => Err(self
+                .g
+                .refuse(format!("the sum over the samples by key under {contract}"))),
+        }
+    }
+
+    /// The value whose mean over the `summed` launch axes a keyed sum is: the sum of that value over
+    /// a literal count equal to the number of those lanes (a count known only at run time is not read
+    /// back as a mean).
+    fn mean_over_operand(
+        &self,
+        value: u32,
+        summed: &[(String, Option<i64>)],
+    ) -> Result<Option<u32>, Refusal> {
+        if OpKind::of_op(self.g.ctx, value)? != Some(OpKind::Div) {
+            return Ok(None);
+        }
+        let Some(lanes) = summed
+            .iter()
+            .map(|(_, extent)| *extent)
+            .try_fold(1_i64, |product, extent| extent.map(|e| product * e))
+        else {
+            return Ok(None);
+        };
+        let parts = self.g.operands(value)?;
+        let counted = self.g.class(parts[1])? == "Const"
+            && door::field_scalar(self.g.ctx, parts[1], "literal")?
+                .same_value(&door::Scalar::Real(lanes as f64));
+        Ok(counted.then_some(parts[0]))
     }
 
     /// The value whose mean a sum over the samples is: the sum of that value over the count.

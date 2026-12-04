@@ -25,7 +25,7 @@ pub struct Request {
     pub std: String,
     /// The folder that holds the library's `aether/` headers, the trace arm among them.
     pub trace_include: PathBuf,
-    /// A raptor checkout with `rs/ir/include` and `target/release/libraptor_ir.a`.
+    /// A raptor checkout with `rs/ir/include`, `rs/wings/include` and the built `libraptor_ir.a` and `libraptor_wings.a` in `target/release`.
     pub ir: PathBuf,
     /// Extra arguments of the link of the raise program, such as `-lpthread`.
     pub link: Vec<String>,

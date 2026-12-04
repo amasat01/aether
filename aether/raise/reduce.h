@@ -15,7 +15,8 @@
  * With `aether::over(axes...)` beside the value the reduction is over the lanes
  * along the named axes of the launch and keeps the others: every lane reads the
  * result of its own coordinates along the kept axes (the sum of its row, say).
- * That is the meaning of `over=` in the IR's front end for Python.
+ * That is the meaning of `over=` in the IR's front end for Python. Such a
+ * reduction states the launch's axes, kept or not, as the IR's `grid`.
  */
 
 #include <algorithm>
@@ -136,6 +137,7 @@ inline Real reduceOver(const char* op, const char* contract, const Real& value,
     rx_node key = kNone;
     long stride = 1;
     std::vector<std::string> keptAxes;
+    std::vector<std::string> gridAxes;
     for (auto at = kept.rbegin(); at != kept.rend(); ++at) {
         rx_node term = lane.coordinate(*at);
         if (stride != 1)
@@ -150,8 +152,11 @@ inline Real reduceOver(const char* op, const char* contract, const Real& value,
         keptAxes.push_back("('" + s.grid[i].first + "', "
             + groups::number(s.grid[i].second) + ")");
     }
+    for (const auto& [label, extent] : s.grid)
+        gridAxes.push_back("('" + label + "', " + groups::number(extent) + ")");
     const std::string fields = std::string("('contract', '") + contract
-        + "'), ('kept', " + groups::tupleText(keptAxes) + ")";
+        + "'), ('kept', " + groups::tupleText(keptAxes) + "), ('grid', "
+        + groups::tupleText(gridAxes) + ")";
     if (std::string(contract) == "ordered")
         return Real(makeNode("BlockSum", "f64", { value.node(), key, count },
             "(" + fields + ")"));

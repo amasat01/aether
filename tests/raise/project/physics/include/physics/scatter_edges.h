@@ -1,5 +1,6 @@
 // Kernels that scatter by key with the automatic contract, and with an edge rule on the key as a
-// read states it. The keys of the edge kernels may fall outside the plane.
+// read states it, and kernels that fold by key in sample order. The keys of the edge kernels may fall
+// outside the plane.
 #pragma once
 #include <cstdint>
 
@@ -64,6 +65,22 @@ inline void scatterEdgeDefault(const View<const std::int32_t, extents<dyn>> key,
 {
     Int k = key[i].eval<>();
     aether::scatter(bins).at(k, aether::edge::clamp) += value[i].eval<>();
+}
+
+/// The smallest value met at each key, folded in sample order.
+inline void orderedMin(const View<const std::int32_t, extents<dyn>> key,
+    const View<const double, extents<dyn>> value, View<double, extents<dyn>> bins,
+    SampleIndex i)
+{
+    aether::scatter(bins, aether::contract::ordered)[key[i].eval<>()].min(value[i].eval<>());
+}
+
+/// The largest value met at each key, folded in sample order.
+inline void orderedMax(const View<const std::int32_t, extents<dyn>> key,
+    const View<const double, extents<dyn>> value, View<double, extents<dyn>> bins,
+    SampleIndex i)
+{
+    aether::scatter(bins, aether::contract::ordered)[key[i].eval<>()].max(value[i].eval<>());
 }
 
 } // namespace physics
