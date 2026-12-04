@@ -51,13 +51,17 @@ _WORKSPACE = _AETHER_REPO_ROOT.parent
 #: mirror PODs/constants both files carry identically.
 GREF_ABI_HOST_NAME = "plugin/gref_abi.h"
 
+#: eagle's warp-shuffle header, which a HAWK-emitted banded reduction over samples includes on the device. It sits beside
+#: eagle's ``plugin/`` in a checkout and in an installed prefix, and includes only headers this payload already carries.
+WARP_SHUFFLE_NAME = "eagle/cuda/WarpShuffle.h"
+
 
 def _default_layout_header() -> Path:
     """`eagle/plugin/gref_layout.h` from the sibling eagle checkout under this
-    workspace. `aether_dsc` depends on this ONE file from eagle (not on eagle
-    as a whole): the sealed payload must carry it because a HAWK-emitted
-    device kernel `#include`s it, and nothing else about eagle belongs in an
-    AETHER payload.
+    workspace. `aether_dsc` takes only the headers a HAWK-emitted kernel
+    `#include`s from eagle (the layout and ABI headers and
+    :data:`WARP_SHUFFLE_NAME`), found from this one path; nothing else about
+    eagle belongs in an AETHER payload.
     """
     for name in ("eagle", "eagle-abi"):
         candidate = _WORKSPACE / name / "plugin" / "gref_layout.h"
@@ -95,7 +99,8 @@ def seal(aether_root: str | Path | None = None,
       where eagle's REAL host-only `gref_abi.h` is found, sealed as
       :data:`GREF_ABI_HOST_NAME` for the host `-I` path (see that constant's
       docstring — NVRTC never receives it under this content, only under an
-      alias to `gref_layout.h`'s bytes).
+      alias to `gref_layout.h`'s bytes). The directory above it is eagle's
+      include root, where :data:`WARP_SHUFFLE_NAME` is read.
 
     A second, HOST-ONLY set of headers — this package's own
     `payload_headers_host.txt` manifest — is sealed into the SAME payload
@@ -109,13 +114,14 @@ def seal(aether_root: str | Path | None = None,
     checkout.
 
     Raises `FileNotFoundError` naming the missing file when a manifested
-    header, a shim, or a layout/abi header is not where expected — never
+    header, a shim, or an eagle header is not where expected — never
     silently seals a smaller payload than either manifest promises.
     """
     root = Path(aether_root) if aether_root is not None else _AETHER_REPO_ROOT
     rtc = Path(rtc_dir) if rtc_dir is not None else (_AETHER_REPO_ROOT / "rtc")
     layout = Path(layout_header) if layout_header is not None else _default_layout_header()
     abi = layout.parent / "gref_abi.h"
+    shuffle = layout.parent.parent / WARP_SHUFFLE_NAME
 
     headers: dict[str, bytes] = {}
     for rel in _tools.manifest_paths():
@@ -132,8 +138,11 @@ def seal(aether_root: str | Path | None = None,
         raise FileNotFoundError(f"seal(): eagle layout header missing: {layout}")
     if not abi.is_file():
         raise FileNotFoundError(f"seal(): eagle host-abi header missing: {abi}")
+    if not shuffle.is_file():
+        raise FileNotFoundError(f"seal(): eagle warp-shuffle header missing: {shuffle}")
     headers["plugin/gref_layout.h"] = layout.read_bytes()
     headers[GREF_ABI_HOST_NAME] = abi.read_bytes()
+    headers[WARP_SHUFFLE_NAME] = shuffle.read_bytes()
 
     host_only_names = frozenset(_tools.host_only_manifest_paths())
     for rel in host_only_names:

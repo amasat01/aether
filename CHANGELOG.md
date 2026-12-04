@@ -2,6 +2,12 @@
 
 Releases after 0.2.7 are on [GitHub](https://github.com/amasat01/aether/releases): the notes are the pull request body.
 
+## 0.7.6 (2026-12-04)
+
+### Fixed
+
+- `aether-dsc` ships `eagle/cuda/WarpShuffle.h` in its sealed payload. With the published wheels and no source checkout, a banded sum, maximum or minimum over the samples failed to compile for the device: `fatal error: eagle/cuda/WarpShuffle.h: No such file or directory`.
+
 ## 0.7.5 (2026-11-10)
 
 This section covers what changes from 0.7.3. `aether-dsc` moves with the C++ version. The public API is unchanged; the banded mode (double precision on GPUs with weak or no FP64) grows.
