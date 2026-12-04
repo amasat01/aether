@@ -21,7 +21,7 @@ link=""; for word in ${LDLIBS:-}; do link="$link --link $word"; done
     > "$trips/build.log" 2>&1 || { echo "the author writer does not build: see $trips/build.log"; exit 1; }
 
 # the kernels run.sh raises, by their unqualified names
-kernels=$(grep -o -e '--kernel physics::[A-Za-z]*' run.sh | sed 's/--kernel physics:://' | sort -u)
+kernels=$(grep -o -e '--kernel physics::[A-Za-z0-9]*' run.sh | sed 's/--kernel physics:://' | sort -u)
 pairs=$trips/pairs.txt; : > "$pairs"; : > "$trips/refused.txt"
 covered=0; refused=0
 for name in $kernels; do
@@ -76,6 +76,12 @@ else value_red=$((value_red + 1)); echo "VALUE math kernels on the second IR: RE
 if value_row group_check.py "groupTotal groupRunning groupBefore groupRing groupRows groupKeyed" 6; then
     echo "VALUE group kernels on the second IR: equal to their references (group_check.py)"
 else value_red=$((value_red + 1)); echo "VALUE group kernels on the second IR: RED (see $trips/value_group_check/values.log)"; fi
+if value_row matrix_check.py "matrixProducts matrixTransposes matrixSquares" 3; then
+    echo "VALUE matrix kernels on the second IR: equal to their references (matrix_check.py)"
+else value_red=$((value_red + 1)); echo "VALUE matrix kernels on the second IR: RED (see $trips/value_matrix_check/values.log)"; fi
+if value_row factor_check.py "luSolve2 luSolve3 luSolve4 choleskySolve2 choleskySolve3 choleskySolve4 choleskyFromSolve" 7; then
+    echo "VALUE factorisation kernels on the second IR: equal to their references (factor_check.py)"
+else value_red=$((value_red + 1)); echo "VALUE factorisation kernels on the second IR: RED (see $trips/value_factor_check/values.log)"; fi
 
 # The written texts of a clamped gather and of the edge-rule kernel, built in a normal build: a clamped read
 # must clamp there too, not read outside the table.

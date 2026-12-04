@@ -9,12 +9,14 @@
  * with the spelling of the library's own `Item`.
  *
  * The value holds one node of the IR, of the vector's or the matrix's shape.
- * `dot`, `cross`, `norm` and `outer`, the component-wise arithmetic and the
- * read of one component each record the operation the IR has for it; nothing is
- * unrolled into scalars. A `Real` element is the only element type the trace
+ * `dot`, `cross`, `norm`, `outer`, the matrix products `A * x` and `A * B`,
+ * `transpose`, the component-wise arithmetic and the read of one component
+ * each record the operation the IR has for it; nothing is unrolled into
+ * scalars. A `Real` element is the only element type the trace
  * arm has.
  */
 
+#include <array>
 #include <cstddef>
 #include <initializer_list>
 #include <string>
@@ -104,6 +106,22 @@ public:
         return trace::Real(trace::makeOp("sum", { node() }));
     }
 
+    /** @brief The transpose of a matrix. */
+    auto transpose() const
+    {
+        static_assert(
+            Rank == 2, "Item::transpose: only matrices have a transpose");
+        constexpr std::array<std::size_t, 2> modes{ Es... };
+        return Item<trace::Real, modes[1], modes[0]>(
+            trace::makeOp("transpose", { node() }));
+    }
+
+    /** @brief The component-wise product with an item of the same shape. */
+    Item cwiseMul(const Item& other) const
+    {
+        return Item(trace::makeOp("mul", { node(), other.node() }));
+    }
+
     /** @brief The cross product with another 3-vector. */
     Item cross(const Item& other) const
     {
@@ -144,13 +162,29 @@ Item<trace::Real, Es...> operator-(
         trace::makeOp("sub", { a.node(), b.node() }));
 }
 
-/** @brief Component-wise `a * b` of two items of one shape. */
-template<std::size_t... Es>
-Item<trace::Real, Es...> operator*(
-    const Item<trace::Real, Es...>& a, const Item<trace::Real, Es...>& b)
+/** @brief Component-wise `a * b` of two vectors; two matrices multiply as
+ * matrices, their component-wise product is `cwiseMul`. */
+template<std::size_t N>
+Item<trace::Real, N> operator*(
+    const Item<trace::Real, N>& a, const Item<trace::Real, N>& b)
 {
-    return Item<trace::Real, Es...>(
-        trace::makeOp("mul", { a.node(), b.node() }));
+    return Item<trace::Real, N>(trace::makeOp("mul", { a.node(), b.node() }));
+}
+
+/** @brief The product of a matrix and a vector. */
+template<std::size_t N, std::size_t K>
+Item<trace::Real, N> operator*(
+    const Item<trace::Real, N, K>& m, const Item<trace::Real, K>& v)
+{
+    return Item<trace::Real, N>(trace::makeOp("mv", { m.node(), v.node() }));
+}
+
+/** @brief The product of two matrices. */
+template<std::size_t N, std::size_t K, std::size_t M>
+Item<trace::Real, N, M> operator*(
+    const Item<trace::Real, N, K>& a, const Item<trace::Real, K, M>& b)
+{
+    return Item<trace::Real, N, M>(trace::makeOp("mm", { a.node(), b.node() }));
 }
 
 /** @brief Every component negated. */

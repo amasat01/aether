@@ -17,8 +17,8 @@ pub(super) enum Form {
     IndexView,
     /// A lookup plane read at a computed index.
     Table,
-    /// A vector per sample, read or written: its length and whether it is written.
-    VectorView(i64, bool),
+    /// A vector or matrix per sample, read or written: its shape and whether it is written.
+    ElementView(Vec<i64>, bool),
     /// A value per sample, written: the scalar type.
     Mutable(&'static str),
     /// A plane updated at a computed index: its element type.
@@ -36,7 +36,7 @@ impl Form {
             | Form::Uniform(_)
             | Form::IndexView
             | Form::Table
-            | Form::VectorView(_, false) => 1,
+            | Form::ElementView(_, false) => 1,
             _ => 2,
         }
     }
@@ -66,12 +66,14 @@ impl Param {
             Form::Table => {
                 format!("const aether::View<const double, aether::extents<aether::dyn>> {name}")
             }
-            Form::VectorView(n, false) => format!(
-                "const aether::View<const double, aether::extents<{n}, aether::dyn>> {name}"
+            Form::ElementView(shape, false) => format!(
+                "const aether::View<const double, aether::extents<{}, aether::dyn>> {name}",
+                modes(shape)
             ),
-            Form::VectorView(n, true) => {
-                format!("aether::View<double, aether::extents<{n}, aether::dyn>> {name}")
-            }
+            Form::ElementView(shape, true) => format!(
+                "aether::View<double, aether::extents<{}, aether::dyn>> {name}",
+                modes(shape)
+            ),
             Form::Mutable(t) => format!("aether::Mutable<{t}> {name}"),
             Form::Updated(element) => {
                 format!("aether::View<{element}, aether::extents<aether::dyn>> {name}")
@@ -79,6 +81,12 @@ impl Param {
             Form::Terminated => format!("aether::Terminated {name}"),
         }
     }
+}
+
+/// The static modes of an element, as the extents of its view list them before the sample mode.
+fn modes(shape: &[i64]) -> String {
+    let each: Vec<String> = shape.iter().map(ToString::to_string).collect();
+    each.join(", ")
 }
 
 /// The parameters of the kernel, in declaration order.
@@ -132,8 +140,10 @@ fn params_of(g: &Graph<'_>, node: u32) -> Result<Vec<Param>, Refusal> {
             let name = g.text(node, "name")?;
             match ty.shape.as_slice() {
                 [] => one(name, Form::Mutable(scalar_type(g, &ty.dtype)?)),
-                [n] => one(name, Form::VectorView(*n, true)),
-                _ => Err(g.refuse("a written plane of two component axes")),
+                [_, ..] if ty.dtype == "f64" => {
+                    one(name, Form::ElementView(ty.shape.clone(), true))
+                }
+                _ => Err(g.refuse(format!("a written plane of type {}", ty.dtype))),
             }
         }
         "Update" if g.text(node, "role")? == "scratch" => Ok(Vec::new()),
@@ -172,7 +182,9 @@ fn leaf_param(g: &Graph<'_>, node: u32) -> Result<Vec<Param>, Refusal> {
     let form = match (kind.as_str(), ty.shape.as_slice(), ty.tag.as_deref()) {
         ("vocab_read", [], None) => Form::PerSample(scalar_type(g, &ty.dtype)?),
         ("vocab_read", [], Some("index")) if ty.dtype == "int32" => Form::IndexView,
-        ("vocab_read", [n], None) if ty.dtype == "f64" => Form::VectorView(*n, false),
+        ("vocab_read", [_, ..], None) if ty.dtype == "f64" => {
+            Form::ElementView(ty.shape.clone(), false)
+        }
         ("uniform", [], None) => Form::Uniform(scalar_type(g, &ty.dtype)?),
         ("table_read", [], None) if ty.dtype == "f64" => Form::Table,
         // the earlier contents of a written plane are read only to store a component

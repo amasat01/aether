@@ -21,6 +21,8 @@ pub(super) struct Emitter<'g> {
     taken: HashSet<String>,
     /// The next number of each local's name stem.
     counters: HashMap<&'static str, usize>,
+    /// The locals a factorisation or a solve declared itself, which no further local re-holds.
+    held: HashSet<String>,
     /// The text of each node already written.
     pub memo: HashMap<u32, String>,
     /// The loop depth each node varies with.
@@ -39,6 +41,11 @@ pub(super) struct Emitter<'g> {
     pub scratches: HashMap<u32, String>,
     /// The variables a loop's carried values live in, by loop node.
     pub loops: HashMap<u32, Vec<String>>,
+}
+
+/// Whether a type tag marks a factor of the library's own factor types.
+fn is_factor(tag: Option<&str>) -> bool {
+    matches!(tag, Some("lu_factor" | "chol_factor"))
 }
 
 /// Removes the parentheses that wrap the whole of `text`.
@@ -66,6 +73,7 @@ impl<'g> Emitter<'g> {
             params,
             taken: params.0.iter().map(|p| p.name.clone()).collect(),
             counters: HashMap::new(),
+            held: HashSet::new(),
             memo: HashMap::new(),
             variance: HashMap::new(),
             blocks: vec![Vec::new()],
@@ -189,8 +197,18 @@ impl<'g> Emitter<'g> {
     /// Names a value that is read more than once. A boolean has no type an author declares, so its
     /// text is written at each read (the IR shares it).
     fn local_if_shared(&mut self, node: u32, text: String) -> Result<String, Refusal> {
+        if self.held.contains(&text) {
+            return Ok(text);
+        }
         let class = self.g.class(node)?;
         let ty = door::ttype_of(self.g.ctx, node)?;
+        // A factor is a value of the library's own factor type, held by a local of that type.
+        if class == "Op" && is_factor(ty.tag.as_deref()) {
+            let name = self.fresh("factor");
+            let depth = self.variance(node)?;
+            self.push(depth, format!("auto {name} = {};", unparen(&text)))?;
+            return Ok(name);
+        }
         // A vector or matrix computed by an operation is always held by a local: the library's
         // vector arithmetic is lazy, and only a value held in an `Item` can be read by component.
         let vector = class == "Op" && !ty.shape.is_empty();
@@ -263,7 +281,7 @@ impl<'g> Emitter<'g> {
         let name = self.g.text(node, "name")?;
         match self.params.find(&name).map(|p| &p.form) {
             Some(Form::PerSample(_) | Form::Uniform(_)) => Ok(name),
-            Some(Form::VectorView(_, false)) => {
+            Some(Form::ElementView(_, false)) => {
                 self.includes.insert("aether/view/Item.h");
                 Ok(format!("{name}[{}].get()", self.index()))
             }
@@ -314,11 +332,122 @@ impl<'g> Emitter<'g> {
             OpKind::Sum if door::ttype_of(self.g.ctx, operands[0])?.shape.len() == 1 => {
                 self.vector_product(kind, &operands)
             }
+            OpKind::Lu | OpKind::Chol => self.factorisation(node, kind, &operands),
+            OpKind::CholFrom => self.factor_from(node, &operands),
+            OpKind::LuSolve | OpKind::ChoSolve | OpKind::CholFactor => {
+                self.solve(node, kind, &operands)
+            }
+            OpKind::LuDet => {
+                let factor = self.expr(operands[0])?;
+                self.includes.insert("aether/linalg/linalg.h");
+                Ok(format!("aether::linalg::luDet({factor})"))
+            }
+            OpKind::Mv | OpKind::Mm | OpKind::Transpose => self.matrix_product(kind, &operands),
+            OpKind::Mul if self.of_matrices(&operands)? => {
+                let (first, other) = (self.expr(operands[0])?, self.expr(operands[1])?);
+                Ok(format!("{first}.cwiseMul({other})"))
+            }
             OpKind::SetComponentAt => Err(self
                 .g
                 .refuse("a vector value outside a store of its components")),
             _ => self.scalar_op(kind, &operands),
         }
+    }
+
+    /// The factorisation of a square matrix: the call that returns the factor.
+    fn factorisation(
+        &mut self,
+        node: u32,
+        kind: OpKind,
+        operands: &[u32],
+    ) -> Result<String, Refusal> {
+        let order = door::ttype_of(self.g.ctx, node)?.shape[0];
+        let matrix = self.expr(operands[0])?;
+        self.includes.insert("aether/linalg/linalg.h");
+        let name = if kind == OpKind::Lu { "lu" } else { "cholesky" };
+        Ok(format!("aether::linalg::{name}<{order}>({matrix})"))
+    }
+
+    /// The Cholesky factor of a lower triangle the kernel built: the library fills a declared
+    /// factor in place, so the factor is declared here and named.
+    fn factor_from(&mut self, node: u32, operands: &[u32]) -> Result<String, Refusal> {
+        let order = door::ttype_of(self.g.ctx, node)?.shape[0];
+        let lower = self.expr(operands[0])?;
+        self.includes.insert("aether/linalg/linalg.h");
+        let name = self.fresh("factor");
+        let depth = self.variance(node)?;
+        self.push(
+            depth,
+            format!("aether::linalg::Cholesky<aether::Real, {order}> {name};"),
+        )?;
+        self.push(
+            depth,
+            format!("aether::linalg::choleskyFrom<{order}>({name}, {lower});"),
+        )?;
+        self.held.insert(name.clone());
+        Ok(name)
+    }
+
+    /// A solve against a factor, or the triangle of a Cholesky factor: the library writes the
+    /// result into an item declared ahead of the call.
+    fn solve(&mut self, node: u32, kind: OpKind, operands: &[u32]) -> Result<String, Refusal> {
+        let ty = door::ttype_of(self.g.ctx, node)?;
+        let declared = self.item_type(&ty.shape, &ty.dtype)?;
+        let factor = self.expr(operands[0])?;
+        let call = match kind {
+            OpKind::CholFactor => "choleskyFactor".to_string(),
+            _ => {
+                let name = if kind == OpKind::LuSolve {
+                    "luSolve"
+                } else {
+                    "choSolve"
+                };
+                let columns = match ty.shape.as_slice() {
+                    [_, columns] => format!("<{columns}>"),
+                    _ => String::new(),
+                };
+                format!("{name}{columns}")
+            }
+        };
+        let mut arguments = vec![factor];
+        for &operand in &operands[1..] {
+            arguments.push(self.expr(operand)?);
+        }
+        self.includes.insert("aether/linalg/linalg.h");
+        let name = self.fresh("value");
+        let depth = self.variance(node)?;
+        self.push(depth, format!("{declared} {name};"))?;
+        arguments.push(name.clone());
+        self.push(
+            depth,
+            format!("aether::linalg::{call}({});", arguments.join(", ")),
+        )?;
+        self.held.insert(name.clone());
+        Ok(name)
+    }
+
+    /// Whether both operands of a product are matrices, whose component-wise product is not `*`.
+    fn of_matrices(&self, operands: &[u32]) -> Result<bool, Refusal> {
+        let mut matrices = operands.len() == 2;
+        for &operand in operands {
+            matrices &= door::ttype_of(self.g.ctx, operand)?.shape.len() == 2;
+        }
+        Ok(matrices)
+    }
+
+    /// The product of a matrix with a vector or a matrix, or the transpose of a matrix.
+    fn matrix_product(&mut self, kind: OpKind, operands: &[u32]) -> Result<String, Refusal> {
+        let first = self.expr(operands[0])?;
+        self.includes.insert(if kind == OpKind::Transpose {
+            "aether/expr/nodes/Structural.h"
+        } else {
+            "aether/expr/nodes/Product.h"
+        });
+        Ok(match operands.get(1) {
+            Some(&node) => format!("{first} * {}", self.expr(node)?),
+            None if kind == OpKind::Transpose => format!("{first}.transpose()"),
+            None => return Err(fault("a matrix product without its second operand")),
+        })
     }
 
     /// A component of a vector or a matrix: a read of the plane at the sample when the vector is
@@ -381,7 +510,7 @@ impl<'g> Emitter<'g> {
         let name = self.g.text(leaf, "name")?;
         if !matches!(
             self.params.find(&name).map(|p| &p.form),
-            Some(Form::VectorView(_, _))
+            Some(Form::ElementView(..))
         ) {
             return Err(self.g.refuse(format!("a component of the plane {name}")));
         }

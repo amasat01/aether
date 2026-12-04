@@ -383,4 +383,37 @@ if [ -n "${PYTHON:-}" ]; then
         && grep -q "^vectorNegations native: equal to NumPy$" out/vectors_native_check.log
     leg "the vector negation kernel run natively equals NumPy" $?
 fi
+# Matrices: the product with a vector, the product of two matrices, the transpose and the component-wise product.
+$CXX $flags -DAETHER_CPP_MODE -fsyntax-only "-I$aether" -I$example/physics/include $example/physics/matrix_kernels.cpp > out/matrices_normal.log 2>&1
+leg "the matrix kernels, unchanged, build on the library's own matrix headers" $?
+
+mkdir -p out/matrices_driver
+$raise --entry $example/physics/matrix_kernels.cpp --kernel physics::matrixProducts --kernel physics::matrixTransposes --kernel physics::matrixSquares \
+    --root $example/physics -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/matrices_driver $link \
+    > out/matrices_driver.log 2>&1 && [ "$(ls out/matrices_driver/*.ir | wc -l | tr -d ' ')" = 3 ] && [ ! -s out/matrices_driver/left.txt ]
+leg "raise driver raises the three matrix kernels (matrix times vector, matrix times matrix of square and non-square shapes, transpose, component-wise product)" $?
+
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" matrix_check.py > out/matrix_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/matrix_values.log)" = 3 ] \
+        && [ "$(grep -c 'within the bound$' out/matrix_values.log)" = 6 ]
+    leg "the three matrix kernels: digests equal their hawk twins, built units within their ulp bound of NumPy" $?
+fi
+# Factorisations: the library's LU and Cholesky factors, their solves, the determinant and the stored triangle. The
+# library's linalg headers need the facts header of the raptor wing in a normal build.
+$CXX $flags -DAETHER_CPP_MODE -include raptor_facts.h "-I$RAPTOR_IR/rs/wings/cards/cpu" -fsyntax-only "-I$aether" -I$example/physics/include \
+    $example/physics/factor_kernels.cpp > out/factors_normal.log 2>&1
+leg "the factorisation kernels, unchanged, build on the library's own linalg headers" $?
+
+mkdir -p out/factors_driver
+$raise --entry $example/physics/factor_kernels.cpp --kernel physics::luSolve2 --kernel physics::luSolve3 --kernel physics::luSolve4 \
+    --kernel physics::choleskySolve2 --kernel physics::choleskySolve3 --kernel physics::choleskySolve4 --kernel physics::choleskyFromSolve \
+    --root $example/physics -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/factors_driver $link \
+    > out/factors_driver.log 2>&1 && [ "$(ls out/factors_driver/*.ir | wc -l | tr -d ' ')" = 7 ] && [ ! -s out/factors_driver/left.txt ]
+leg "raise driver raises the seven factorisation kernels (LU solve of a vector and of two columns and the determinant, Cholesky solve and triangle, a built triangle; orders 2, 3 and 4)" $?
+
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" factor_check.py > out/factor_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/factor_values.log)" = 7 ] \
+        && [ "$(grep -c 'within the bound$' out/factor_values.log)" = 16 ]
+    leg "the seven factorisation kernels: digests equal their hawk twins, built units within their bound of NumPy" $?
+fi
 if [ $red = 0 ]; then echo "ALL OK"; else echo "RED LEGS: $red"; exit 1; fi

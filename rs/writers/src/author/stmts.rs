@@ -80,7 +80,7 @@ impl Emitter<'_> {
         let value = self.g.operands(node)?[0];
         if matches!(
             self.params.find(&name).map(|p| &p.form),
-            Some(Form::VectorView(..))
+            Some(Form::ElementView(..))
         ) {
             return self.vector_stores(&name, value);
         }
