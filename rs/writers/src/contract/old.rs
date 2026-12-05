@@ -796,11 +796,28 @@ fn select_weight(answers: Option<&Json>, scalar: &str) -> Option<f64> {
 }
 
 /// The body a caller put in the recorded request under `$body`, with whether it draws random
-/// numbers.
+/// numbers and the run states it commits through (`$runs`: a list of `{"state", "target"}`).
 fn given_body(top: &Json) -> Option<GivenBody> {
     let text = top.get("$body").and_then(Json::str)?.to_string();
     let draws_random = top.get("$needs_random") == Some(&Json::Bool(true));
-    Some(GivenBody { text, draws_random })
+    let runs = top
+        .get("$runs")
+        .map_or(&[][..], Json::arr)
+        .iter()
+        .map(|run| {
+            // a run without a target is kept as such: the frame refuses it by name
+            let word = |key| run.get(key).and_then(Json::str).unwrap_or("").to_string();
+            GivenRun {
+                state: word("state"),
+                target: word("target"),
+            }
+        })
+        .collect();
+    Some(GivenBody {
+        text,
+        draws_random,
+        runs,
+    })
 }
 
 #[cfg(test)]

@@ -221,7 +221,8 @@ record!(Segment, "segment", [offsets_binding, j]);
 record!(ThreadBox, "thread box", [axis, t, stride]);
 record!(OneStep, "one step", [sinks, walk]);
 record!(TeamShape, "team", [threads, warps]);
-record!(GivenBody, "given body", [text, draws_random]);
+record!(GivenRun, "given run", [state, target]);
+record!(GivenBody, "given body", [text, draws_random, runs]);
 #[rustfmt::skip]
 record!(Unit, "unit", [name, target, scalar, kind, form, sinks, walk, body, active, segment,
     thread_box, one_step, rows, team, build, machine, exports, literal_table, functions, planed_scratch]);
@@ -560,6 +561,7 @@ mod tests {
             body: BodySource::Given(GivenBody {
                 text: "x\n".into(),
                 draws_random: true,
+                runs: vec![],
             }),
             active: None,
             segment: Some(Segment {

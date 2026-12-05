@@ -2,8 +2,8 @@
 //! preludes its calls name. The code that
 //! writes a helper call records the need at that moment; the unit code reads the set instead of
 //! searching the finished text.
-//! `Needs::scan` is the one place that still searches text, for a body the caller gave (it has no
-//! records) and for the shadow check.
+//! `Needs::scan` is the one place that still searches text, for the helpers of a body the caller
+//! gave and for the shadow check; a given body states its run states beside its text.
 use std::collections::BTreeSet;
 
 /// One helper, header or prelude a rendered body may call for.
@@ -144,7 +144,7 @@ impl Needs {
         Some(state)
     }
 
-    /// Records a state another body or the text already names, once.
+    /// Records a state another body already names, once.
     fn push_state(&mut self, run: &RunState) {
         if !self.runs.iter().any(|r| r.state == run.state) {
             self.runs.push(run.clone())
@@ -164,8 +164,9 @@ impl Needs {
         }
     }
 
-    /// The needs a finished text shows by its substrings: the only search of text left. It serves
-    /// a body the caller gave, which has no records, and the shadow check of the recorded needs.
+    /// The helper needs a finished text shows by its substrings: the only search of text left. It
+    /// serves a body the caller gave and the shadow check of the recorded needs. Run states are
+    /// not read from text: they name a target, which the text does not carry.
     pub fn scan(text: &str) -> Needs {
         let tests: [(Need, &str); 20] = [
             (Need::StoreCompensated, "hawk_abi::store_compensated("),
@@ -210,26 +211,6 @@ impl Needs {
         if text.contains("aether::accum::run::add") && text.contains("Compensated") {
             needs.record(Need::CompensatedRun)
         }
-        for (i, _) in text.match_indices("hawk_run_") {
-            if text[..i]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_')
-            {
-                continue;
-            }
-            let rest = &text[i + 9..];
-            let word: String = rest
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect();
-            if !word.is_empty() && rest[word.len()..].starts_with(");") {
-                needs.push_state(&RunState {
-                    state: word,
-                    ..RunState::default()
-                })
-            }
-        }
         needs
     }
 }
@@ -238,15 +219,14 @@ impl Needs {
 mod tests {
     use super::*;
 
-    /// The scan finds a helper by its call and the run states in first-use order.
+    /// The scan finds a helper by its call and leaves the run states to whoever supplied the body.
     #[test]
-    fn scan_reads_calls_and_runs() {
+    fn scan_reads_calls_and_no_runs() {
         let text = "x = hawk_abi::blend(c, a, b);\naether::accum::run::addCompensated<4>(t, hawk_run_b);\nf(hawk_run_a);\ng(hawk_run_b);";
         let n = Needs::scan(text);
         assert!(n.has(Need::Blend) && n.has(Need::CompensatedRun) && n.has(Need::AccumRun));
         assert!(!n.has(Need::Rt));
-        let states: Vec<&str> = n.runs.iter().map(|r| r.state.as_str()).collect();
-        assert_eq!(states, ["b", "a"]);
+        assert!(n.runs.is_empty());
     }
 
     /// A target committed at two elements holds two states, the same element again the state it had, and a target past

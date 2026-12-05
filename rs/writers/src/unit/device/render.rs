@@ -365,7 +365,7 @@ pub fn render(ctx: *mut RxCtx, walk: u32, input: &Render) -> Result<HostSource, 
         } else {
             framed_lines(ctx, input, &geometry, &sum_sinks, &mode)?
         };
-        (unit::with_runs(framed, runs), vec![])
+        (unit::with_runs(framed, runs)?, vec![])
     };
     let exports = unit::exports(&unit.exports, true)?;
     let mut parts = vec![

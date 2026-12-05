@@ -562,10 +562,17 @@ fn helper_block(m: &Mode, q: &str, arms: &Arms, n: &Needs) -> String {
     helpers
 }
 
-/// The loop between the declarations of the run states and their closes.
-pub fn with_runs(loop_: Vec<String>, runs: &[RunState]) -> Vec<String> {
+/// The loop between the declarations of the run states and their closes; a state without a target
+/// is refused by name, as there is no plane to open it on.
+pub fn with_runs(loop_: Vec<String>, runs: &[RunState]) -> Result<Vec<String>, Refusal> {
+    if let Some(bare) = runs.iter().find(|r| r.target.is_empty()) {
+        return Err(fault(format!(
+            "run state {}: no target; the body must state the plane it commits into",
+            bare.state
+        )));
+    }
     if runs.is_empty() {
-        return loop_;
+        return Ok(loop_);
     }
     let open = runs
         .iter()
@@ -582,10 +589,10 @@ pub fn with_runs(loop_: Vec<String>, runs: &[RunState]) -> Vec<String> {
         .map(|r| format!("    aether::accum::run::close(hawk_run_{});", r.state))
         .collect::<Vec<_>>()
         .join("\n");
-    std::iter::once(open)
+    Ok(std::iter::once(open)
         .chain(loop_)
         .chain(std::iter::once(close))
-        .collect()
+        .collect())
 }
 
 /// The prelude flags the body's recorded needs set; `random`, `fold`, `finish`, `narrow_int`,

@@ -3,8 +3,9 @@
 //! The entry reads the contract once into a typed `Unit`, owns what one render adds to it (the body
 //! and whether it draws
 //! random numbers), and hands the recorded contract on to the frame unchanged.
+use crate::body::frame::needs::RunState;
 use crate::body::frame::needs::{Need, Needs, Rendered};
-use crate::contract::types::{BodySource, Form, Target, Unit};
+use crate::contract::types::{BodySource, Form, GivenBody, Target, Unit};
 use crate::contract::Contract;
 use crate::ir::door::RxCtx;
 use crate::refuse::{fault, unknown, Refusal};
@@ -39,8 +40,8 @@ pub struct Render<'a> {
     pub body: String,
     /// Whether the body draws random numbers.
     pub needs_random: bool,
-    /// What the body needs from the unit: recorded while the walk wrote it, else read from its text
-    /// (a body the caller gave).
+    /// What the body needs from the unit: recorded while the walk wrote it, else the helpers read
+    /// from the text and the run states the caller stated (a body the caller gave).
     pub needs: Needs,
     /// The definitions of the functions the body calls, written ahead of the entry; empty when it calls none.
     pub functions: String,
@@ -52,19 +53,24 @@ struct Prepared {
     walk: u32,
     /// The typed unit of the request.
     unit: Unit,
-    /// The body a caller supplied and whether it draws random numbers, if any.
-    supplied: Option<(String, bool)>,
+    /// The body a caller supplied, if any.
+    supplied: Option<GivenBody>,
 }
 
 /// The body of the unit and whether it draws random numbers: the caller's when it gave one, else
 /// written here
 /// (a team stage's body is the stage's, not the walk's).
-/// The needs recorded while the walk's own render wrote it come along; a body the caller gave, and
-/// one composed from several
-/// renders, has none recorded.
-fn body_of(ctx: *mut RxCtx, prepared: &Prepared) -> Result<(String, bool, Option<Needs>), Refusal> {
-    if let Some(supplied) = &prepared.supplied {
-        return Ok((supplied.0.clone(), supplied.1, None));
+/// The needs come along: those recorded while the walk's own render wrote the body (a composed
+/// body merges those of its parts), or, for a body the caller gave, the helpers its text calls and
+/// the run states the caller stated. The flag says whether the needs were recorded.
+fn body_of(ctx: *mut RxCtx, prepared: &Prepared) -> Result<(String, bool, Needs, bool), Refusal> {
+    if let Some(given) = &prepared.supplied {
+        return Ok((
+            given.text.clone(),
+            given.draws_random,
+            given_needs(given),
+            false,
+        ));
     }
     let (walk, unit) = (prepared.walk, &prepared.unit);
     let rendered = if let Some(group) = crate::unit::group::of(ctx, walk, unit)? {
@@ -87,7 +93,23 @@ fn body_of(ctx: *mut RxCtx, prepared: &Prepared) -> Result<(String, bool, Option
         crate::body::render_body_with_needs(ctx, walk, unit, "        ")?
     };
     let random = rendered.needs.has(Need::Random);
-    Ok((rendered.text, random, Some(rendered.needs)))
+    Ok((rendered.text, random, rendered.needs, true))
+}
+
+/// The needs of a body the caller gave: the helpers its text calls, and its stated run states
+/// (the text names a state but not the plane it opens on).
+fn given_needs(given: &GivenBody) -> Needs {
+    let mut needs = Needs::scan(&given.text);
+    needs.runs = given
+        .runs
+        .iter()
+        .map(|run| RunState {
+            target: run.target.clone(),
+            element: String::new(),
+            state: run.state.clone(),
+        })
+        .collect();
+    needs
 }
 
 /// The target a binding names in text: `cuda` is the device, anything else the host.
@@ -141,7 +163,7 @@ fn lowered(
     let mut unit = read_unit(contract_json, target)?;
     let supplied = match &unit.body {
         BodySource::Walk => None,
-        BodySource::Given(given) => Some((given.text.clone(), given.draws_random)),
+        BodySource::Given(given) => Some(given.clone()),
     };
     let unchanged = |walk, unit| Prepared {
         walk,
@@ -178,8 +200,7 @@ fn render_with(
     prepared: Prepared,
     render: fn(*mut RxCtx, u32, &Render) -> Result<HostSource, Refusal>,
 ) -> Result<HostSource, Refusal> {
-    let (body, needs_random, recorded) = body_of(ctx, &prepared)?;
-    let mut needs = recorded.unwrap_or_else(|| Needs::scan(&body));
+    let (body, needs_random, mut needs, _) = body_of(ctx, &prepared)?;
     let (functions, function_needs) = crate::body::function::definitions(ctx, &prepared.unit)?;
     needs.merge(&function_needs);
     let walk = prepared.walk;
@@ -309,8 +330,8 @@ pub fn needs_check(
         Target::Host
     };
     let prepared = lowered(ctx, walk, contract_json, target)?;
-    let (body, _, recorded) = body_of(ctx, &prepared)?;
-    Ok(recorded.map(|recorded| {
+    let (body, _, recorded, is_recorded) = body_of(ctx, &prepared)?;
+    Ok(is_recorded.then(|| {
         let shown = Needs::scan(&body);
         let mut out: Vec<String> = vec![];
         for need in recorded.set.symmetric_difference(&shown.set) {
@@ -320,15 +341,6 @@ pub fn needs_check(
                 "in the text, not recorded"
             };
             out.push(format!("{need:?}: {side}"))
-        }
-        let states =
-            |needs: &Needs| -> Vec<String> { needs.runs.iter().map(|r| r.state.clone()).collect() };
-        if states(&recorded) != states(&shown) {
-            out.push(format!(
-                "runs: recorded {:?}, text {:?}",
-                states(&recorded),
-                states(&shown)
-            ))
         }
         out
     }))
@@ -346,4 +358,44 @@ pub fn wire_refusal(contract_json: &str, target: &str) -> Result<Option<String>,
         Ok(_) => Some("the unit changed on the wire".to_string()),
         Err(why) => Some(why.reason),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contract::types::GivenRun;
+
+    /// A supplied body that commits through a run opens that run on the target the caller named.
+    #[test]
+    fn a_supplied_body_opens_its_run_with_the_target() {
+        let given = GivenBody {
+            text: "x(hawk_run_plane);\n".into(),
+            draws_random: false,
+            runs: vec![GivenRun {
+                state: "plane".into(),
+                target: "plane".into(),
+            }],
+        };
+        let needs = given_needs(&given);
+        let lines = crate::unit::with_runs(vec![given.text.clone()], &needs.runs)
+            .expect("a run with a target")
+            .join("\n");
+        assert!(lines.contains("run::open(plane)"), "{lines}");
+        assert!(!lines.contains("run::open()"), "{lines}");
+    }
+
+    /// A run state without a target is refused by name instead of written as `open()`.
+    #[test]
+    fn a_run_state_without_a_target_is_refused() {
+        let given = GivenBody {
+            text: "x(hawk_run_p);\n".into(),
+            draws_random: false,
+            runs: vec![GivenRun {
+                state: "p".into(),
+                target: String::new(),
+            }],
+        };
+        let refusal = crate::unit::with_runs(vec![], &given_needs(&given).runs).unwrap_err();
+        assert!(refusal.reason.contains("run state p"), "{}", refusal.reason);
+    }
 }

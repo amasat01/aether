@@ -533,7 +533,7 @@ fn entry_lines(
         Some((open, close)) => vec![open, input.body.clone(), close],
         None => vec![prologue, input.body.clone(), epilogue],
     };
-    Ok(tiled_or(tiled, with_runs(framed, runs)))
+    Ok(tiled_or(tiled, with_runs(framed, runs)?))
 }
 
 /// The export lines of the unit: its exported sizes, and the lane split's export or the blank line
