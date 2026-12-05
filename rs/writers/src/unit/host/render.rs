@@ -375,12 +375,6 @@ fn lane_split_form(
     m: &Mode,
 ) -> Result<Option<Interchange>, Refusal> {
     let real_bytes = if m.real == "float" { 4 } else { 8 };
-    let slots: Vec<(String, String)> = shape
-        .walk
-        .slots
-        .iter()
-        .map(|s| (s.role.clone(), s.name.clone()))
-        .collect();
     let finish = (fin.mask.clone(), fin.twin.clone(), fin.counter.clone());
     let split = split::split_unit(
         ctx,
@@ -391,8 +385,6 @@ fn lane_split_form(
             guards: &shape.lane.guards,
             finish: &finish,
             real_bytes,
-            slots: &slots,
-            finish_name: shape.walk.finish.as_deref().unwrap_or(""),
         },
     )?;
     Ok(split.map(|split| Interchange {

@@ -8,7 +8,7 @@ use super::host_interchange::{
     independent_loop, lane_elem, lane_type, width, Declines, LANE_PAD, TILE_LOOP_HEAD,
 };
 use super::host_text::{
-    COPY_IN_NO_UNROLL, HOST_MASK_HELPERS, INDEPENDENT_ITERATIONS, INTERCHANGE_HELPERS, RUN_ENTRY,
+    COPY_IN_NO_UNROLL, HOST_MASK_HELPERS, INDEPENDENT_ITERATIONS, INTERCHANGE_HELPERS,
     TRIP_ITERATIONS,
 };
 use crate::body::Ty;
@@ -663,17 +663,12 @@ fn trips(
     Ok(lines)
 }
 
-/// The tile export of the unit, and the entry that runs the kernel to completion when it has
-/// the steps word.
-pub fn export(name: &str, rule: &TileRule, run: Option<String>) -> String {
-    let base = format!(
+/// The tile export of the unit.
+pub fn export(name: &str, rule: &TileRule) -> String {
+    format!(
         "extern \"C\" const std::int64_t {name}_host_tile = HAWK_HOST_INTERCHANGE ? {} : 0;",
         rule.tile
-    );
-    match run {
-        Some(r) => format!("{base}\n{r}"),
-        None => base,
-    }
+    )
 }
 
 /// A finishing kernel's interchanged unit pieces: the loop text, the prelude and the exports it
@@ -685,12 +680,12 @@ pub struct SplitUnit {
     pub text: String,
     /// The prelude the loop text needs.
     pub prelude: String,
-    /// The tile export and the entry that runs the kernel to completion.
+    /// The tile export.
     pub export: String,
 }
 
 /// What the lane split of a finishing kernel is asked for: the unit's name, its mask guards, the finish bindings (mask, twin,
-/// counter), the bytes of a real, the plane slots and the finish plane's name.
+/// counter), and the bytes of a real.
 pub struct SplitRequest<'a> {
     /// The unit's name.
     pub name: &'a str,
@@ -700,10 +695,6 @@ pub struct SplitRequest<'a> {
     pub finish: &'a (String, String, String),
     /// The bytes of one real.
     pub real_bytes: i64,
-    /// The role and name of each plane slot.
-    pub slots: &'a [(String, String)],
-    /// The name of the finish plane.
-    pub finish_name: &'a str,
 }
 
 /// The lane split of a finishing kernel as a unit's pieces, or `None` when the body is not of
@@ -720,8 +711,6 @@ pub fn split_unit(
         guards,
         finish,
         real_bytes,
-        slots,
-        finish_name,
     } = *request;
     let Some((split, needs)) = crate::lanes::lane_split(ctx, walk, unit, "        ")? else {
         return Ok(None);
@@ -755,27 +744,6 @@ pub fn split_unit(
         needs,
         text,
         prelude,
-        export: export(name, &rule, run_entry(name, slots, finish_name, split.stop)),
+        export: export(name, &rule),
     }))
-}
-
-/// The entry that runs a kernel to completion in rounds of the steps word, when the kernel
-/// carries that word and a
-/// finished mask; `None` otherwise.
-fn run_entry(
-    name: &str,
-    slots: &[(String, String)],
-    finish_name: &str,
-    stop: i64,
-) -> Option<String> {
-    let at = |role: &str, slot: &str| slots.iter().position(|s| s.0 == role && s.1 == slot);
-    let (word, done) = (at("lookup", "fused_steps")?, at("terminated", finish_name)?);
-    Some(
-        RUN_ENTRY
-            .replace("@NAME@", name)
-            .replace("@STOP@", &stop.to_string())
-            .replace("@LEN@", &slots.len().to_string())
-            .replace("@WORD@", &word.to_string())
-            .replace("@DONE@", &done.to_string()),
-    )
 }
