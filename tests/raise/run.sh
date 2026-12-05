@@ -238,7 +238,7 @@ if [ -n "${PYTHON:-}" ]; then
 fi
 
 # Scalar calls: the trace arm's overloads are generated from the writers' vocabulary table.
-(cd "$rs/writers" && RAPTOR_IR_LIB="$RAPTOR_IR/target/release/libraptor_ir.a" cargo test --release --features old-contract --test trace_overloads > "$here/out/overloads_test.log" 2>&1)
+(cd "$rs/writers" && RAPTOR_IR_LIB="$RAPTOR_IR/target/release/libraptor_ir.a" cargo test --release --test trace_overloads > "$here/out/overloads_test.log" 2>&1)
 leg "the committed trace overloads are what the writers' vocabulary table generates" $?
 
 mkdir -p out/scalars_driver

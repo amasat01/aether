@@ -65,11 +65,10 @@ leg_test() {
   done
 }
 
-# clippy with every warning denied: the writers in the three feature configurations the crate has (none, the replay tool's,
-# development), the reader and the raise crate in their one
+# clippy with every warning denied: the writers, the reader and the raise crate
 leg_clippy() {
   n=0
-  for run in "$CRATE|" "$CRATE|old-contract" "$CRATE|old-contract,shadow" "rs/reader|" "rs/raise|"; do
+  for run in "$CRATE|" "rs/reader|" "rs/raise|"; do
     crate=${run%%|*}; feats=${run#*|}
     (cd $crate && cargo clippy --release -j "$JOBS" --all-targets ${feats:+--features "$feats"} -- -D warnings) >"$out" 2>&1
     rc=$?
@@ -82,7 +81,7 @@ leg_clippy() {
 
 # The edges between the crate's modules (see WRITERS_DESIGN.md section 1): one line per `crate::` path in code, as
 # "file line from to". `from` and `to` are top-level modules; `unit/host` and `unit/device` are their own modules, and the
-# contract's reader and old-shape converter are told apart from its typed `types` (target `contract::<name>`).
+# contract's reader is told apart from its typed `types` (target `contract::<name>`).
 module_edges() {
   for f in $(git ls-files $CRATE/src | grep '\.rs$'); do
     rel=${f#$CRATE/src/}
@@ -111,7 +110,7 @@ leg_modules() {
   awk '{ c[$3 " -> " $4]++ } END { for (k in c) printf "  %-32s %d\n", k, c[k] }' "$out.edges" | sort
   awk '
     function leaf(t) { return t == "refuse" || t == "kind" || t == "ir" || t == "spell" || t == "contract::types" }
-    function json(t) { return t ~ /^contract::(Contract|Json|json|old|wire)/ }
+    function json(t) { return t ~ /^contract::(Contract|Json|json|wire)/ }
     function ok(f, t,   top) { top = f; sub(/\/.*/, "", top)
       if (f == t || (top == "unit" && t == "unit") ) return 1
       if (f == "refuse" || f == "kind") return 0
@@ -125,7 +124,7 @@ leg_modules() {
     { if (!ok($3, $4)) c[$1 ":" $3 ">" $4]++ }
     END { for (k in c) print k ":" c[k] }' "$out.edges" | sort >"$out.now"
   # a bare mention of the JSON reader below the unit entry is as bad as a path to it
-  for f in $(git ls-files $CRATE/src | grep '\.rs$' | grep -vE "/(contract/|unit/entry.rs|unit/team_stage.rs|lib.rs)"); do
+  for f in $(git ls-files $CRATE/src | grep '\.rs$' | grep -vE "/(contract/|unit/entry.rs|lib.rs)"); do
     grep -nE '\b(Json|Contract)\b' "$f" | grep -vE '^[0-9]+: *//' | sed -E "s|^([0-9]+):.*|${f#$CRATE/src/}:\1|" ; done >"$out.json"
   [ ! -s "$out.json" ] || { head -5 "$out.json"; echo "RED: the JSON reader is named below the unit entry"; return 1; }
   # the lane model and its entry points belong to lanes/: a file under body/ that names one of them knows the lanes

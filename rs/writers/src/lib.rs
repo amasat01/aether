@@ -17,7 +17,5 @@ pub use ir::door::RxCtx;
 pub use lanes::{lane_segments, lane_split};
 pub use refuse::{Refusal, RefusalKind};
 pub use unit::device as cuda;
-pub use unit::entry::{cuda_render, entry_body, host_render, HostSource};
-#[cfg(feature = "old-contract")]
-pub use unit::team_stage::is_team_stage;
+pub use unit::entry::{cuda_render, host_render, HostSource};
 pub use unit::team_stage::stage_body;

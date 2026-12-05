@@ -635,21 +635,10 @@ pub fn render(ctx: *mut RxCtx, walk: u32, input: &Render) -> Result<HostSource, 
     parts.extend(companion_folds(ctx, walk, &shape.walk, &name, &companions)?);
     let vectorised =
         shape.boxed.is_none() && !two_path && vectorises(ctx, walk, &shape.walk, &unit.machine)?;
-    #[cfg(feature = "shadow")]
-    let needs_diffs = interchange.text.as_deref().map(|text| {
-        let shown = BodyNeeds::scan(text);
-        [Need::Linalg, Need::Rt, Need::TileLane]
-            .into_iter()
-            .filter(|n| shown.has(*n) != interchange.needs.has(*n))
-            .map(|n| format!("{n:?} (lane text)"))
-            .collect()
-    });
     Ok(HostSource {
         text: crate::body::function::resume_lines(&parts.join("\n")).replace("HAWK_LANE_T", m.real),
         body: input.body.clone(),
         entry: name,
-        #[cfg(feature = "shadow")]
-        needs_diffs,
         meta: Meta {
             target: Target::Host,
             mode: m.id,

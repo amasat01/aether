@@ -3,11 +3,7 @@
 //! A team stage's walk only names those planes, so its body does not come from the walk: it comes
 //! from the stage record.
 use crate::body::frame::needs::{Need, Needs, Rendered};
-#[cfg(feature = "old-contract")]
-use crate::contract::types::Form;
 use crate::contract::types::{KeyAxis, MapBits, Scalar, Target, TeamStage, Unit};
-#[cfg(feature = "old-contract")]
-use crate::contract::Contract;
 use crate::ir::door::{self, RxCtx};
 use crate::kind::KEPT_PLANE;
 use crate::refuse::{nib, unknown, Refusal};
@@ -728,13 +724,6 @@ fn eigh_warp(step: &Step) -> Result<Vec<String>, Refusal> {
         "#endif",
         "hawk_tm.barrier();",
     ]))
-}
-
-/// Whether the recorded call is a team stage.
-#[cfg(feature = "old-contract")]
-pub fn is_team_stage(contract: &Contract) -> bool {
-    let unit = crate::contract::old::typed_of(contract, Target::Host);
-    unit.is_ok_and(|unit| matches!(unit.form, Form::TeamStage(_)))
 }
 
 /// The body of a team stage: the team and lane bindings, then each step in a scope of its own.

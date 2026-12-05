@@ -527,30 +527,6 @@ pub enum Exports {
 pub enum BodySource {
     /// The writers write the body from the unit's walk.
     Walk,
-    /// The caller's own body text, used in place of writing one. Only a replay of a recorded
-    /// body needs it: it goes when the library lowers kernels itself.
-    Given(GivenBody),
-}
-
-/// A body the caller wrote for the unit, which the writers use in place of writing one.
-#[derive(Debug, Clone, PartialEq)]
-pub struct GivenBody {
-    /// The body text.
-    pub text: String,
-    /// Whether the body draws random numbers.
-    pub draws_random: bool,
-    /// The run states the body commits through, in order of first use: the frame opens each on
-    /// its target, which the text does not carry.
-    pub runs: Vec<GivenRun>,
-}
-
-/// One run state of a given body and the plane it commits into.
-#[derive(Debug, Clone, PartialEq)]
-pub struct GivenRun {
-    /// The state's name after `hawk_run_`.
-    pub state: String,
-    /// The binding of the plane the run commits into.
-    pub target: String,
 }
 
 /// One render request: everything the writers read about a unit apart from its nodes.

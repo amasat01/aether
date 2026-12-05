@@ -753,6 +753,34 @@ pub fn narrows_int(active: &Active, walk: &Walk) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run state opens on the plane it names and closes after the loop.
+    #[test]
+    fn a_run_state_opens_on_its_target() {
+        let runs = [RunState {
+            target: "plane".into(),
+            element: String::new(),
+            state: "plane".into(),
+        }];
+        let lines = with_runs(vec!["x(hawk_run_plane);".into()], &runs)
+            .expect("a run with a target")
+            .join("\n");
+        assert!(lines.contains("run::open(plane)"), "{lines}");
+        assert!(!lines.contains("run::open()"), "{lines}");
+    }
+
+    /// A run state without a target is refused by name instead of written as `open()`.
+    #[test]
+    fn a_run_state_without_a_target_is_refused() {
+        let runs = [RunState {
+            target: String::new(),
+            element: String::new(),
+            state: "p".into(),
+        }];
+        let refusal = with_runs(vec![], &runs).unwrap_err();
+        assert!(refusal.reason.contains("run state p"), "{}", refusal.reason);
+    }
+
     #[test]
     fn exports_derived_and_overridden() {
         let derived = exports(&Exports::Derived, false).unwrap();

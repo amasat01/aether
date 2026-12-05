@@ -221,8 +221,6 @@ record!(Segment, "segment", [offsets_binding, j]);
 record!(ThreadBox, "thread box", [axis, t, stride]);
 record!(OneStep, "one step", [sinks, walk]);
 record!(TeamShape, "team", [threads, warps]);
-record!(GivenRun, "given run", [state, target]);
-record!(GivenBody, "given body", [text, draws_random, runs]);
 #[rustfmt::skip]
 record!(Unit, "unit", [name, target, scalar, kind, form, sinks, walk, body, active, segment,
     thread_box, one_step, rows, team, build, machine, exports, literal_table, functions, planed_scratch]);
@@ -330,16 +328,15 @@ impl Wire for BodySource {
     fn write(&self) -> Json {
         match self {
             BodySource::Walk => Json::Str("Walk".into()),
-            BodySource::Given(given) => tag("Given", given.write()),
         }
     }
     fn read(j: &Json, _key: &str) -> Result<BodySource, Refusal> {
         match j {
             Json::Str(s) if s == "Walk" => Ok(BodySource::Walk),
-            other => match tagged(other, "body")? {
-                ("Given", given) => Ok(BodySource::Given(Wire::read(given, "body")?)),
-                (name, _) => Err(unknown(format!("member {name} of body"))),
-            },
+            other => {
+                let (name, _) = tagged(other, "body")?;
+                Err(unknown(format!("member {name} of body")))
+            }
         }
     }
 }
@@ -558,11 +555,7 @@ mod tests {
             form,
             sinks: vec![1, 2],
             walk,
-            body: BodySource::Given(GivenBody {
-                text: "x\n".into(),
-                draws_random: true,
-                runs: vec![],
-            }),
+            body: BodySource::Walk,
             active: None,
             segment: Some(Segment {
                 offsets_binding: "o".into(),

@@ -421,7 +421,5 @@ pub fn render(ctx: *mut RxCtx, walk: u32, input: &Render) -> Result<HostSource, 
             range_function,
             ..crate::unit::Facts::default()
         },
-        #[cfg(feature = "shadow")]
-        needs_diffs: None,
     })
 }

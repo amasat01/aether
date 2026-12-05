@@ -2,8 +2,6 @@
 //! preludes its calls name. The code that
 //! writes a helper call records the need at that moment; the unit code reads the set instead of
 //! searching the finished text.
-//! `Needs::scan` is the one place that still searches text, for the helpers of a body the caller
-//! gave and for the shadow check; a given body states its run states beside its text.
 use std::collections::BTreeSet;
 
 /// One helper, header or prelude a rendered body may call for.
@@ -163,71 +161,11 @@ impl Needs {
             self.push_state(run)
         }
     }
-
-    /// The helper needs a finished text shows by its substrings: the only search of text left. It
-    /// serves a body the caller gave and the shadow check of the recorded needs. Run states are
-    /// not read from text: they name a target, which the text does not carry.
-    pub fn scan(text: &str) -> Needs {
-        let tests: [(Need, &str); 20] = [
-            (Need::StoreCompensated, "hawk_abi::store_compensated("),
-            (Need::Tiled, "hawk_abi::tiled<"),
-            (Need::WarpSum, "hawk_abi::warp_sum<"),
-            (Need::Spacing, "hawk_abi::spacing("),
-            (Need::MixCount, "hawk_abi::mix_count("),
-            (Need::Integers, "aether::integer::"),
-            (Need::Linalg, "aether::linalg::"),
-            (Need::Rt, "aether::rt::"),
-            (Need::Geometry, "aether::geometry::"),
-            (Need::Team, "aether::linalg::team::"),
-            (Need::AccumOr, "hawk_abi::accum_or("),
-            (Need::AccumOrAt, "hawk_abi::accum_or_at("),
-            (Need::ViewItem, "hawk_abi::view_item<"),
-            (Need::Edge, "aether::edge::"),
-            (Need::AccumAt, "hawk_abi::accum_add_at("),
-            (
-                Need::AccumCompensatedAt,
-                "hawk_abi::accum_add_compensated_at(",
-            ),
-            (Need::AccumCompensated, "hawk_abi::accum_add_compensated("),
-            (Need::AccumRun, "aether::accum::run::"),
-            (Need::ElementAtomic, "aether::accum::atomic::"),
-            (Need::Random, "aether::random::"),
-        ];
-        let mut needs = Needs::default();
-        for (need, sub) in tests {
-            if text.contains(sub) {
-                needs.record(need)
-            }
-        }
-        if text.contains("hawk_abi::blend(") {
-            needs.record(Need::Blend)
-        }
-        if text.contains("hawk_abi::select_item<") {
-            needs.record(Need::SelectItem)
-        }
-        if text.contains("hawk_abi::tile_lane<") {
-            needs.record(Need::TileLane)
-        }
-        if text.contains("aether::accum::run::add") && text.contains("Compensated") {
-            needs.record(Need::CompensatedRun)
-        }
-        needs
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The scan finds a helper by its call and leaves the run states to whoever supplied the body.
-    #[test]
-    fn scan_reads_calls_and_no_runs() {
-        let text = "x = hawk_abi::blend(c, a, b);\naether::accum::run::addCompensated<4>(t, hawk_run_b);\nf(hawk_run_a);\ng(hawk_run_b);";
-        let n = Needs::scan(text);
-        assert!(n.has(Need::Blend) && n.has(Need::CompensatedRun) && n.has(Need::AccumRun));
-        assert!(!n.has(Need::Rt));
-        assert!(n.runs.is_empty());
-    }
 
     /// A target committed at two elements holds two states, the same element again the state it had, and a target past
     /// `MAX_RUN_STATES` elements none: that commit goes without a run.
