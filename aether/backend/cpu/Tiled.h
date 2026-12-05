@@ -7,7 +7,7 @@
  * @file Tiled.h
  * @brief SIMD-packet loop drivers: `packetFor`/`packetFlatFor` (context-aware
  *        — `omp_in_parallel()` -> `omp for nowait`; explicit `parallel=true`
- *        -> a new `omp parallel for` region; else serial),
+ *        at nesting level 0 -> a new `omp parallel for` region; else serial),
  *        `packetCapture<T>(expr, pi) -> PacketItem`, `packetEval`/
  *        `packetEvalParallel`, and an L2-cache-sized tiled form
  *        (`optimalTileSize`/`packetBatchedFor`).
@@ -42,12 +42,30 @@ namespace aether {
 
 namespace detail {
 
-// OpenMP queries; a build without OpenMP (Apple clang without libomp) runs the tiled loops on one thread.
+// OpenMP queries; a build without OpenMP (Apple clang without libomp) runs the
+// tiled loops on one thread. `ompInParallel` answers only whether the loop may
+// be work-shared across an ACTIVE team (an orphaned `omp for` is then valid);
+// whether a new team may open is `mayOpenTeam`.
 inline bool ompInParallel() {
 #if defined(_OPENMP)
     return omp_in_parallel() != 0;
 #else
     return false;
+#endif
+}
+
+// Whether a loop that asks for parallelism may open a new team here. Only the
+// outermost level may: inside a region of ONE thread `omp_in_parallel()` is
+// false (the region is inactive), yet a team opened there would be nested and
+// oversubscribe the machine on every call. A build without OpenMP has no team
+// to open, and the pragma that would open one is ignored, so the answer is true
+// there.
+inline bool mayOpenTeam()
+{
+#if defined(_OPENMP)
+    return omp_get_level() == 0;
+#else
+    return true;
 #endif
 }
 
@@ -141,8 +159,8 @@ void packetFlatFor(std::size_t begin, std::size_t end, Func&& body)
  *          - already inside an `omp parallel` region: work-share the full
  *            packets via `#pragma omp for schedule(static) nowait`, tail
  *            on one thread via `#pragma omp single nowait`;
- *          - outside and `parallel == true`: open a new `omp parallel for`
- *            region;
+ *          - outside any region and `parallel == true`: open a new
+ *            `omp parallel for` region;
  *          - outside and `parallel == false` (default): serial — delegates
  *            to `packetFlatFor`.
  */
@@ -164,7 +182,7 @@ void packetFor(std::size_t begin, std::size_t end, Func&& body, bool parallel = 
 #endif
         if (tailStart < end)
             body(PacketIndex<W>::makeTail(tailStart, end - tailStart));
-    } else if (parallel) {
+    } else if (parallel && detail::mayOpenTeam()) {
 #if defined(_OPENMP)
 #pragma omp parallel for schedule(static)
 #endif
@@ -300,8 +318,8 @@ void processTile(std::size_t tileStart, std::size_t tileEnd, Func&& body)
  * @brief Context-aware SIMD packet loop with L2-derived tile sizing:
  *          - already inside an `omp parallel` region: work-share the tiles
  *            via `#pragma omp for schedule(static) nowait`;
- *          - outside and `parallel == true`: open a new `omp parallel for`
- *            region over the tiles;
+ *          - outside any region and `parallel == true`: open a new
+ *            `omp parallel for` region over the tiles;
  *          - outside and `parallel == false` (default): serial tile loop.
  *
  * Thread-count clamp: when the L2-derived tile is large enough that the
@@ -351,7 +369,7 @@ void packetBatchedFor(std::size_t begin, std::size_t end, Func&& body, std::size
             const std::size_t tileEnd = std::min(tileStart + tile, end);
             detail::processTile<T>(tileStart, tileEnd, body);
         }
-    } else if (parallel) {
+    } else if (parallel && detail::mayOpenTeam()) {
 #if defined(_OPENMP)
 #pragma omp parallel for schedule(static)
 #endif

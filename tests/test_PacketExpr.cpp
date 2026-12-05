@@ -25,6 +25,8 @@
 // single-rounding-per-op semantics — never by relying on today's compiler
 // happening to keep them in step.
 
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -33,6 +35,10 @@
 #include <gtest/gtest.h>
 
 #include <aether/aether.h>
+
+#if defined(_OPENMP)
+#include <omp.h>
+#endif
 
 namespace aether_tests {
 namespace {
@@ -236,6 +242,170 @@ TEST_F(PacketExprBitIdentityTest, PacketCaptureThenAssignMatchesDirectPacketEval
 
     EXPECT_EQ(0, std::memcmp(outDirect.data(), outCaptured.data(), outDirect.size() * sizeof(double)))
         << "packetCapture-then-packetAssign diverges from a direct packetEval of the same expression";
+}
+
+// A parallel packet loop asked for from a region of ONE thread must not open a
+// second team: `omp_in_parallel()` is false there, so only the nesting level
+// tells the caller is already inside a region. The deepest level and the
+// largest team the loop body sees are the observable.
+class PacketTeamTest : public ::testing::Test { };
+
+struct TeamProbe {
+    std::atomic<int> deepestLevel{ 0 };
+    std::atomic<int> largestTeam{ 0 };
+
+    void record()
+    {
+#if defined(_OPENMP)
+        raiseTo(deepestLevel, omp_get_level());
+        raiseTo(largestTeam, omp_get_num_threads());
+#else
+        raiseTo(deepestLevel, 0);
+        raiseTo(largestTeam, 1);
+#endif
+    }
+
+private:
+    static void raiseTo(std::atomic<int>& slot, int value)
+    {
+        int seen = slot.load();
+        while (seen < value && !slot.compare_exchange_weak(seen, value)) { }
+    }
+};
+
+// The per-sample value a loop body writes, so a loop's result can be compared
+// with the serial one.
+inline void writePacket(std::vector<double>& out,
+    const aether::PacketIndex<aether::simd::PreferredWidth<double>>& pi)
+{
+    for (std::size_t lane = 0; lane < pi.active_; ++lane)
+        out[pi.base_ + lane] = static_cast<double>(pi.base_ + lane) * 1.5;
+}
+
+// Runs `loop` under the region the case names; `probe` collects what the body
+// saw. `kind`: 0 = no region, 1 = `num_threads(1)`, 2 = `if (0)`.
+template<class Loop>
+void runUnderRegion(int kind, TeamProbe& probe, Loop&& loop)
+{
+#if defined(_OPENMP)
+    omp_set_num_threads(4);
+    if (kind == 1) {
+#pragma omp parallel num_threads(1)
+        loop(probe);
+    } else if (kind == 2) {
+#pragma omp parallel if (0)
+        loop(probe);
+    } else {
+        loop(probe);
+    }
+#else
+    (void)kind;
+    loop(probe);
+#endif
+}
+
+// `dispatch(probe, out)` runs one parallel-requesting loop that records into
+// `probe` and writes into `out`; it must match the serial loop and open no
+// team.
+template<class Dispatch>
+void expectNoTeamInsideRegionsOfOneThread(Dispatch&& dispatch)
+{
+    std::vector<double> serial(kN, 0.0);
+    aether::packetFlatFor<double>(
+        0, kN, [&](const auto& pi) { writePacket(serial, pi); });
+    for (int kind : { 1, 2 }) {
+        std::vector<double> values(kN, 0.0);
+        TeamProbe probe;
+        runUnderRegion(kind, probe, [&](TeamProbe& p) { dispatch(p, values); });
+        EXPECT_EQ(values, serial) << "region kind " << kind;
+#if defined(_OPENMP)
+        constexpr int kExpectedLevel = 1;
+#else
+        constexpr int kExpectedLevel = 0;
+#endif
+        EXPECT_EQ(probe.deepestLevel.load(), kExpectedLevel)
+            << "region kind " << kind << ": a second team opened";
+        EXPECT_EQ(probe.largestTeam.load(), 1)
+            << "region kind " << kind
+            << ": the loop ran on more than one thread";
+    }
+}
+
+TEST_F(PacketTeamTest, PacketForInsideARegionOfOneThreadOpensNoTeam)
+{
+    expectNoTeamInsideRegionsOfOneThread(
+        [](TeamProbe& p, std::vector<double>& out) {
+            aether::packetFor<double>(
+                0, kN,
+                [&](const auto& pi) {
+                    p.record();
+                    writePacket(out, pi);
+                },
+                true);
+        });
+}
+
+TEST_F(PacketTeamTest, PacketBatchedForInsideARegionOfOneThreadOpensNoTeam)
+{
+    expectNoTeamInsideRegionsOfOneThread(
+        [](TeamProbe& p, std::vector<double>& out) {
+            aether::packetBatchedFor<double>(
+                0, kN,
+                [&](const auto& pi) {
+                    p.record();
+                    writePacket(out, pi);
+                },
+                sizeof(double), true, 8);
+        });
+}
+
+TEST_F(
+    PacketTeamTest, PacketEvalParallelInsideARegionOfOneThreadMatchesSerialEval)
+{
+    std::vector<double> aBuf, bBuf, cBuf;
+    fillDeterministic<3>(aBuf, bBuf, cBuf);
+    std::vector<double> outParallel(3 * kN, 0.0), outSerial(3 * kN, 0.0);
+    auto av = make_view<double, 3, dyn>(aBuf.data(), Device(kDLCPU), kN);
+    auto bv = make_view<double, 3, dyn>(bBuf.data(), Device(kDLCPU), kN);
+    auto ovParallel
+        = make_view<double, 3, dyn>(outParallel.data(), Device(kDLCPU), kN);
+    auto ovSerial
+        = make_view<double, 3, dyn>(outSerial.data(), Device(kDLCPU), kN);
+    auto expr = av + 0.5 * bv;
+
+    aether::packetEval(ovSerial, expr);
+    TeamProbe unused;
+    runUnderRegion(1, unused,
+        [&](TeamProbe&) { aether::packetEvalParallel(ovParallel, expr); });
+
+    EXPECT_EQ(0,
+        std::memcmp(outParallel.data(), outSerial.data(),
+            outParallel.size() * sizeof(double)));
+}
+
+// Without this case a fix could pass by never running in parallel. A build
+// without OpenMP has no team to open: the loops run serially at level 0.
+TEST_F(PacketTeamTest, OutsideAnyRegionTheTeamStillOpens)
+{
+    TeamProbe forProbe;
+    TeamProbe batchedProbe;
+#if defined(_OPENMP)
+    omp_set_num_threads(4);
+#endif
+    aether::packetFor<double>(
+        0, kN, [&](const auto&) { forProbe.record(); }, true);
+    aether::packetBatchedFor<double>(
+        0, kN, [&](const auto&) { batchedProbe.record(); }, sizeof(double),
+        true, 8);
+#if defined(_OPENMP)
+    EXPECT_EQ(forProbe.deepestLevel.load(), 1);
+    EXPECT_GE(forProbe.largestTeam.load(), 2);
+    EXPECT_EQ(batchedProbe.deepestLevel.load(), 1);
+    EXPECT_GE(batchedProbe.largestTeam.load(), 2);
+#else
+    EXPECT_EQ(forProbe.deepestLevel.load(), 0);
+    EXPECT_EQ(batchedProbe.largestTeam.load(), 1);
+#endif
 }
 
 } // namespace
