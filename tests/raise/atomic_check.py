@@ -22,23 +22,23 @@ SLOTS = 8
 
 @hawk.kernel
 def atomicFolds(slot: Index, value: Scalar, lowest: WideOut[Scalar], highest: WideOut[Scalar]):
-    hawk.scatter(lowest)[slot].min(value)
-    hawk.scatter(highest)[slot].max(value)
+    hawk.scatter(lowest, edge="unchecked")[slot].min(value)
+    hawk.scatter(highest, edge="unchecked")[slot].max(value)
 
 
 @hawk.kernel
 def atomicOld(slot: Index, value: Scalar, other: Scalar, swapped: WideOut[Scalar], claimed: WideOut[Scalar],
               ticket: WideOut[Scalar], seen: Mutable[Scalar]):
-    first = hawk.scatter(swapped)[slot].exchange(value)
-    second = hawk.scatter(claimed)[slot].compare_exchange(value, other)
-    third = hawk.scatter(ticket)[slot].add(value, old=True)
+    first = hawk.scatter(swapped, edge="unchecked")[slot].exchange(value)
+    second = hawk.scatter(claimed, edge="unchecked")[slot].compare_exchange(value, other)
+    third = hawk.scatter(ticket, edge="unchecked")[slot].add(value, old=True)
     seen = first + second + third
 
 
 @hawk.kernel
 def atomicBits(slot: Index, bits: Index, kept: WideOut[Int32], flipped: WideOut[Int32]):
-    hawk.scatter(kept)[slot].and_(hawk.math.int32(bits))
-    hawk.scatter(flipped)[slot].xor(hawk.math.int32(bits))
+    hawk.scatter(kept, edge="unchecked")[slot].and_(hawk.math.int32(bits))
+    hawk.scatter(flipped, edge="unchecked")[slot].xor(hawk.math.int32(bits))
 
 
 TWINS = {k.name: k for k in (atomicFolds, atomicOld, atomicBits)}

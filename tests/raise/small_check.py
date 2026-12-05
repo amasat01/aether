@@ -34,8 +34,8 @@ def finishAbove(x: hawk.Scalar, y: Mutable[hawk.Scalar], terminated: Terminated)
 @hawk.kernel
 def scatterTotals(key: hawk.Index, value: hawk.Scalar, bins: hawk.WideOut[hawk.Scalar],
                   orderedBins: hawk.WideOut[hawk.Scalar]):
-    hawk.scatter(bins)[key] += value
-    hawk.scatter(orderedBins, contract="ordered")[key] += value
+    hawk.scatter(bins, edge="unchecked")[key] += value
+    hawk.scatter(orderedBins, contract="ordered", edge="unchecked")[key] += value
 
 
 @hawk.kernel

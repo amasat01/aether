@@ -31,12 +31,12 @@ def gather(row: Index, table: Table[Scalar], out: Mutable[Scalar]):
 
 @hawk.kernel
 def scatter(slot: Index, value: Scalar, out: WideOut[Scalar]):
-    hawk.scatter(out)[slot] = 2.0 * value
+    hawk.scatter(out, edge="unchecked")[slot] = 2.0 * value
 
 
 @hawk.kernel
 def tally(key: Index, value: Scalar, bins: WideOut[Scalar]):
-    hawk.scatter(bins, contract="plain")[key] += value
+    hawk.scatter(bins, contract="plain", edge="unchecked")[key] += value
 
 
 @hawk.kernel

@@ -21,8 +21,8 @@ TRIPS = 3
 @hawk.kernel
 def loopStores(slot: Index, value: Scalar, lowest: WideOut[Scalar], highest: WideOut[Scalar]):
     for step in range(TRIPS):
-        hawk.scatter(lowest)[slot + step].min(value)
-        hawk.scatter(highest)[slot + step].max(value)
+        hawk.scatter(lowest, edge="unchecked")[slot + step].min(value)
+        hawk.scatter(highest, edge="unchecked")[slot + step].max(value)
 
 
 if __name__ == "__main__":

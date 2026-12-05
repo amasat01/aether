@@ -522,13 +522,6 @@ pub enum Exports {
     Text(String),
 }
 
-/// Where the unit's body comes from.
-#[derive(Debug, Clone, PartialEq)]
-pub enum BodySource {
-    /// The writers write the body from the unit's walk.
-    Walk,
-}
-
 /// One render request: everything the writers read about a unit apart from its nodes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Unit {
@@ -546,8 +539,6 @@ pub struct Unit {
     pub sinks: Vec<u32>,
     /// The unit's arguments; none for a stage that has no walk of its own.
     pub walk: Option<Walk>,
-    /// Where the body comes from.
-    pub body: BodySource,
     /// The active set, when the launch runs only listed samples.
     pub active: Option<Active>,
     /// The run segment, when the launch covers one run.

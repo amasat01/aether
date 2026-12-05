@@ -24,22 +24,22 @@ LENGTH = 16
 
 @hawk.kernel
 def plain(key: hawk.Index, value: hawk.Scalar, bins: hawk.WideOut[hawk.Scalar]):
-    hawk.scatter(bins, contract="plain")[key] += value
+    hawk.scatter(bins, contract="plain", edge="unchecked")[key] += value
 
 
 @hawk.kernel
 def compensated(key: hawk.Index, value: hawk.Scalar, bins: hawk.WideOut[hawk.Scalar]):
-    hawk.scatter(bins)[key] += value
+    hawk.scatter(bins, edge="unchecked")[key] += value
 
 
 @hawk.kernel
 def orderedMin(key: hawk.Index, value: hawk.Scalar, bins: hawk.WideOut[hawk.Scalar]):
-    hawk.scatter(bins, contract="ordered")[key].min(value)
+    hawk.scatter(bins, contract="ordered", edge="unchecked")[key].min(value)
 
 
 @hawk.kernel
 def orderedMax(key: hawk.Index, value: hawk.Scalar, bins: hawk.WideOut[hawk.Scalar]):
-    hawk.scatter(bins, contract="ordered")[key].max(value)
+    hawk.scatter(bins, contract="ordered", edge="unchecked")[key].max(value)
 
 
 def twin(base: Kernel, summation: str, edge: str) -> Kernel:

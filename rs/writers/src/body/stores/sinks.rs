@@ -481,9 +481,10 @@ pub(super) fn accum_of(f: &mut Frame, sink: u32) -> Result<(), Refusal> {
             comp = Some(binding_name(ZEROED_PLANE, 0, &plane)?)
         }
     }
-    // One index under no edge rule or under `clamp` is the flat keyed form (runs, compensation) whatever the plane declares: a
-    // view with one axis takes the key as its element, and a clamped key keeps its runs, being a monotone function of it. The
-    // other edge rules drop or wrap a key, which a run cannot follow, and a value of rank above zero is added component by
+    // One index under no edge rule, under `clamp` or under `zero` is the flat keyed form (runs, compensation) whatever the plane
+    // declares: a view with one axis takes the key as its element; a clamped key keeps its runs, being a monotone function of
+    // it; a dropped key leaves its lane out of the commit, as a masked lane is, and the lanes of a run share one key, so a run
+    // is dropped whole. `wrap` moves a key, which a run cannot follow, and a value of rank above zero is added component by
     // component at the elements of a plane with axes.
     let edge = text_field(f.ctx(), h, "edge")?;
     // A plane that states no axes has no stated extent along the key, so its elements of a vector or matrix cannot be placed.
@@ -492,12 +493,12 @@ pub(super) fn accum_of(f: &mut Frame, sink: u32) -> Result<(), Refusal> {
             "a scattered accumulate of a rank > 0 value into a plane that states no axes",
         ));
     }
-    if operands.len() > 2 || !shape.is_empty() || !matches!(edge.as_str(), "unchecked" | "clamp") {
-        // a value added at several indices, or a vector or matrix added at one, under no drop or wrap: the wings prove a run along
-        // the lane axes every index is invariant along, and the lanes of such a run add into one element (each component of a
-        // value is its own element, with its own run state)
-        let several = (operands.len() > 2 || !shape.is_empty())
-            && matches!(edge.as_str(), "unchecked" | "clamp");
+    let flat_edge = matches!(edge.as_str(), "unchecked" | "clamp" | "zero");
+    if operands.len() > 2 || !shape.is_empty() || !flat_edge {
+        // a value added at several indices, or a vector or matrix added at one, under no wrap: the wings prove a run along the
+        // lane axes every index is invariant along, and the lanes of such a run add into one element (each component of a value
+        // is its own element, with its own run state); a dropped index drops the whole run, its lanes sharing the index
+        let several = (operands.len() > 2 || !shape.is_empty()) && flat_edge;
         let run = match several {
             true => key_run_of(f, sink)?
                 .filter(|(form, ..)| form == "proven")
@@ -515,16 +516,32 @@ pub(super) fn accum_of(f: &mut Frame, sink: u32) -> Result<(), Refusal> {
         return accum_at(f, h, &operands, &at);
     }
     let key = f.arg(operands[1])?;
-    let position = if edge == "clamp" {
-        f.need(Need::Edge);
-        format!("aether::edge::clamp({key}, {target}.extent(0))")
-    } else {
-        key
+    let (position, inside) = match edge.as_str() {
+        "clamp" => {
+            f.need(Need::Edge);
+            (
+                format!("aether::edge::clamp({key}, {target}.extent(0))"),
+                None,
+            )
+        }
+        "zero" => {
+            f.need(Need::Edge);
+            let test = format!("aether::edge::inside({key}, {target}.extent(0))");
+            (key, Some(test))
+        }
+        _ => (key, None),
+    };
+    // a key outside the plane writes nothing
+    let kept = |line: String| match &inside {
+        Some(test) => format!("if ({test}) {{ {line} }}"),
+        None => line,
     };
     let index = format!("aether::SampleIndex::make(static_cast<std::size_t>({position}))");
     if contract == "or" {
         f.need(Need::AccumOr);
-        f.emit(format!("hawk_abi::accum_or({target}, {index}, {value});"));
+        f.emit(kept(format!(
+            "hawk_abi::accum_or({target}, {index}, {value});"
+        )));
         return Ok(());
     }
     let c = if comp.is_some() { "Compensated" } else { "" };
@@ -564,7 +581,7 @@ pub(super) fn accum_of(f: &mut Frame, sink: u32) -> Result<(), Refusal> {
             format!("aether::accum::run::{name}({});", args.join(", "))
         }
     };
-    f.emit(line);
+    f.emit(kept(line));
     Ok(())
 }
 

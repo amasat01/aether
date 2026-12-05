@@ -222,7 +222,7 @@ record!(ThreadBox, "thread box", [axis, t, stride]);
 record!(OneStep, "one step", [sinks, walk]);
 record!(TeamShape, "team", [threads, warps]);
 #[rustfmt::skip]
-record!(Unit, "unit", [name, target, scalar, kind, form, sinks, walk, body, active, segment,
+record!(Unit, "unit", [name, target, scalar, kind, form, sinks, walk, active, segment,
     thread_box, one_step, rows, team, build, machine, exports, literal_table, functions, planed_scratch]);
 
 // The shapes below are irregular, so each has a short hand-written pair: a data member is a
@@ -320,23 +320,6 @@ impl Wire for FunctionBody {
             ("Traced", traced) => Ok(FunctionBody::Traced(Wire::read(traced, "function body")?)),
             ("Native", text) => Ok(FunctionBody::Native(Wire::read(text, "function body")?)),
             (name, _) => Err(unknown(format!("member {name} of function body"))),
-        }
-    }
-}
-
-impl Wire for BodySource {
-    fn write(&self) -> Json {
-        match self {
-            BodySource::Walk => Json::Str("Walk".into()),
-        }
-    }
-    fn read(j: &Json, _key: &str) -> Result<BodySource, Refusal> {
-        match j {
-            Json::Str(s) if s == "Walk" => Ok(BodySource::Walk),
-            other => {
-                let (name, _) = tagged(other, "body")?;
-                Err(unknown(format!("member {name} of body")))
-            }
         }
     }
 }
@@ -555,7 +538,6 @@ mod tests {
             form,
             sinks: vec![1, 2],
             walk,
-            body: BodySource::Walk,
             active: None,
             segment: Some(Segment {
                 offsets_binding: "o".into(),

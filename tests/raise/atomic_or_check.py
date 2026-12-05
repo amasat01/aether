@@ -19,7 +19,7 @@ SLOTS = 8
 
 @hawk.kernel
 def atomicOr(slot: Index, bits: Index, flags: WideOut[Int32]):
-    hawk.scatter(flags)[slot] |= hawk.math.int32(bits)
+    hawk.scatter(flags, edge="unchecked")[slot] |= hawk.math.int32(bits)
 
 
 if __name__ == "__main__":
