@@ -13,6 +13,7 @@ use crate::kind::ZEROED_PLANE;
 use crate::lanes::device as persist;
 use crate::refuse::{nib, Refusal};
 use crate::spell::binding_name;
+use crate::spell::device_entry_symbol;
 use crate::unit::entry::{HostSource, Render};
 use crate::unit::sums;
 use crate::unit::two_path;
@@ -127,12 +128,6 @@ fn lane_split_of(
             _ => None,
         },
     )
-}
-
-/// The symbol the device text exports for the entry of the unit named `name`, as the host text's `_host` does: the one place that
-/// names it, so no unit name can be a keyword or a function of the language the text is written in.
-pub(crate) fn exported(name: &str) -> String {
-    format!("{name}_device")
 }
 
 /// The kernel that folds the companion of `target` into it, for the kernel named `name`: the one place
@@ -324,7 +319,11 @@ fn two_path_entry(
     let Some(split) = lane_split_of(ctx, walk, unit, w)? else {
         return Ok((lines, vec![]));
     };
-    let signature = prologue::entry_signature(w, &exported(&unit.name), unit.build.launch_bounds)?;
+    let signature = prologue::entry_signature(
+        w,
+        &device_entry_symbol(&unit.name),
+        unit.build.launch_bounds,
+    )?;
     let counts_finished = split.guard.is_some();
     let cut = persist::Cut {
         name: &unit.name,
@@ -387,7 +386,7 @@ pub fn render(ctx: *mut RxCtx, walk: u32, input: &Render) -> Result<HostSource, 
         ),
         exports,
         input.functions.clone(),
-        prologue::entry_signature(&w, &exported(&name), unit.build.launch_bounds)?,
+        prologue::entry_signature(&w, &device_entry_symbol(&name), unit.build.launch_bounds)?,
         "{".to_string(),
         unpack(ctx, walk, &w)?,
     ];
@@ -438,8 +437,8 @@ mod tests {
     fn a_unit_name_that_is_a_keyword_is_exported_under_a_symbol_that_is_not() {
         // the host text's `<name>_host` is the reference form
         for name in ["double", "int", "class", "template"] {
-            assert_eq!(exported(name), format!("{name}_device"));
-            assert_ne!(exported(name), name);
+            assert_eq!(device_entry_symbol(name), format!("{name}_device"));
+            assert_ne!(device_entry_symbol(name), name);
         }
         assert_eq!(fold_entry("double", "t"), "double__fold_t");
     }

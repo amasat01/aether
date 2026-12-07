@@ -9,6 +9,7 @@ use crate::lanes::split::LaneSplit;
 use crate::refuse::{fault, Refusal};
 use crate::spell::binding_name;
 use crate::spell::carry_type;
+use crate::spell::device_entry_symbol;
 use std::collections::BTreeSet;
 
 /// A step of at most this many operations has its chunk loop unrolled by four.
@@ -187,7 +188,7 @@ fn fast_head(signature: &str, name: &str, params: &str, entry: &str) -> Result<S
 
 /// What the two fast entries are cut from.
 pub struct Cut<'a> {
-    /// The unit's name, which the fast entries are named after; the entry's own symbol is its `exported` one.
+    /// The unit's name, which the fast entries are named after; the entry's own symbol is `device_entry_symbol` of it.
     pub name: &'a str,
     /// The own entry's signature line, from which the fast entries' heads are made.
     pub signature: String,
@@ -362,7 +363,7 @@ fn persist_parts(cut: &Cut) -> Result<PersistParts, Refusal> {
     };
     let head = fast_head(
         &cut.signature,
-        &crate::unit::device::render::exported(cut.name),
+        &device_entry_symbol(cut.name),
         PERSIST_PARAMS,
         &persist_function(cut.name),
     )?;
@@ -716,7 +717,7 @@ fn range_parts(cut: &Cut) -> Result<RangeParts, Refusal> {
         .ok_or_else(|| fault("range entry: no runtime trip count"))?;
     let head = fast_head(
         &cut.signature,
-        &crate::unit::device::render::exported(cut.name),
+        &device_entry_symbol(cut.name),
         RANGE_PARAMS,
         &range_function(cut.name),
     )?;

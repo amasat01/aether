@@ -158,7 +158,7 @@ fn facts_of(
         symbol: if host {
             crate::unit::host::render::exported(&source.entry)
         } else {
-            crate::unit::device::render::exported(&source.entry)
+            crate::spell::device_entry_symbol(&source.entry)
         },
         row_planes: crate::unit::sums::row_planes(ctx, &unit.sinks, slots)?,
         companions: crate::ir::analysis::companions(ctx, walk)?

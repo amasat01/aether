@@ -761,6 +761,12 @@ pub fn ident(name: &str) -> String {
     }
 }
 
+/// The symbol the device text exports for the entry of the unit named `name`, as the host text's `_host` does: the one place that
+/// names it, so no unit name can be a keyword or a function of the language the text is written in.
+pub fn device_entry_symbol(name: &str) -> String {
+    format!("{name}_device")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
