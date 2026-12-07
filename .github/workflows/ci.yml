@@ -187,7 +187,7 @@ jobs:
           path: raptor
           token: ${{ secrets.SIBLING_READ_TOKEN || github.token }}
           pins: aether/.github/companions
-      - run: cargo build --release -p raptor_ir
+      - run: cargo build --release -p raptor_ir -p raptor_wings
         working-directory: raptor
       - run: make gate-rs GATE_JOBS=$(nproc)
         working-directory: aether
