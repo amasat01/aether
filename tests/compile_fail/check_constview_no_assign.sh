@@ -157,7 +157,7 @@ int main()
     return 0;
 }
 EOF
-arm D10-SCALAR-INT fail "no implicit conversion (D10)" "${WORK}/D10-SCALAR-INT.cpp"
+arm D10-SCALAR-INT fail "no implicit conversion; spell v[i] = 2.0" "${WORK}/D10-SCALAR-INT.cpp"
 
 # ---- ARM D10-SCALAR-CONTROL (exact scalar type still assigns) -------------
 cat > "${WORK}/D10-SCALAR-CONTROL.cpp" <<'EOF'
