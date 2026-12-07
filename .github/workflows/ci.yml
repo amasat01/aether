@@ -78,7 +78,7 @@ jobs:
         if: steps.memo.outputs.run == 'true'
 
       # warnings as errors, then the manifest gate (check_gate.sh, never the binary bare)
-      - run: make gate-cpp gate_debug=${{ matrix.debug_mode }} GATE_JOBS=$(nproc)
+      - run: make gate-cpp gate_debug=${{ matrix.debug_mode }} GATE_JOBS=$(nproc) RAPTOR_SRC=raptor
         if: steps.memo.outputs.run == 'true'
       - if: always() && steps.memo.outputs.run == 'true'
         run: ccache -s
@@ -110,9 +110,16 @@ jobs:
 
       # A pass is remembered under a digest of every input this job reads: the tree, this workflow and the toolchain. On a hit
       # the job succeeds without building.
+      # the facts header of the raptor wing is an input of the build: this branch's raptor, else main
+      - uses: ./.github/actions/companion
+        with:
+          repo: raptor
+          path: raptor
+          token: ${{ secrets.SIBLING_READ_TOKEN || github.token }}
+          pins: .github/companions
       - id: memo
         run: |
-          digest=$(.github/ci_digest.sh --tree . --skip docs/ --skip .github/ --file .github/workflows/ci.yml --str "${ImageVersion:-}" --str "$(g++-13 --version 2>/dev/null | head -1 || true)") || exit 1
+          digest=$(.github/ci_digest.sh --tree . --skip docs/ --skip .github/ --tree raptor --only rs/wings/cards/ --file .github/workflows/ci.yml --str "${ImageVersion:-}" --str "$(g++-13 --version 2>/dev/null | head -1 || true)") || exit 1
           [ -n "$digest" ] || { echo "::error::empty digest"; exit 1; }
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - id: pass
@@ -146,7 +153,7 @@ jobs:
         if: steps.plan.outputs.run == 'true'
 
       # build with ASan/UBSan, then the runtime-linked, canary and manifest checks (tests/sanitize/cpp_gate.sh)
-      - run: make gate-sanitize GATE_JOBS=$(nproc)
+      - run: make gate-sanitize GATE_JOBS=$(nproc) RAPTOR_SRC=raptor
         if: steps.plan.outputs.run == 'true'
       - if: always() && steps.plan.outputs.run == 'true'
         run: ccache -s
@@ -165,6 +172,28 @@ jobs:
   # conditional-call loop. The step passes only if the mismatch is reported.
   # The arrays binding and its CUDA 12 plugin built with clang (the wheels use gcc): a source build with clang and a
   # CUDA toolkit must work, and the plugin must export only the seam.
+
+  rust:
+    # The Rust crates of the numerics (writers, reader, raise) against raptor's built IR library: fmt, dependency tables,
+    # global state, tests (the raise crate runs the real compiler), clippy and the module edges.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: aether
+      - uses: ./aether/.github/actions/companion
+        with:
+          repo: raptor
+          path: raptor
+          token: ${{ secrets.SIBLING_READ_TOKEN || github.token }}
+          pins: aether/.github/companions
+      - run: cargo build --release -p raptor_ir
+        working-directory: raptor
+      - run: make gate-rs GATE_JOBS=$(nproc)
+        working-directory: aether
+        env:
+          CXX: g++-13
+
   clang-plugins:
     runs-on: ubuntu-24.04
     env:

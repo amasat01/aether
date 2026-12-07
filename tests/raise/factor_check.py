@@ -12,8 +12,6 @@ from hawk.trace import decl
 from hawk.trace.kernel import Kernel
 import hawk.math as m
 
-import ulp
-
 out = pathlib.Path(__file__).parent / "out" / "factors_driver"
 RNG = np.random.default_rng(20261209)
 SIZE = 512

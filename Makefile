@@ -183,6 +183,8 @@ gate_env     = export CMAKE_BUILD_PARALLEL_LEVEL=$(GATE_JOBS) PATH="$(CURDIR)/$(
 # the tests that run against the INSTALLED wheel (the others read the source tree: dsc/aether has no _core)
 gate_wheel_tests = test_arrays.py test_ft_payload.py test_fft.py test_openmp.py
 gate_sub     = $(MAKE) j=$(GATE_JOBS) install_path=$(GATE_DIR)/prefix warn=ON
+# the raptor wing's generated facts header, a named input of every aether build: gate_facts,<cpu|cuda>
+gate_facts   = $(abspath $(RAPTOR_SRC))/rs/wings/cards/$(1)
 
 # Layering guard for a header tree cut into root/, components/ and wings/<name>/: every AETHER_* macro the shared
 # layers use is defined by each wing, and a planted violation is rejected. Usage: make check-layers layers_tree=<dir>
@@ -192,7 +194,7 @@ check-layers:
 	@test -n "$(layers_tree)" || { echo "set layers_tree=<layered header tree>"; exit 2; }
 	tests/layers/check_layers.sh "$(layers_tree)"
 
-.PHONY: gate gate-gpu gate-gpu-build gate-all gate-venv gate-need-cxx gate-need-cuda
+.PHONY: gate gate-gpu gate-gpu-build gate-all gate-venv gate-need-raptor gate-need-cxx gate-need-cuda
 .PHONY: gate-names gate-lint gate-cpp gate-sanitize gate-hostgcc gate-clang gate-wheel gate-docs
 gate: gate-lint gate-names gate-cpp gate-sanitize gate-hostgcc gate-clang gate-wheel gate-docs gate-rs
 gate-all: gate gate-gpu
@@ -205,6 +207,9 @@ gate-venv:
 	  $(PYTHON) -m venv $(gate_venv)
 	  $(gate_py) -m pip install --quiet -c ci/constraints.txt ruff pytest
 	fi
+
+gate-need-raptor:
+	[ -n "$(RAPTOR_SRC)" ] || { echo "gate: set RAPTOR_SRC (the checkout whose cards hold raptor_facts.h)"; exit 1; }
 
 gate-need-cxx:
 	[ -n "$${CC:-}" ] && [ -n "$${CXX:-}" ] || { echo "gate: set CC and CXX to a C++23 compiler"; exit 1; }
@@ -226,18 +231,18 @@ gate-lint: gate-venv gate-need-cxx
 	PYTHONPATH=dsc $(gate_py) -m pytest -q -p no:cacheprovider dsc/tests/test_c_core.py $(PYTEST_ARGS)
 
 # The CPP_MODE suite, debug on and off, warnings as errors, through the manifest gate
-gate-cpp: gate-need-cxx
+gate-cpp: gate-need-cxx gate-need-raptor
 	for dbg in $(gate_debug); do
-	  $(gate_sub) builddir=$(GATE_DIR)/cpp-$$dbg cpp=ON debug=$$dbg build test
+	  $(gate_sub) builddir=$(GATE_DIR)/cpp-$$dbg cpp=ON debug=$$dbg facts_dir=$(call gate_facts,cpu) build test
 	done
-	AETHER_FACTS_DIR=$(facts_dir) tests/compile_fail/check_bandedreal_typing_rejected.sh
+	AETHER_FACTS_DIR=$(call gate_facts,cpu) tests/compile_fail/check_bandedreal_typing_rejected.sh
 	for s in bandchain_typing_rejected constview_no_assign device_umbrella_hostfree texture_write_rejected; do
-	  AETHER_FACTS_DIR=$(facts_dir) tests/compile_fail/check_$$s.sh || exit 1
+	  AETHER_FACTS_DIR=$(call gate_facts,cpu) tests/compile_fail/check_$$s.sh || exit 1
 	done
 
 # The same suite under ASan and UBSan, with the non-vacuity checks
-gate-sanitize: gate-need-cxx
-	$(gate_sub) builddir=$(GATE_DIR)/san cpp=ON debug=ON sanitizers=address,undefined build
+gate-sanitize: gate-need-cxx gate-need-raptor
+	$(gate_sub) builddir=$(GATE_DIR)/san cpp=ON debug=ON facts_dir=$(call gate_facts,cpu) sanitizers=address,undefined build
 	tests/sanitize/cpp_gate.sh $(GATE_DIR)/san
 
 # The host-vector-math reproducers with the compiler in $CXX (CI runs three GCC majors). The necessity step proves
@@ -260,12 +265,11 @@ gate-clang: gate-venv gate-need-cuda
 	[ "$$syms" = aether_memory_v1 ] || { echo "the plugin exports more than the seam: $$syms"; exit 1; }
 
 # The aether-dsc wheel (sealed payload, one OpenMP runtime) in a fresh venv, with every Python test
-gate-wheel: gate-venv gate-need-cxx gate-need-cuda
+gate-wheel: gate-venv gate-need-cxx gate-need-cuda gate-need-raptor
 	[ -n "$(EAGLE_SRC)" ] || { echo "gate: set EAGLE_SRC (the payload seal reads plugin/gref_layout.h)"; exit 1; }
 	$(gate_env)
 	$(gate_py) -m pip install --quiet cuda-bindings nvidia-cuda-nvrtc-cu12 nvidia-cuda-cccl-cu12 pyyaml
-	[ -n "$(facts_dir)" ] || { echo "gate: set facts_dir (the payload seal's NVRTC gate includes the raptor wing's raptor_facts.h)"; exit 1; }
-	( cd dsc && $(gate_py) -m aether_dsc.seal --layout-header "$(abspath $(EAGLE_SRC))/plugin/gref_layout.h" --facts-dir "$(abspath $(facts_dir))" )
+	( cd dsc && $(gate_py) -m aether_dsc.seal --layout-header "$(abspath $(EAGLE_SRC))/plugin/gref_layout.h" --facts-dir "$(call gate_facts,cuda)" )
 	PYTHONPATH=dsc $(gate_py) -m pytest -q -p no:cacheprovider dsc/tests/test_aether_dsc.py
 	rm -rf $(GATE_DIR)/wheels $(GATE_DIR)/wheelenv
 	export SETUPTOOLS_SCM_PRETEND_VERSION="$${SETUPTOOLS_SCM_PRETEND_VERSION:-0.0.0.dev0+g$$(git rev-parse --short HEAD)}"
@@ -287,12 +291,12 @@ gate-docs: gate-venv
 	PYTHONPATH=dsc $(gate_py) -m raptor_docs.inventory docs/_build/html/objects.inv aether_dsc --allow seal
 
 # CUDA build (native architectures, warnings as errors) and the manifest gate on the GPU
-gate-gpu-build: gate-need-cxx gate-need-cuda
-	$(gate_sub) builddir=$(GATE_DIR)/cuda cpp=OFF nvcc=$(CUDA_PATH)/bin/nvcc cuda_host="$$CXX" debug=ON build
-	NVCC=$(CUDA_PATH)/bin/nvcc AETHER_FACTS_DIR=$(facts_dir) tests/headers/check_header_diet.sh
+gate-gpu-build: gate-need-cxx gate-need-cuda gate-need-raptor
+	$(gate_sub) builddir=$(GATE_DIR)/cuda cpp=OFF nvcc=$(CUDA_PATH)/bin/nvcc cuda_host="$$CXX" debug=ON facts_dir=$(call gate_facts,cuda) build
+	NVCC=$(CUDA_PATH)/bin/nvcc AETHER_FACTS_DIR=$(call gate_facts,cuda) tests/headers/check_header_diet.sh
 
 gate-gpu: gate-gpu-build
-	$(gate_sub) builddir=$(GATE_DIR)/cuda cpp=OFF nvcc=$(CUDA_PATH)/bin/nvcc cuda_host="$$CXX" debug=ON test
+	$(gate_sub) builddir=$(GATE_DIR)/cuda cpp=OFF nvcc=$(CUDA_PATH)/bin/nvcc cuda_host="$$CXX" debug=ON facts_dir=$(call gate_facts,cuda) test
 
 .PHONY: clean
 clean:
