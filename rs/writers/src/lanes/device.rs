@@ -187,7 +187,7 @@ fn fast_head(signature: &str, name: &str, params: &str, entry: &str) -> Result<S
 
 /// What the two fast entries are cut from.
 pub struct Cut<'a> {
-    /// The kernel's entry name the fast entries are named after.
+    /// The unit's name, which the fast entries are named after; the entry's own symbol is its `exported` one.
     pub name: &'a str,
     /// The own entry's signature line, from which the fast entries' heads are made.
     pub signature: String,
@@ -362,7 +362,7 @@ fn persist_parts(cut: &Cut) -> Result<PersistParts, Refusal> {
     };
     let head = fast_head(
         &cut.signature,
-        cut.name,
+        &crate::unit::device::render::exported(cut.name),
         PERSIST_PARAMS,
         &persist_function(cut.name),
     )?;
@@ -716,7 +716,7 @@ fn range_parts(cut: &Cut) -> Result<RangeParts, Refusal> {
         .ok_or_else(|| fault("range entry: no runtime trip count"))?;
     let head = fast_head(
         &cut.signature,
-        cut.name,
+        &crate::unit::device::render::exported(cut.name),
         RANGE_PARAMS,
         &range_function(cut.name),
     )?;

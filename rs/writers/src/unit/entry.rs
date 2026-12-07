@@ -140,8 +140,7 @@ fn render_with(
     Ok(source)
 }
 
-/// What the writer decided about a rendered unit: the exported symbol (a host entry carries the host
-/// writer's suffix, a device kernel is its name), the row planes of its sample sums and its
+/// What the writer decided about a rendered unit: the exported symbol (an entry carries its writer's suffix, `_host` or `_device`), the row planes of its sample sums and its
 /// companion planes.
 fn facts_of(
     ctx: *mut RxCtx,
@@ -159,7 +158,7 @@ fn facts_of(
         symbol: if host {
             crate::unit::host::render::exported(&source.entry)
         } else {
-            source.entry.clone()
+            crate::unit::device::render::exported(&source.entry)
         },
         row_planes: crate::unit::sums::row_planes(ctx, &unit.sinks, slots)?,
         companions: crate::ir::analysis::companions(ctx, walk)?
