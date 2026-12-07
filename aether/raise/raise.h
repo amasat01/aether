@@ -201,6 +201,33 @@ std::tuple<A...> arguments(
     return std::tuple<A...>{ Arg<A>::make(params[I])... };
 }
 
+/** @brief The sample-sum sink that stores `value` to the plane `plane`, or
+ * `kNone` when `value` is not a scalar reduction over all the samples. A
+ * reduction written straight to a plane is stored as the sink the front end
+ * for Python makes of it, which holds the operation and not the contract: the
+ * launch sums its rows in one fixed way. */
+inline rx_node storedSum(const std::string& plane, rx_node value)
+{
+    int reduction = 0;
+    check(rx_is_a(tape().ctx, value, "reduce_samples", &reduction), "stored");
+    if (!reduction)
+        return kNone;
+    // an unkeyed reduction answers RX_ABSENT: it has no key to hold
+    std::size_t keys = 0;
+    const int asked = rx_field_nodes(tape().ctx, value, "key", nullptr, 0, &keys);
+    if (asked != RX_ABSENT)
+        return kNone;
+    rx_type type;
+    check(rx_ttype_of(tape().ctx, value, &type), "stored");
+    if (type.rank != 0)
+        return kNone;
+    rx_node sink  = kNone;
+    std::size_t n = 0;
+    check(rw_cells_stored(tape().ctx, value, plane.c_str(), &sink, 1, &n),
+        "stored");
+    return sink;
+}
+
 /** @brief One recording of a kernel: the IR text of what it assigns. */
 template<class... A>
 std::string record(
@@ -219,9 +246,12 @@ std::string record(
     tape().stackBase = nullptr;
     std::vector<std::pair<std::string, rx_node>> assigned;
     for (auto& [plane, value] : run().written) {
-        assigned.emplace_back(plane,
-            makeNode("Assign", value->dtype(), { value->node() },
-                assignFields(plane)));
+        if (const rx_node sum = storedSum(plane, value->node()); sum != kNone)
+            assigned.emplace_back(plane, sum);
+        else
+            assigned.emplace_back(plane,
+                makeNode("Assign", value->dtype(), { value->node() },
+                    assignFields(plane)));
     }
     for (auto& [plane, at] : run().views) {
         run().declared[at] = plane->report();

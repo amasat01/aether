@@ -12,7 +12,6 @@ CPU threads (OpenMP), and <code>a + b + c</code> becomes one loop with no tempor
   <a href="https://github.com/amasat01/aether/actions/workflows/ci.yml"><img src="https://github.com/amasat01/aether/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://amasat01.github.io/aether/"><img src="https://github.com/amasat01/aether/actions/workflows/docs.yml/badge.svg" alt="Docs"></a>
   <a href="https://github.com/amasat01/aether/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License"></a>
-  <a href="https://pypi.org/project/aether-dsc/"><img src="https://img.shields.io/pypi/v/aether-dsc.svg" alt="PyPI"></a>
   <a href="https://doi.org/10.5281/zenodo.23250238"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.23250238.svg" alt="DOI"></a>
 </p>
 
@@ -85,12 +84,7 @@ Host (pure C++) execution runs on x86-64 and aarch64 Linux; the CPUs measured ar
 (`AETHER_HOST_VECTOR_MATH`) is for GCC on x86-64 only. Loops that call an aether math function under a condition run scalar on GCC 13.1-13.3 and 14.1-14.2, which if-convert such a call wrongly when masked vector variants exist (fixed in GCC 13.4 and 14.3); `-DAETHER_HVM_MASKED=0` or `=1` overrides the automatic rule. This repository's CI builds and tests the CPU mode (GCC 12, 13 and 14
 on the host leg); the CUDA builds are exercised through eagle and hawk, which compile against aether. CUDA 12.6 or newer is required for device builds.
 
-`aether-dsc` on PyPI is the sealed header payload that hawk compiles against. It is installed with hawk
-automatically (`pip install raptor-hawk`); it is not something C++ users install. aether itself is used through
-CMake, as above. From a clone, seal the payload first, then install it (Python 3.9 or newer):
-`pip install cuda-bindings nvidia-cuda-nvrtc-cu12 nvidia-cuda-cccl-cu12`, then
-`cd aether/dsc && python -m aether_dsc.seal` (it needs an eagle checkout next to this one), then `pip install ./aether/dsc`. Without the seal step the install
-succeeds but carries no payload, and hawk then cannot find `aether/aether.h`; for everyday use `pip install aether-dsc` instead.
+Python users use hawk; the headers ship inside the backend libraries. aether itself is used through CMake, as above.
 </details>
 
 ---

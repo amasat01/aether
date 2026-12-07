@@ -28,6 +28,7 @@
 
 #include "raptor_ir.h"
 #include "raptor_ir_front.h"
+#include "raptor_ir_query.h"
 #include "raptor_wings_front.h"
 
 namespace aether::trace {

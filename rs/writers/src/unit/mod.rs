@@ -13,6 +13,7 @@ use crate::spell::binding_name;
 use text::*;
 
 pub mod boxed;
+pub mod c;
 pub mod device;
 pub mod entry;
 pub mod fused;

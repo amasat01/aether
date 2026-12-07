@@ -4,19 +4,22 @@ Releases after 0.2.7 are on [GitHub](https://github.com/amasat01/aether/releases
 
 ## Unreleased
 
-This section covers what changes from 0.7.3. `aether-dsc` moves with the C++ version. The banded mode (double precision on GPUs with weak or no FP64) grows.
+This section covers what changes from 0.7.3. The banded mode (double precision on GPUs with weak or no FP64) grows.
 
 ### Breaking
 
-- **The host Fourier transforms take their loop from the caller.** `aether::fft::c2c`, `r2c` and `c2r` no longer take a thread count and no longer use OpenMP: the last argument is a loop that runs the independent chunks (`aether::fft::SerialLoop`, the default, runs them in order on the calling thread). Results are bit-identical for any loop. A caller that wants threads passes its own pool; `aether.fft` in Python runs the host transform on one thread.
+- **The host Fourier transforms take their loop from the caller.** `aether::fft::c2c`, `r2c` and `c2r` no longer take a thread count and no longer use OpenMP: the last argument is a loop that runs the independent chunks (`aether::fft::SerialLoop`, the default, runs them in order on the calling thread). Results are bit-identical for any loop. A caller that wants threads passes its own pool.
 
 ### Added
 
 - **Atomic element updates, `aether/accum/ElementAtomic.h`.** `aether::accum::atomic::minAt`, `maxAt`, `andAt`, `xorAt`, `fetchAddAt`, `exchangeAt` and `compareExchangeAt` update one element and return the value it held; on the host through `std::atomic_ref`, on the device through the atomic intrinsics, with a compare-exchange loop for floating min and max. A NaN absorbs in `minAt` and `maxAt`, so the fold does not depend on the order. The header is part of the runtime-compiled payload. New tests `AtomicElementTest.*`.
 - **More banded functions:** `tan`, `exp2`, `expm1`, `log2`, `log10`, `log1p`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh` and `atanh`, each with a stated per-op ULP bound and a golden corpus behind it.
 - **Banded expression chains.** `a * b + c` on banded values keeps the result unrestored between ops and normalises only where a consumer reads the parts in order (a division, a root, a comparison, a store). Where an op would need a normalised value and has none, the overload is deleted and the error names the fix.
-- Banded headers compile under NVRTC, and `aether-dsc` ships them in its payload.
-- The install page has a Best practices section: keep `aether-dsc` at the family release.
+- Banded headers compile under NVRTC, and `make gate-nvrtc` checks the device-reachable headers on the source tree.
+
+### Removed
+
+- **The `aether-dsc` Python wheel.** The distribution, its `aether` arrays and `aether.fft`, the `aether_dsc` header payload and its seal step, the OpenMP runtime it carried, the CUDA memory plugin and the plain-C generator `aether_dsc.c_core` are deleted. Python users use hawk; the headers ship inside the backend libraries. The committed C reference corpus under `tests/c_core/` stays as a fixed reference set. Versions already on the index stay there.
 
 ### Changed
 
@@ -101,7 +104,7 @@ This section covers what changes from 0.7.1. `aether-dsc` moves with the C++ ver
 
 **A plain-C reference core, `aether_dsc.c_core`.** A pure-Python generator of C99 functions for vectors, matrices, quaternions and four scalar formulas, at both `double` and `float` widths, that reproduce aether's expression-template arithmetic bit for bit. The contract is the fold order: dot, norm and sum products are right-nested with the highest index outermost and no zero seed, division by a scalar multiplies by one reciprocal, and `neg` is `x * -1`. It exists so that a consumer such as hawk can inline the functions it needs into standalone C. The C++ headers are unchanged; the C++ version moves with `aether-dsc`, as every release now does.
 
-**Pinned by its own tests.** The `CCore` suite compares every generated function with the template it mirrors, byte for byte, over a seeded spread and the special values. One result is outside the guarantee: the sign of a zero from `min` or `max` of `+0` and `-0`, which C leaves unspecified and compilers resolve differently, so the suite accepts either zero for those two kinds. The generated corpus is committed as one header per width and shape under `tests/c_core/corpus/`, behind the umbrella `tests/c_core/aether_c_corpus.h`; CI checks it is exactly what the generator produces (`tools/c_core/mint_golden.py --check`) and compiles the umbrella and every part as strict C99.
+**Pinned by its own tests.** The `CCore` suite compares every generated function with the template it mirrors, byte for byte, over a seeded spread and the special values. One result is outside the guarantee: the sign of a zero from `min` or `max` of `+0` and `-0`, which C leaves unspecified and compilers resolve differently, so the suite accepts either zero for those two kinds. The generated corpus is committed as one header per width and shape under `tests/c_core/corpus/`, behind the umbrella `tests/c_core/aether_c_corpus.h`; CI checks it is exactly what the generator produces (its minting script, removed in 0.8.0) and compiles the umbrella and every part as strict C99.
 
 ## 0.2.6 (2026-10-22)
 

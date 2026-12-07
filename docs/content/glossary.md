@@ -16,11 +16,6 @@ Chunk
   out of scope, or wraps memory you already own without freeing it. See
   {doc}`memory_ownership`.
 
-Array (Python)
-  The array of `import aether`: one typed buffer on one device (cpu, pinned or
-  CUDA), shared through the buffer protocol and DLPack. Not the C++ `aether::Array`. See
-  {doc}`python/arrays`.
-
 View
   A lightweight, non-owning handle over memory, indexed like a small tensor
   as `v(component, sample)`. Building one copies nothing. See
@@ -77,6 +72,6 @@ numerics contract
 
 language core
   The numerics contract written out in a language that cannot compile
-  aether's C++23 templates, generated and checked against the same reference
+  aether's C++23 templates, checked against the same reference
   set. See {doc}`numerics_contract` and {doc}`c_core`.
 ```

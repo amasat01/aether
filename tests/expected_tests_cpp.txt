@@ -726,6 +726,7 @@ PacketMathAccuracy.BinaryWidth1
 PacketMathAccuracy.BinaryWidth2Sse2
 PacketMathAccuracy.BinaryWidth4Avx2
 PacketMathAccuracy.BinaryWidth8Avx512
+PacketMathAccuracy.TanOracleIsCorrectlyRoundedAtAPointWhereLibmIsNot
 PacketMathAccuracy.UnaryWidth1
 PacketMathAccuracy.UnaryWidth2Sse2
 PacketMathAccuracy.UnaryWidth4Avx2

@@ -7,7 +7,7 @@
 // which hold the corpus, the std:: reference and the ULP checks) and the
 // per-ISA kernel TUs in this directory, each compiled with its own -m flags:
 //
-//   pm_kernels_w1_w4.cpp  target default flags (AVX2+FMA): widths 1 and 4
+//   pm_kernels_w1_w4.cpp  target default flags (AVX2+FMA): widths 1 and 4 (width 4 only on an AVX target)
 //   pm_kernels_w8.cpp     + -mavx512f: width 8 (runtime-gated on the CPU)
 //   pm_kernels_w2.cpp     -march=x86-64 (SSE2, no FMA): width 2
 //   pm_hook.cpp           -DAETHER_HOST_VECTOR_MATH: the auto-vectoriser hook
@@ -62,6 +62,16 @@ struct Kernels {
     void (*unary)(int fn, const double* x, double* out, std::size_t n);
     void (*binary)(int fn, const double* x, const double* y, double* out, std::size_t n);
 };
+
+/// The kernels of a width this build has no packet type for (a width needs its x86 ISA): `available()` is false, so
+/// the tests skip that width rather than run it against nothing.
+template<std::size_t W>
+const Kernels& unavailableKernels()
+{
+    static const Kernels k{ W, [] { return false; }, [](int, const double*, double*, std::size_t) {},
+        [](int, const double*, const double*, double*, std::size_t) {} };
+    return k;
+}
 
 const Kernels& kernelsW1();
 const Kernels& kernelsW2();

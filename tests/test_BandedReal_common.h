@@ -75,6 +75,7 @@
 #include <aether/backend/cuda/Launch.h>
 
 #include "aether/banded/banded.h"
+#include "tests/DoubleDouble.h"
 
 #include "tests/banded/minimal_mode.h"
 
@@ -1017,7 +1018,7 @@ TEST_F(BandedRealCert, ElementwiseItemProductStaysInTheCarrier)
         // the same value by hand: decode both, one carrier product, one carrier sum, one encode
         const BandedReal hand = BandedReal(static_cast<Band>(ba[i]) * static_cast<Band>(bb[i]) + static_cast<Band>(bc[i]));
         EXPECT_EQ(bo[i].toBits(), hand.toBits());
-        using Q = __float128;
+        using Q = DoubleDouble;
         const Q ref = static_cast<Q>(ba[i].toDouble()) * bb[i].toDouble() + bc[i].toDouble();
         int e = 0;
         std::frexp(static_cast<double>(ref), &e);

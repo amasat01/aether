@@ -2,8 +2,8 @@ API reference
 =============
 
 This section provides the complete Doxygen-generated C++ API for aether,
-rendered through Breathe and split by module. For the Python side —
-``aether_dsc``, the sealed header payload — see :doc:`../python/aether_dsc`.
+rendered through Breathe and split by module. Python users use hawk; the headers ship inside
+the backend libraries.
 
 .. note::
 

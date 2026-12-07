@@ -47,9 +47,9 @@ jobs:
       # OpenMP (find_package(OpenMP REQUIRED)) ships with g++, no extra package.
       - run: sudo apt-get update && sudo apt-get install -y g++-13 ccache
 
-      # ruff, the committed C reference-core corpus (generator check, strict C99), the generator's tests
+      # ruff, the committed C reference-core corpus (strict C99), the NVRTC gate tool's own tests
       - run: make gate-lint
-      # the public-name check is raptor's (raptor.conformance.public_names): this branch's raptor, else main
+      # raptor's cards hold the facts header every aether build takes as an input: this branch's raptor, else main
       - uses: ./.github/actions/companion
         with:
           repo: raptor
@@ -63,8 +63,6 @@ jobs:
           args: >-
             --tree . --skip docs/ --skip README.md --skip CHANGELOG.md --skip CONTRIBUTING.md --skip CITATION.cff --skip .github/ --skip-ext .ipynb --tree raptor --skip docs/ --skip tests/ --skip ci/ --skip tools/ --skip goldens/ --skip RELEASING.md --skip CHANGELOG.md --skip README.md --skip CONTRIBUTING.md --skip CITATION.cff --skip Makefile --skip .github/ --tree . --only .github/actions/ --only .github/ci_digest.sh --only .github/cuda_redist.sh --only .github/companions --file .github/workflows/ci.yml
           extra: ${{ toJSON(matrix) }}
-      - run: make gate-names RAPTOR_SRC=raptor
-        if: steps.memo.outputs.run == 'true'
 
       # compiled objects persist across runs; one cache per job and architecture
       - uses: actions/cache@v6
@@ -170,9 +168,6 @@ jobs:
   # macro rule, plus (13 and 14) a necessity step proving the rule is not
   # vacuous: with masked variants forced on, the compiler must miscompile the
   # conditional-call loop. The step passes only if the mismatch is reported.
-  # The arrays binding and its CUDA 12 plugin built with clang (the wheels use gcc): a source build with clang and a
-  # CUDA toolkit must work, and the plugin must export only the seam.
-
   rust:
     # The Rust crates of the numerics (writers, reader, raise) against raptor's built IR library: fmt, dependency tables,
     # global state, tests (the raise crate runs the real compiler), clippy and the module edges.
@@ -194,51 +189,19 @@ jobs:
         env:
           CXX: g++-13
 
-  clang-plugins:
+  # The headers claimed device-reachable compile under NVRTC with zero diagnostics (make gate-nvrtc): the check needs
+  # the NVRTC library and CCCL from PyPI, not a GPU. raptor's facts header is an input, as in every aether build.
+  nvrtc-headers:
     runs-on: ubuntu-24.04
-    env:
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_MAXSIZE: 500M
-      CCACHE_COMPILERCHECK: content
-      CMAKE_C_COMPILER_LAUNCHER: ccache
-      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/companion
         with:
-          fetch-depth: 0
-      - id: memo
-        uses: ./.github/actions/memo
-        with:
-          name: ci-clang-plugins
-          args: >-
-            --tree . --skip docs/ --skip README.md --skip CHANGELOG.md --skip CONTRIBUTING.md --skip CITATION.cff --skip .github/ --skip-ext .ipynb --tree . --only .github/actions/ --only .github/ci_digest.sh --only .github/cuda_redist.sh --only .github/companions --file .github/workflows/ci.yml
-      - uses: actions/cache@v6
-        with:
-          path: ${{ github.workspace }}/.ccache
-          key: ccache-v2-${{ runner.os }}-${{ runner.arch }}-clang-plugins-${{ hashFiles('**/*.h', '**/*.hpp', '**/*.cpp', '**/*.cu', '**/*.cuh', '**/CMakeLists.txt') }}
-          restore-keys: |
-            ccache-v2-${{ runner.os }}-${{ runner.arch }}-clang-plugins-
-        if: steps.memo.outputs.run == 'true'
-      - name: clang and ninja
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang libomp-dev ccache ninja-build
-          python3 -m pip install --user "nanobind>=3.1,<4"
-        if: steps.memo.outputs.run == 'true'
-      - uses: ./.github/actions/cuda
-        if: steps.memo.outputs.run == 'true'
-      - run: ccache -z
-        if: steps.memo.outputs.run == 'true'
-      - name: build _core and the plugin with clang, zero warnings
-        run: make gate-clang CUDA_PATH=/usr/local/cuda-12.9
-        if: steps.memo.outputs.run == 'true'
-      - if: always() && steps.memo.outputs.run == 'true'
-        run: ccache -s
-      - if: success() && steps.memo.outputs.run == 'true'
-        uses: ./.github/actions/memo-save
-        with:
-          name: ci-clang-plugins
-          digest: ${{ steps.memo.outputs.digest }}
+          repo: raptor
+          path: raptor
+          token: ${{ secrets.SIBLING_READ_TOKEN || github.token }}
+          pins: .github/companions
+      - run: make gate-nvrtc RAPTOR_SRC=raptor
 
   host-gcc:
     runs-on: ubuntu-24.04

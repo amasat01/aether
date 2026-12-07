@@ -1,10 +1,10 @@
-# NVRTC-clean payload manifest — committed, sorted, one path per line, same
+# NVRTC-clean header manifest — committed, sorted, one path per line, same
 # discipline as tests/expected_tests_*.txt: a manifest, not a count, so a
 # same-commit swap cannot pass silently.
 #
 # Every aether header listed here is claimed NVRTC-clean (the seven rtc/
 # shims, AETHER_BITCOPY, no offsetof-in-constant-expression) and
-# `tools/rtc_seal_check.py` gates that claim on every run. This is the
+# `tools/nvrtc/header_check.py` gates that claim on every run. This is the
 # ground-truth closure measured for `benchmarks._hawk_arm.grav_body` (hawk
 # repo) via a real `nvcc -MD` build — not a directory walk: measured,
 # ~28 other aether headers (aether/accum/,
@@ -18,7 +18,7 @@
 #
 # `aether/aether.h` (the umbrella) is deliberately not listed: it
 # transitively includes every one of the ~28 excluded headers, so it is
-# not yet part of the payload either.
+# not yet in the manifest either.
 aether/accum/ElementAtomic.h
 aether/accum/TwoSum.h
 aether/accum/run.h

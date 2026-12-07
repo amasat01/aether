@@ -51,6 +51,7 @@
 
 #include <gtest/gtest.h>
 
+#include "tests/DoubleDouble.h"
 #include "tests/bandmath/BandMathCertRound.h"
 #include "tests/bandmath/golden_floor.h"
 #include "tests/bandmath/golden_ceil.h"
@@ -390,7 +391,7 @@ TEST(BandMathRound, FmaRedFirstIdentityMutant)
 // =========================================================================
 namespace fmod_fast {
 
-using Q = __float128;
+using Q = DoubleDouble;
 inline Q val(Band b) { return static_cast<Q>(b.hi) + b.lo + b.tail; }
 inline Band fromQ(Q v)
 {

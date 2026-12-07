@@ -211,6 +211,12 @@ $raise --entry $example/physics/small_kernels.cpp --kernel physics::sampleSums -
     > out/sums_driver.log 2>&1 && [ "$(ls out/sums_driver/*.ir | wc -l | tr -d ' ')" = 1 ] && [ ! -s out/sums_driver/left.txt ]
 leg "raise driver raises the kernel of the sums, minimum, maximum and mean over all the samples" $?
 
+mkdir -p out/totals_driver
+$raise --entry $example/physics/small_kernels.cpp --kernel physics::sampleTotals --root $example/physics \
+    -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/totals_driver $link \
+    > out/totals_driver.log 2>&1 && [ "$(ls out/totals_driver/*.ir | wc -l | tr -d ' ')" = 1 ] && [ ! -s out/totals_driver/left.txt ]
+leg "raise driver raises the kernel whose results are reductions over all the samples: the sum under each contract, the minimum and the maximum" $?
+
 mkdir -p out/scatter_driver
 $raise --entry $example/physics/small_kernels.cpp --kernel physics::scatterTotals --root $example/physics \
     -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/scatter_driver $link \
@@ -228,11 +234,13 @@ $CXX $flags -fsyntax-only "-I$aether" -I$example/physics/include scatter_edge_no
 leg "the small values, built in a normal build, stop at compile time with one message each" $status
 
 if [ -n "${PYTHON:-}" ]; then
-    "$PYTHON" small_check.py > out/small_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/small_values.log)" = 4 ] \
+    "$PYTHON" small_check.py > out/small_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/small_values.log)" = 5 ] \
         && grep -q "^samplePlace: index, position and count equal the reference$" out/small_values.log \
         && grep -q "^finishAbove: result and mask equal the reference$" out/small_values.log \
         && [ "$(grep -c '^sampleSums .*within the bound$' out/small_values.log)" = 4 ] \
         && [ "$(grep -c '^sampleSums .*: equal the reference$' out/small_values.log)" = 2 ] \
+        && [ "$(grep -c '^sampleTotals .*within the bound$' out/small_values.log)" = 3 ] \
+        && [ "$(grep -c '^sampleTotals .*: equal the reference$' out/small_values.log)" = 2 ] \
         && [ "$(grep -c '^scatterTotals .*within the bound$' out/small_values.log)" = 2 ]
     leg "the small-value kernels: digests equal their hawk twins, built units equal their NumPy references" $?
 fi

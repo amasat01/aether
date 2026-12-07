@@ -54,6 +54,7 @@ impl Emitter<'_> {
         let class = self.g.class(node)?.to_string();
         let lines = match class.as_str() {
             "Assign" => self.assign(node)?,
+            "SampleSum" => self.sample_sum(node)?,
             "Update" if self.g.text(node, "role")? == "scratch" => self.scratch_store(node)?,
             "Update" => self.update_statement(node)?,
             "Finish" => {
@@ -72,6 +73,21 @@ impl Emitter<'_> {
             self.push(depth, line)?;
         }
         Ok(())
+    }
+
+    /// A reduction over all the samples written straight to a plane. The sink holds the operation
+    /// and no contract, so the text is the plain `aether::sum`, `min` or `max`; the plane is
+    /// a cell holding the one value.
+    fn sample_sum(&mut self, node: u32) -> Result<Vec<String>, Refusal> {
+        let (name, op) = (self.g.text(node, "name")?, self.g.text(node, "op")?);
+        if !matches!(op.as_str(), "sum" | "min" | "max") {
+            return Err(self
+                .g
+                .refuse(format!("the sample sum with the operation {op}")));
+        }
+        self.includes.insert("aether/accum/SampleReduce.h");
+        let value = self.expr(self.g.operands(node)?[0])?;
+        Ok(vec![format!("{name} = aether::{op}({});", unparen(&value))])
     }
 
     /// A store of a value into a written plane at the sample.

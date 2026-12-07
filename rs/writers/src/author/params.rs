@@ -147,6 +147,13 @@ fn params_of(g: &Graph<'_>, node: u32) -> Result<Vec<Param>, Refusal> {
                 _ => Err(g.refuse(format!("a written plane of type {}", ty.dtype))),
             }
         }
+        "SampleSum" => {
+            let ty = door::ttype_of(g.ctx, node)?;
+            one(
+                g.text(node, "name")?,
+                Form::Mutable(scalar_type(g, &ty.dtype)?),
+            )
+        }
         "Update" if g.text(node, "role")? == "scratch" => Ok(Vec::new()),
         "Update" => {
             let ty = door::ttype_of(g.ctx, node)?;

@@ -145,8 +145,6 @@ content/concepts
 :hidden:
 
 content/api/api_reference
-content/python/aether_dsc
-content/python/arrays
 content/glossary
 ```
 

@@ -51,6 +51,18 @@ inline void sampleSums(aether::PerSample<Real> x, aether::Mutable<Real> total,
     average = x + aether::mean(x);
 }
 
+/// A reduction over all the samples is itself the result: each plane holds that one value (the sum
+/// under each contract, the smallest and the largest value).
+inline void sampleTotals(aether::PerSample<Real> x, aether::Mutable<Real> total,
+                         aether::Mutable<Real> ordered, aether::Mutable<Real> compensated,
+                         aether::Mutable<Real> least, aether::Mutable<Real> greatest) {
+    total = aether::sum(x);
+    ordered = aether::sum(x, aether::contract::ordered);
+    compensated = aether::sum(x, aether::contract::compensated);
+    least = aether::min(x);
+    greatest = aether::max(x);
+}
+
 /// The values added into bins by key: one plane with the default contract, one in sample order.
 inline void scatterTotals(const View<const std::int32_t, extents<dyn>> key,
                           const View<const double, extents<dyn>> value,

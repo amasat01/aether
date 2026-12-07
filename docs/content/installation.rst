@@ -3,9 +3,7 @@ Installation
 
 aether is a header-only C++23 library: using it from C++ is a CMake
 ``find_package(aether CONFIG REQUIRED)`` against an installed tree, not a
-package manager step. A sealed Python payload, ``aether-dsc``, ships the
-SAME headers for Python-only consumers that never touch a C++ toolchain
-directly — see :doc:`python/aether_dsc`.
+package manager step. Python users use hawk; the headers ship inside the backend libraries.
 
 Requirements
 ------------
@@ -42,24 +40,6 @@ A consuming project then links against the installed package:
    find_package(aether CONFIG REQUIRED)
    target_link_libraries(your_target PRIVATE aether::aether)
 
-aether-dsc (Python)
---------------------
-
-``aether-dsc`` carries a sealed, digest-named copy of the same headers for
-Python-only consumers — hawk's NVRTC device-kernel compiler is the
-primary one, and any file-only host compiler can reach the same headers
-through ``Payload.serve()``. Nothing in the blob is readable C++ source
-inside a wheel's include tree; see :doc:`python/aether_dsc`.
-
-.. code-block:: bash
-
-   # From a source checkout
-   pip install ./dsc
-
-``aether-dsc`` on PyPI is the sealed header payload that hawk compiles against;
-it is installed with hawk automatically (``pip install raptor-hawk``) and is not
-something C++ users install. aether itself is used through CMake, as above.
-
 CUDA architectures
 ------------------
 
@@ -91,14 +71,3 @@ test-integrity gate directly — never the test binary bare, see
 .. code-block:: bash
 
    tests/check_gate.sh cpp build/tests/aether_tests   # or: cuda
-
-Best practices
---------------
-
-- Keep ``aether-dsc`` at the same release as the other family packages
-  (``raptor-core``, ``raptor-hawk``, ``raptor-eagle``). Pip pulls it in with hawk;
-  do not pin it on its own to an older or newer release.
-
-.. code-block:: bash
-
-   pip install "aether-dsc==0.7.5" "raptor-hawk==0.7.5"

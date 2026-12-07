@@ -19,7 +19,7 @@
  * The per-op chain and the lazy chain are held to the SAME bound.
  *
  * That bound is loose by about five orders of magnitude (a Band carries ~70
- * bits, the reference is `__float128`), so the rows ALSO hold the lazy error to
+ * bits, the reference is `DoubleDouble`), so the rows ALSO hold the lazy error to
  * the per-op error plus the derived `bd::bandChainErrorBound` (ULP53 units), and `HopsEvidence`
  * prints how the unrestored error grows with the hop count under it; that
  * derived bound, pinned by `static_assert` in `Chain.h`, is what sets
@@ -29,6 +29,7 @@
 #include <gtest/gtest.h>
 
 #include "aether/banded/banded.h"
+#include "tests/DoubleDouble.h"
 
 #include <algorithm>
 #include <array>
@@ -69,10 +70,10 @@ inline double doubleOf(Band v)
     bd::bandToIEEE(v, lo, hi);
     return bitsToDouble((static_cast<std::uint64_t>(hi) << 32) | lo);
 }
-// The reference is `__float128` (113 bits): a Band carries ~70 certified bits, so
+// The reference is `DoubleDouble` (106 bits): a Band carries ~70 certified bits, so
 // a 64-bit `long double` reference could not resolve its error and a rounded
 // `double` read would hide it behind the 0.5 ULP of the store.
-using Q = __float128;
+using Q = DoubleDouble;
 inline Q qabs(Q x) { return x < 0 ? -x : x; }
 inline Q qOf(Band b) { return static_cast<Q>(b.hi) + b.lo + b.tail; }
 /// Error of `got` against `ref` in ULP53 of `ref` (no rounding of `got`).

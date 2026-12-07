@@ -1,34 +1,28 @@
+#!/usr/bin/env python3
 # Copyright 2026 Alessandro Masat
 # SPDX-License-Identifier: Apache-2.0
+"""The NVRTC-clean gate: every header of the manifest compiles under NVRTC with zero diagnostics, in one translation
+unit that includes them all, served from this checkout (never from disk paths NVRTC chooses itself).
 
-"""The NVRTC-clean-compile check: the manifest of aether headers claimed
-to be NVRTC-clean, the seven ``rtc/`` shim names, the NVRTC options
-measured to compile cleanly, and the one compile-and-report primitive
-both :func:`aether_dsc._seal_impl.seal_and_write`'s gate and the
-standalone ``aether/tools/rtc_seal_check.py`` CLI share.
+    python tools/nvrtc/header_check.py [--facts-dir DIR] [--verbose]
 
-Self-contained by design: this module reaches nowhere outside
-``aether_dsc`` — no ``sys.path`` mutation, no dependency on
-``aether/tools/`` being on disk. The manifest ships as package data
-(``aether_dsc/payload_headers.txt``, declared in ``pyproject.toml`` so a
-wheel carries it), and the one third-party import this module needs
-(``cuda-bindings``, for :func:`check_headers_nvrtc_clean`'s NVRTC calls)
-happens inside that function only — ``import aether_dsc`` never pays for
-a CUDA binding just because this module exists.
+``--facts-dir`` names the folder holding ``raptor_facts.h`` (the facts header of a raptor wing); it is served and included
+first, as every real compile does. Exit 0 means clean; 1 means at least one diagnostic (a warning counts); an environment
+failure (no NVRTC binding, no CCCL) raises. Needs ``cuda-bindings``, ``nvidia-cuda-nvrtc-cu12`` and
+``nvidia-cuda-cccl-cu12`` (or a CUDA toolkit for CCCL); the compile itself needs no GPU.
 """
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import os
 import platform
 import shutil
+import sys
 from pathlib import Path
 from typing import Mapping
 
-__all__ = ["RTC_SHIM_NAMES", "NVRTC_OPTIONS", "PAYLOAD_MANIFEST",
-           "HOST_ONLY_MANIFEST", "manifest_paths", "host_only_manifest_paths",
-           "repo_headers", "cccl_include_dir", "served_name",
-           "check_headers_nvrtc_clean", "FACTS_HEADER"]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 #: The seven NVRTC compatibility shims — see ``aether/rtc/``'s own files for the served text.
 RTC_SHIM_NAMES = ("cstddef", "cstdint", "type_traits", "utility", "concepts",
@@ -40,53 +34,30 @@ RTC_SHIM_NAMES = ("cstddef", "cstdint", "type_traits", "utility", "concepts",
 #: ``extern "C" __global__`` wrapper to be reachable from the probe TU.
 NVRTC_OPTIONS = ["-std=c++20", "-arch=compute_61", "-default-device"]
 
-#: The committed manifest, shipped as package data — the ``aether/...``
-#: paths claimed to be NVRTC-clean. A directory walk is deliberately
-#: NOT the source of truth (see ``payload_headers.txt``'s own header
-#: comment): growing the payload to cover more headers is a deliberate,
-#: evidenced addition made later, not a default.
-PAYLOAD_MANIFEST = Path(__file__).resolve().parent / "payload_headers.txt"
-
-#: The host-only manifest (``payload_headers_host.txt``) — headers sealed
-#: into the payload's host-only section (see that file's own header
-#: comment): never claimed NVRTC-clean, never part of the NVRTC-clean gate
-#: this module runs, never handed to an NVRTC compile at all
-#: (:data:`aether_dsc._core.Payload.device_headers` excludes every name
-#: this manifest lists).
-HOST_ONLY_MANIFEST = Path(__file__).resolve().parent / "payload_headers_host.txt"
-
+#: The committed manifest: the ``aether/...`` paths claimed to be NVRTC-clean. A directory walk is deliberately not the
+#: source of truth (see the manifest's own header): the claim grows one evidenced line at a time.
+MANIFEST = Path(__file__).resolve().parent / "clean_headers.txt"
 
 #: The raptor wing's generated header every aether linalg / geometry compile includes first (CMake: AETHER_FACTS_DIR).
 FACTS_HEADER = "raptor_facts.h"
 
 
 def manifest_paths() -> list[str]:
-    """The manifest's ``aether/...`` entries — comments (``#``) and blank
-    lines skipped, order preserved as committed (already sorted)."""
-    lines = PAYLOAD_MANIFEST.read_text().splitlines()
-    return [ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
-
-
-def host_only_manifest_paths() -> list[str]:
-    """:data:`HOST_ONLY_MANIFEST`'s entries, same shape as
-    :func:`manifest_paths` — never fed to :func:`check_headers_nvrtc_clean`
-    by anything in this package; that gate reads :func:`manifest_paths`
-    alone."""
-    lines = HOST_ONLY_MANIFEST.read_text().splitlines()
+    """The manifest's ``aether/...`` entries: comments (``#``) and blank lines skipped, in committed order."""
+    lines = MANIFEST.read_text().splitlines()
     return [ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
 
 
 def repo_headers(aether_root: Path, rtc_dir: Path) -> dict[str, bytes]:
     """Every manifested ``aether/...`` file under ``aether_root``, plus the
-    seven ``rtc/<name>`` shims under ``rtc_dir`` — named exactly as a sealed
-    payload would name them. Raises ``FileNotFoundError`` naming the missing
+    seven ``rtc/<name>`` shims under ``rtc_dir``, keyed by the name they are served under. Raises ``FileNotFoundError`` naming the missing
     file; never silently returns fewer headers than the manifest promises."""
     headers: dict[str, bytes] = {}
     for rel in manifest_paths():
         f = aether_root / rel
         if not f.is_file():
             raise FileNotFoundError(
-                f"{PAYLOAD_MANIFEST} lists {rel!r}, which does not exist under {aether_root}")
+                f"{MANIFEST} lists {rel!r}, which does not exist under {aether_root}")
         headers[rel] = f.read_bytes()
     for name in RTC_SHIM_NAMES:
         f = rtc_dir / name
@@ -192,40 +163,31 @@ def _toolkit_include_dirs() -> list[Path]:
     return dirs
 
 
-def served_name(payload_name: str) -> str:
-    """The name NVRTC is asked to resolve for a payload entry — what a REAL
-    ``#include`` directive spells. ``aether/...``/``plugin/...`` entries are
+def served_name(entry_name: str) -> str:
+    """The name NVRTC is asked to resolve for a manifest entry: what a REAL
+    ``#include`` directive spells. ``aether/...`` entries are
     ``#include``d by that exact prefixed name, so they serve unchanged; an
     ``rtc/<std name>`` shim is never included by that stored path itself — it
     satisfies aether's own plain ``#include <cstdint>`` et al., so it must be
     offered under the bare std name with the ``rtc/`` storage prefix
     stripped (NVRTC's header lookup is an exact string match)."""
-    return payload_name.split("/", 1)[1] if payload_name.startswith("rtc/") else payload_name
+    return entry_name.split("/", 1)[1] if entry_name.startswith("rtc/") else entry_name
 
 
 def check_headers_nvrtc_clean(headers: Mapping[str, bytes], *,
                                cccl_include: str | None = None,
                                options: list[str] | None = None,
-                               exclude_from_toplevel: frozenset[str] = frozenset(),
                                facts_header: bytes | None = None,
                                ) -> list[str]:
     """Compile ONE synthetic TU ``#include``-ing every TOP-LEVEL name in
     ``headers`` (sorted, for a reproducible diagnostic order) through NVRTC,
     serving every name from ``headers`` itself — never from disk — under its
-    :func:`served_name`. Only ``aether/...``/``plugin/...`` entries not in
-    ``exclude_from_toplevel`` are ``#include``d directly; ``rtc/...`` shims
-    are reachable only indirectly, exactly as real aether source reaches
-    them.
-
-    ``exclude_from_toplevel`` is for an entry that is served (resolvable if
-    something reaches it) but never itself the subject of the NVRTC-clean
-    claim — see :mod:`aether_dsc._seal_impl`'s ``GREF_ABI_HOST_NAME`` for
-    the one case this applies to.
+    :func:`served_name`. Only ``aether/...`` entries are ``#include``d
+    directly; ``rtc/...`` shims are reachable only indirectly, exactly as real aether source reaches them.
 
     ``facts_header`` is the content of a raptor wing's ``raptor_facts.h``:
     served under that name and included FIRST, as every real compile
-    includes it before aether. It is the compiling machine's input, not a
-    payload header, so it is never part of the claim.
+    includes it before aether. It is an input of the compile, not a header under test.
 
     Returns the NVRTC log's diagnostic lines (empty means the claim holds);
     raises only on an environment failure (no NVRTC binding, no CCCL) that
@@ -240,13 +202,13 @@ def check_headers_nvrtc_clean(headers: Mapping[str, bytes], *,
         served[FACTS_HEADER] = facts_header
     names = sorted(served)
     top_level = [n for n in sorted(headers)
-                 if not n.startswith("rtc/") and n not in exclude_from_toplevel]
+                 if not n.startswith("rtc/")]
     src = (f'#include "{FACTS_HEADER}"\n' if facts_header is not None else "")
     src += "".join(f'#include "{n}"\n' for n in top_level)
     src += "\n// reachability only — the TU need not use anything.\n"
 
     _, prog = nvrtc.nvrtcCreateProgram(
-        src.encode(), b"rtc_seal_check.cu",
+        src.encode(), b"header_check.cu",
         len(names), [served[n] for n in names],
         [(n if n == FACTS_HEADER else served_name(n)).encode() for n in names])
     try:
@@ -266,3 +228,36 @@ def _is_target_deprecation_notice(line: str) -> bool:
     the toolkit's support window for the chosen ``-arch``, not about the headers
     under test, so it never counts against the NVRTC-clean claim."""
     return "Architectures prior to" in line and "are deprecated" in line
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the gate on this checkout's manifest; print GREEN, or every diagnostic line and return 1."""
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--facts-dir", type=Path, help="folder holding raptor_facts.h, included first")
+    ap.add_argument("--verbose", action="store_true", help="print every header name before compiling")
+    args = ap.parse_args(argv)
+
+    headers = repo_headers(REPO_ROOT, REPO_ROOT / "rtc")
+    facts = None
+    if args.facts_dir is not None:
+        facts_file = args.facts_dir / FACTS_HEADER
+        if not facts_file.is_file():
+            raise FileNotFoundError(f"{FACTS_HEADER} is not in {args.facts_dir}; point --facts-dir at a raptor wing's cards folder")
+        facts = facts_file.read_bytes()
+    if args.verbose:
+        for name in sorted(headers):
+            print(f"  header: {name}")
+        print(f"{len(headers)} headers, NVRTC options: {NVRTC_OPTIONS}")
+
+    diagnostics = check_headers_nvrtc_clean(headers, facts_header=facts)
+    if diagnostics:
+        print(f"RED: {len(diagnostics)} NVRTC diagnostic line(s) (zero required):", file=sys.stderr)
+        for line in diagnostics:
+            print(f"  {line}", file=sys.stderr)
+        return 1
+    print(f"GREEN: {len(headers)} headers compile under NVRTC with zero diagnostics.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

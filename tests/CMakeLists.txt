@@ -118,8 +118,7 @@ if (AETHER_CPP_MODE AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/test_ExprRt.cpp)
 endif()
 
 # test_CCore.{cpp,cu} pins aether's C reference core
-# (tests/c_core/aether_c_corpus.h and its parts under tests/c_core/corpus/,
-# minted from dsc/aether_dsc/c_core.py) bit
+# (tests/c_core/aether_c_corpus.h and its parts under tests/c_core/corpus/) bit
 # for bit against the expression templates it transcribes. Both sides are
 # sums of products (dot/norm/sum folds, cross, M*v, A*B, quatMul,
 # quatRotate) that a host compiler contracts into FMAs at its own discretion,
@@ -197,32 +196,46 @@ endif()
 # the hook TU, built with -ffp-contract=fast on purpose: the hook's symbols
 # must be contraction-free whatever the consumer's TU asks for (test
 # PacketMathHostVectorHook.HookUnderContractionMatchesKernels).
+set(AETHER_PM_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packetmath)
+set(AETHER_PM_SOURCES
+  ${AETHER_PM_DIR}/pm_kernels_w1_w4.cpp
+  ${AETHER_PM_DIR}/pm_kernels_w8.cpp
+  ${AETHER_PM_DIR}/pm_kernels_w2.cpp
+  ${AETHER_PM_DIR}/pm_hook.cpp)
+set_source_files_properties(${AETHER_PM_SOURCES} PROPERTIES LANGUAGE CXX)
+set_source_files_properties(${AETHER_PM_DIR}/pm_kernels_w1_w4.cpp PROPERTIES
+  COMPILE_OPTIONS "-ffp-contract=off")
+set_source_files_properties(${AETHER_PM_DIR}/pm_hook.cpp PROPERTIES
+  COMPILE_OPTIONS "-ffp-contract=fast;-fopenmp-simd"
+  COMPILE_DEFINITIONS "AETHER_HOST_VECTOR_MATH")
+# The host vector-math hook is GCC on x86-64 only (HostVectorMath.h refuses any other target), so its TU and its
+# tests exist only there.
+if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+  set(AETHER_PM_HOOK_BUILT 1)
+else()
+  set(AETHER_PM_HOOK_BUILT 0)
+  list(REMOVE_ITEM AETHER_PM_SOURCES ${AETHER_PM_DIR}/pm_hook.cpp)
+endif()
+# The wider-ISA widths exist only on x86: elsewhere those kernel TUs build as
+# "unavailable" stubs (the tests skip them) and the packet math runs at width 1.
 if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
-  set(AETHER_PM_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packetmath)
-  set(AETHER_PM_SOURCES
-    ${AETHER_PM_DIR}/pm_kernels_w1_w4.cpp
-    ${AETHER_PM_DIR}/pm_kernels_w8.cpp
-    ${AETHER_PM_DIR}/pm_kernels_w2.cpp
-    ${AETHER_PM_DIR}/pm_hook.cpp)
-  set_source_files_properties(${AETHER_PM_SOURCES} PROPERTIES LANGUAGE CXX)
-  set_source_files_properties(${AETHER_PM_DIR}/pm_kernels_w1_w4.cpp PROPERTIES
-    COMPILE_OPTIONS "-ffp-contract=off")
   set_source_files_properties(${AETHER_PM_DIR}/pm_kernels_w8.cpp PROPERTIES
     COMPILE_OPTIONS "-ffp-contract=off;-mavx512f")
   set_source_files_properties(${AETHER_PM_DIR}/pm_kernels_w2.cpp PROPERTIES
     COMPILE_OPTIONS "-ffp-contract=off;-march=x86-64;-mtune=generic")
-  set_source_files_properties(${AETHER_PM_DIR}/pm_hook.cpp PROPERTIES
-    COMPILE_OPTIONS "-ffp-contract=fast;-fopenmp-simd"
-    COMPILE_DEFINITIONS "AETHER_HOST_VECTOR_MATH")
-  list(APPEND TEST_FILES ${AETHER_PM_SOURCES})
-  message(STATUS "> packet-math kernel TUs: " "${AETHER_PM_SOURCES}")
+else()
+  set_source_files_properties(${AETHER_PM_DIR}/pm_kernels_w8.cpp ${AETHER_PM_DIR}/pm_kernels_w2.cpp PROPERTIES
+    COMPILE_OPTIONS "-ffp-contract=off")
 endif()
+list(APPEND TEST_FILES ${AETHER_PM_SOURCES})
+message(STATUS "> packet-math kernel TUs: " "${AETHER_PM_SOURCES}")
 
 add_executable(aether_tests ${TEST_FILES})
 target_link_libraries(aether_tests aether GTest::gtest_main)
 target_include_directories(aether_tests PRIVATE ../)
 # The packet-math faithful-rounding gate's committed hard-case set (read at
 # run time by test_PacketMath_common.h).
+target_compile_definitions(aether_tests PRIVATE AETHER_PM_HOOK_BUILT=${AETHER_PM_HOOK_BUILT})
 target_compile_definitions(aether_tests PRIVATE
   AETHER_PM_HARD_SET="${CMAKE_CURRENT_SOURCE_DIR}/packetmath/faithful_hard.bin")
 

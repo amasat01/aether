@@ -50,8 +50,18 @@ def sampleSums(x: hawk.Scalar, total: Mutable[hawk.Scalar], ordered: Mutable[haw
     average = x + hawk.mean(x)
 
 
+@hawk.kernel
+def sampleTotals(x: hawk.Scalar, total: Mutable[hawk.Scalar], ordered: Mutable[hawk.Scalar],
+                 compensated: Mutable[hawk.Scalar], least: Mutable[hawk.Scalar], greatest: Mutable[hawk.Scalar]):
+    total = hawk.sum(x)
+    ordered = hawk.sum(x, contract="ordered")
+    compensated = hawk.sum(x, contract="compensated")
+    least = hawk.min(x)
+    greatest = hawk.max(x)
+
+
 TWINS = {"samplePlace": samplePlace, "finishAbove": finishAbove, "sampleSums": sampleSums,
-         "scatterTotals": scatterTotals}
+         "scatterTotals": scatterTotals, "sampleTotals": sampleTotals}
 
 
 def declaration(role: str, name: str, dtype: str):
@@ -129,6 +139,21 @@ def sum_values() -> list[str]:
     return lines
 
 
+def total_values() -> list[str]:
+    """sampleTotals on random inputs: each plane is a cell of one value, the reduction over all the samples;
+    the sink states no contract, so the three sums are equal in kind. The oracle is NumPy's sum; the bound is
+    that of `sum_values` for the sum alone; the minimum and the maximum are exact."""
+    x = RNG.normal(size=SAMPLES)
+    outputs = {name: np.zeros(1) for name in ("total", "ordered", "compensated", "least", "greatest")}
+    raised("totals_driver", "sampleTotals")(x=x, **outputs)
+    magnitude = np.abs(x).sum()
+    lines = [summed(f"sampleTotals {name}", outputs[name], np.full(1, x.sum()), (SAMPLES + 1) * magnitude)
+             for name in ("total", "ordered", "compensated")]
+    for name, want in (("least", x.min()), ("greatest", x.max())):
+        lines.append(f"sampleTotals {name}: {'equal' if np.array_equal(outputs[name], np.full(1, want)) else 'DIFFER from'} the reference")
+    return lines
+
+
 def scatter_values() -> list[str]:
     """scatterTotals on random keys: both planes against `np.add.at`, the oracle. The adds that meet at
     one bin differ from the exact sum by at most n - 1 roundings of a partial sum, each at most one epsilon
@@ -146,10 +171,10 @@ def scatter_values() -> list[str]:
 
 
 DIRECTORIES = {"samplePlace": "samples_driver", "finishAbove": "finish_driver", "sampleSums": "sums_driver",
-               "scatterTotals": "scatter_driver"}
+               "scatterTotals": "scatter_driver", "sampleTotals": "totals_driver"}
 
 if __name__ == "__main__":
     for name, twin in TWINS.items():
         same = _ir.digest(twin.walk) == _ir.digest(raised(DIRECTORIES[name], name).walk)
         print(f"digest {name} equal {same}")
-    print("\n".join(sample_values() + finish_values() + sum_values() + scatter_values()))
+    print("\n".join(sample_values() + finish_values() + sum_values() + total_values() + scatter_values()))

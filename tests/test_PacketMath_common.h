@@ -39,6 +39,7 @@
 #include <gtest/gtest.h>
 
 #include "aether/math/math.h"
+#include "tests/DoubleDouble.h"
 #include "tests/packetmath/FaithfulCheck.h"
 #include "tests/packetmath/PacketMathKernels.h"
 #include "tools/ulp_oracle/ulp.h"
@@ -107,6 +108,33 @@ struct BinaryCase {
     std::vector<double> xs, ys;
 };
 
+// tan(x) rounded from ~100 bits, the oracle for tan: the platform libm's tan is not faithful everywhere (Apple's
+// is 1.7 ULP off at x = -4.7144082841943558, glibc's is within 1). x is reduced by k*pi/2, with pi/2 as four
+// 33-bit pieces so that k*piece is exact for every |k| < 2^20 (the corpus stays below 6e5 apart from its special values), then sin and cos of
+// the remainder come from their Taylor series in DoubleDouble.
+inline double referenceTan(double x)
+{
+    using aether_tests::DoubleDouble;
+    if (x == 0.0 || !(std::fabs(x) < 1e6))
+        return std::tan(x); // exact zero keeps its sign; NaN, infinity and arguments past the reduction are libm's
+    constexpr double kHalfPi[4] = { 0x1.921fb54400000p+0, 0x1.0b4611a600000p-34, 0x1.3198a2e000000p-69,
+        0x1.b839a25200000p-104 };
+    const double k = std::nearbyint(x * 0.6366197723675814);
+    DoubleDouble r = x;
+    for (double piece : kHalfPi)
+        r -= k * piece;
+    const DoubleDouble r2 = r * r;
+    DoubleDouble sinTerm = r, cosTerm = 1, sinSum = r, cosSum = 1;
+    for (int j = 1; j <= 16; ++j) {
+        cosTerm = -(cosTerm * r2) / DoubleDouble((2.0 * j - 1) * (2.0 * j));
+        sinTerm = -(sinTerm * r2) / DoubleDouble((2.0 * j) * (2.0 * j + 1));
+        cosSum += cosTerm;
+        sinSum += sinTerm;
+    }
+    const bool oddQuadrant = (static_cast<long long>(k) & 1) != 0; // tan(r + pi/2) = -cos/sin
+    return static_cast<double>(oddQuadrant ? -(cosSum / sinSum) : sinSum / cosSum);
+}
+
 const std::vector<UnaryCase>& unaryCases()
 {
     static const std::vector<UnaryCase> cases = [] {
@@ -141,7 +169,7 @@ const std::vector<UnaryCase>& unaryCases()
             { kCos, "cos", [](double x) { return std::cos(x); }, 1, trig },
             { kSinCosSin, "sincos.sin", [](double x) { return std::sin(x); }, 1, trig },
             { kSinCosCos, "sincos.cos", [](double x) { return std::cos(x); }, 1, trig },
-            { kTan, "tan", [](double x) { return std::tan(x); }, 1, trig },
+            { kTan, "tan", [](double x) { return referenceTan(x); }, 1, trig },
             { kAtan, "atan", [](double x) { return std::atan(x); }, 1,
                 concat(corpus(-50, 50, false, 60000, 24), corpus(1e-300, 1e300, true, 20000, 25, false)) },
             { kAsin, "asin", [](double x) { return std::asin(x); }, 1, unit },
@@ -265,7 +293,7 @@ void checkUnaryWidth(std::size_t w)
 {
     const Kernels& k = kernelsFor(w);
     if (!k.available())
-        GTEST_SKIP() << "width " << w << " needs AVX-512F, which this CPU does not report";
+        GTEST_SKIP() << "width " << w << " is not available on this build or CPU (it needs its x86 ISA, AVX-512F for 8)";
     for (const UnaryCase& c : unaryCases()) {
         std::vector<double> got(c.xs.size());
         k.unary(c.fn, c.xs.data(), got.data(), c.xs.size());
@@ -289,7 +317,7 @@ void checkBinaryWidth(std::size_t w)
 {
     const Kernels& k = kernelsFor(w);
     if (!k.available())
-        GTEST_SKIP() << "width " << w << " needs AVX-512F, which this CPU does not report";
+        GTEST_SKIP() << "width " << w << " is not available on this build or CPU (it needs its x86 ISA, AVX-512F for 8)";
     for (const BinaryCase& c : binaryCases()) {
         std::vector<double> got(c.xs.size());
         k.binary(c.fn, c.xs.data(), c.ys.data(), got.data(), c.xs.size());
@@ -327,7 +355,7 @@ void checkLanesMatchScalar(std::size_t w)
 {
     const Kernels& k = kernelsFor(w);
     if (!k.available())
-        GTEST_SKIP() << "width " << w << " needs AVX-512F, which this CPU does not report";
+        GTEST_SKIP() << "width " << w << " is not available on this build or CPU (it needs its x86 ISA, AVX-512F for 8)";
     const Kernels& s = kernelsW1();
     for (const UnaryCase& c : unaryCases()) {
         std::vector<double> a(c.xs.size()), b(c.xs.size());
@@ -361,7 +389,7 @@ void checkFaithfulWidth(std::size_t w)
 {
     const Kernels& k = kernelsFor(w);
     if (!k.available())
-        GTEST_SKIP() << "width " << w << " needs AVX-512F, which this CPU does not report";
+        GTEST_SKIP() << "width " << w << " is not available on this build or CPU (it needs its x86 ISA, AVX-512F for 8)";
     ASSERT_FALSE(hardSet().empty()) << "cannot read " << AETHER_PM_HARD_SET;
     for (const FaithfulFn& f : faithfulFns()) {
         const auto it = hardSet().find(f.file);
@@ -394,6 +422,14 @@ TEST(PacketMathFaithful, PlantedTwoUlpErrorIsCaught)
     }
 }
 
+// The tan oracle against a value computed to 60 digits (bc, from the exact double): the libm result at this
+// point is 1.68 ULP away, the oracle must be the correctly rounded neighbour.
+TEST(PacketMathAccuracy, TanOracleIsCorrectlyRoundedAtAPointWhereLibmIsNot)
+{
+    EXPECT_EQ(referenceTan(-4.7144082841943558), 495.21950883117705);
+    EXPECT_EQ(referenceTan(1.0), 1.5574077246549023); // tan(1) = 1.55740772465490223050...
+}
+
 TEST(PacketMathAccuracy, UnaryWidth1) { checkUnaryWidth(1); }
 TEST(PacketMathAccuracy, UnaryWidth2Sse2) { checkUnaryWidth(2); }
 TEST(PacketMathAccuracy, UnaryWidth4Avx2) { checkUnaryWidth(4); }
@@ -405,6 +441,7 @@ TEST(PacketMathAccuracy, BinaryWidth8Avx512) { checkBinaryWidth(8); }
 TEST(PacketMathAccuracy, Width4LanesBitIdenticalToWidth1) { checkLanesMatchScalar(4); }
 TEST(PacketMathAccuracy, Width8LanesBitIdenticalToWidth1) { checkLanesMatchScalar(8); }
 
+#if AETHER_PM_HOOK_BUILT
 // pm_hook.cpp is built with -ffp-contract=fast, the kernel TUs with
 // contraction off: every routed function's facade loop must still equal the
 // width-1 kernel bit for bit over its own accuracy corpus. Without the
@@ -560,6 +597,18 @@ TEST(PacketMathHostVectorHook, FmaxFminMatchStdBitForBit)
             << "fmin(" << x[i] << ", " << y[i] << ")";
     }
 }
+
+#else
+// The hook is built for GCC on x86-64 only (aether/math/detail/HostVectorMath.h refuses other targets), so
+// these rows exist but have nothing to run on this build.
+TEST(PacketMathHostVectorHook, HookUnderContractionMatchesKernels) { GTEST_SKIP() << "the host vector-math hook needs GCC on x86-64"; }
+TEST(PacketMathHostVectorHook, PowLoopBitIdenticalToScalarSymbol) { GTEST_SKIP() << "the host vector-math hook needs GCC on x86-64"; }
+TEST(PacketMathHostVectorHook, ConditionalPowLoopUsesMaskedVariantCorrectly) { GTEST_SKIP() << "the host vector-math hook needs GCC on x86-64"; }
+TEST(PacketMathHostVectorHook, SinExpLoopBitIdenticalToScalarSymbols) { GTEST_SKIP() << "the host vector-math hook needs GCC on x86-64"; }
+TEST(PacketMathHostVectorHook, RootFloorAbsLoopMatchesScalarSymbolsAndStd) { GTEST_SKIP() << "the host vector-math hook needs GCC on x86-64"; }
+TEST(PacketMathHostVectorHook, ParityLoopsMatchScalarSymbolsAndStd) { GTEST_SKIP() << "the host vector-math hook needs GCC on x86-64"; }
+TEST(PacketMathHostVectorHook, FmaxFminMatchStdBitForBit) { GTEST_SKIP() << "the host vector-math hook needs GCC on x86-64"; }
+#endif // AETHER_PM_HOOK_BUILT
 
 // Without the macro (this TU), the facade is std:: — the hook is opt-in.
 TEST(PacketMathHostVectorHook, DefaultFacadeStaysStd)

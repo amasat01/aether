@@ -63,4 +63,4 @@ nbverify:
 	python3 _tools/verify_cpp.py $(NBVERIFY_ARGS) $(NB_DIRS)
 
 clean:
-	rm -rf $(BUILDDIR) $(DOXYBUILDDIR) content/api/generated content/python/generated
+	rm -rf $(BUILDDIR) $(DOXYBUILDDIR) content/api/generated

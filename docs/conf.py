@@ -6,9 +6,7 @@
 # Wired to `docs/Makefile` (`make html`/`make strict`), which runs `doxygen`
 # first (Doxyfile.in -> docs/_doxybuild/xml) and then Sphinx. The C++ API
 # reference is rendered as breathe pages under content/api/ (not linked
-# Doxygen HTML). aether itself ships no Python package, but its sealed
-# Python payload, `aether_dsc` (../dsc), gets a short autosummary page —
-# hence the `sys.path` insert below.
+# Doxygen HTML). aether ships no Python package.
 #
 # The pedagogic pages live under content/ and are toctree'd from index.md.
 
@@ -16,7 +14,6 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "_ext"))
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "dsc")))
 
 # -- Project information -----------------------------------------------------
 
@@ -50,13 +47,8 @@ except ImportError:   # docs/requirements.txt installs it; an offline local buil
 extensions = [
     "sphinx_book_theme",
     "sphinx.ext.mathjax",
-    "sphinx.ext.autodoc",
-    "sphinx.ext.autosummary",
-    "sphinx.ext.napoleon",
-    "sphinx.ext.viewcode",
     "sphinx.ext.intersphinx",
     "sphinx_design",
-    "sphinx_autodoc_typehints",
     "sphinx_copybutton",
     "myst_nb",       # markdown pages + executed notebooks
     "breathe",       # Doxygen (C++ API) integration
@@ -86,25 +78,6 @@ nb_execution_timeout = 120
 nb_merge_streams = True
 nb_output_stderr = "show"
 nb_render_markdown_format = "myst"
-
-# -----------------------------------------------------------------------------
-# Python API reference (autosummary/autodoc) — aether_dsc only; aether's C++
-# surface is breathe, not autodoc.
-# -----------------------------------------------------------------------------
-
-autosummary_generate = True
-autosummary_imported_members = False
-napoleon_google_docstring = True
-napoleon_include_special_with_doc = True
-autodoc_member_order = "bysource"
-autodoc_typehints = "description"
-autodoc_default_options = {
-    "members": True,
-    "member-order": "bysource",
-    "undoc-members": True,
-    "show-inheritance": True,
-    "exclude-members": "__weakref__",
-}
 
 # -----------------------------------------------------------------------------
 # Intersphinx is loaded (for parity with the rest of the family) but left
