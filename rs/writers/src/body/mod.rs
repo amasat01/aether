@@ -29,6 +29,7 @@ use frame::namer::{Name, NameKind, Namer};
 use frame::table::Disp;
 pub(crate) use frame::table::Span;
 use frame::table::{Positions, Table};
+pub(crate) use values::component_index;
 
 /// The type of a node: its element type name and its shape.
 #[derive(Clone)]

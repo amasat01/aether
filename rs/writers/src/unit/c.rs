@@ -10,7 +10,14 @@ use crate::ir::runtime_names::mix_plane;
 use crate::kind::OpKind;
 use crate::refuse::{nib, Refusal};
 use crate::spell::{binding_name, real_literal};
+use crate::unit::sums::is_position;
 use std::collections::{BTreeSet, HashMap};
+
+mod eigh;
+mod factors;
+mod fold;
+mod position;
+mod tape;
 
 /// The `generator` stamp of every report this writer starts.
 pub const GENERATOR: &str = "aerie_c/1";
@@ -184,6 +191,8 @@ struct Writer {
     depth: usize,
     /// The carried values of each loop written, by the loop's handle, one per carried slot.
     loops: HashMap<u32, Vec<Value>>,
+    /// The tape arrays of each loop written with any, by the loop's handle.
+    tapes: HashMap<u32, tape::Tapes>,
     /// The loops written: their walk position and their trips, counting those nested in them as the old report did.
     trips: Vec<(i64, i64)>,
     /// The bytes of the carried variables of every loop.
@@ -511,12 +520,14 @@ impl Writer {
             "Assign" if within.is_none() => return self.assign(ctx, h, &shape, slots),
             "Finish" if within.is_none() => return self.finish(ctx, h),
             "Update" if within.is_none() => return self.update(ctx, h, slots),
+            "Update" => return self.update_in_loop(ctx, h, slots),
             "SampleSum" if within.is_none() => return self.sample_sum(ctx, h, slots),
             "Loop" => return self.lp(ctx, walk, unit, h, &place),
             "Dispatch" | "PredicatedDispatch" | "AutoDispatch" | "SegmentedDispatch" => {
                 self.dispatch(ctx, walk, h, &place, &shape)?
             }
             "LoopValue" => self.loop_value(ctx, h)?,
+            "TapeRead" => self.tape_read(ctx, h, &place.stem)?,
             other => {
                 return Err(nib(format!(
                     "the C target does not write the node class {other}"
@@ -612,7 +623,9 @@ impl Writer {
                 | OpKind::ChoSolve
                 | OpKind::LuDet
                 | OpKind::CholFactor
-        ) {
+        ) || factors::writes(kind)
+            || eigh::writes(kind)
+        {
             let side = if kind == OpKind::LuInfo || kind == OpKind::CholInfo {
                 vec![]
             } else {
@@ -696,12 +709,17 @@ impl Writer {
                 .collect::<Result<Vec<_>, _>>()?;
             self.matrix(kind, &refs, &shapes)?
         } else if kind == OpKind::Component {
-            let at = door::field_int(ctx, h, "literal")?
-                .and_then(|k| usize::try_from(k).ok())
-                .ok_or_else(|| nib("a component of no literal index"))?;
             let [vector] = refs.as_slice() else {
                 return Err(nib("a component of other than one vector"));
             };
+            let source = door::operands(ctx, h)?
+                .first()
+                .copied()
+                .ok_or_else(|| nib("a component of no operand"))?;
+            let at = flat_place(
+                &crate::body::component_index(ctx, h)?,
+                &door::ttype_of(ctx, source)?.shape,
+            )?;
             vec![vector
                 .parts
                 .get(at)
@@ -791,6 +809,12 @@ impl Writer {
         shapes: &[Vec<i64>],
         place: &Place,
     ) -> Result<Value, Refusal> {
+        if factors::writes(kind) {
+            return self.factor_more(kind, args, shapes, place);
+        }
+        if eigh::writes(kind) {
+            return self.eigh_op(kind, args, shapes, place);
+        }
         let stem = place.stem.clone();
         let real = "hawk_real_t";
         let (zero, one, half) = (
@@ -1523,12 +1547,6 @@ impl Writer {
         let refs = |name: &str| door::field_node_list(ctx, h, name).map(Option::unwrap_or_default);
         let (carries, nexts, exit_values) =
             (refs("carries")?, refs("nexts")?, refs("exit_values")?);
-        let body_sinks = refs("body_sinks")?;
-        if !body_sinks.is_empty() {
-            return Err(nib(
-                "the C target writes no store inside a loop body: the reverse of a loop stores through a tape it does not write",
-            ));
-        }
         let exit_cond = door::field_refs(ctx, h, "exit_cond")?.and_then(|c| c.first().copied());
         let count = door::field_refs(ctx, h, "count")?.and_then(|c| c.first().copied());
         let dynamic = door::field_text(ctx, h, "dynamic")?;
@@ -1605,11 +1623,13 @@ impl Writer {
                 }
             }
         };
+        let tapes = self.declare_tapes(ctx, walk, h, &place.stem, trip, &carries)?;
         let pad = self.pad();
         self.body.push(format!(
             "{pad}for (hawk_int_t {counter} = {first}; {counter} < {past}; {counter}++) {{"
         ));
         self.depth += 1;
+        self.record_tapes(&tapes, &slots, &counter);
         let before = self.counts;
         let listed = self.trips.len();
         let body = door::body_nodes(ctx, h)?;
@@ -1635,6 +1655,10 @@ impl Writer {
         }
         for &inner in body.iter().filter(|n| !before_break.contains(n)) {
             self.node(ctx, walk, unit, inner, Some(place))?;
+        }
+        // the writes the loop makes in each trip come after the values they store, and before the carried values move
+        for sink in refs("body_sinks")? {
+            self.node(ctx, walk, unit, sink, Some(place))?;
         }
         let pad = self.pad();
         let mut updates = vec![];
@@ -2039,13 +2063,15 @@ impl Writer {
     }
 
     /// A scattered write: the sample's value stored at, or added in sample order to, the element of a plane its index names, under the
-    /// node's edge rule. Only a store and a plain add of a real are written; the compensated and the bit-or contracts are refused by name.
+    /// node's edge rule. A store, an add, and the folds (minimum, maximum, bit-or) are written; the update that returns the old value and
+    /// the add in lane order are refused by name.
     fn update(&mut self, ctx: *mut RxCtx, h: u32, slots: &[Slot]) -> Result<(), Refusal> {
         let op = door::text_field(ctx, h, "op")?;
         let store = op == "store";
-        if !(store || op == "add") || door::text_field(ctx, h, "order")? == "lane" {
+        let folds = fold::is_fold(&op);
+        if !(store || folds || op == "add") || door::text_field(ctx, h, "order")? == "lane" {
             return Err(nib(format!(
-                "the C target writes a store and a plain add of a real only, not {op} under its order"
+                "the C target writes a store, an add and the folds min, max and or only, not {op} under its order"
             )));
         }
         let (name, role) = (
@@ -2057,9 +2083,12 @@ impl Writer {
             .find(|s| {
                 s.name == name
                     && matches!(s.role, Role::PlaneOut | Role::Mutable)
-                    && s.zeroed != store
+                    && (op == "or" || s.zeroed != (store || folds))
             })
-            .filter(|s| s.dtype == Dtype::F64 || s.dtype == Dtype::F32)
+            .filter(|s| {
+                matches!(s.dtype, Dtype::F64 | Dtype::F32)
+                    || (folds && matches!(s.dtype, Dtype::Int32 | Dtype::Uint32))
+            })
             .ok_or_else(|| {
                 nib(format!(
                     "an accumulate into {name} of role {role} the C target has no argument for"
@@ -2069,14 +2098,18 @@ impl Writer {
         let [value, keys @ ..] = operands.as_slice() else {
             return Err(nib("an accumulate of no value"));
         };
+        if keys.is_empty() {
+            return if store {
+                self.store_own_column(&name, slot, value)
+            } else {
+                Err(nib(format!(
+                    "an {op} into {name} with no key: only a store has a column of its own to go to"
+                )))
+            };
+        }
         if value.truth || value.parts.len() != 1 {
             return Err(nib(format!(
                 "an accumulate into {name} of a value that is not one real"
-            )));
-        }
-        if keys.is_empty() {
-            return Err(nib(format!(
-                "a store into {name}, an output of several values per sample (wide output): the C target writes one value per sample and plane"
             )));
         }
         let field = field_of(slot)?;
@@ -2099,6 +2132,8 @@ impl Writer {
         };
         let add = if store {
             format!("{place} = {};", value.parts[0])
+        } else if folds {
+            fold::statement(&op, &place, &value.parts[0], slot.dtype)?
         } else if let Some(comp_name) = comp_name {
             // Neumaier: the exact rounding error of old + term goes to the same element of the correction plane
             let corr = slots
@@ -2129,6 +2164,32 @@ impl Writer {
         Ok(())
     }
 
+    /// A scattered write made inside a loop body: written at its place in the trip, not collected for the end of the sample.
+    fn update_in_loop(&mut self, ctx: *mut RxCtx, h: u32, slots: &[Slot]) -> Result<(), Refusal> {
+        let before = self.stores.len();
+        self.update(ctx, h, slots)?;
+        let written = self.stores.split_off(before);
+        self.body.extend(written);
+        Ok(())
+    }
+
+    /// A store with no key into an output plane: the sample's components go to the sample's own column, `(component, sample)`, whatever
+    /// the number of components (a wide output).
+    fn store_own_column(&mut self, name: &str, slot: &Slot, value: &Value) -> Result<(), Refusal> {
+        if value.truth {
+            return Err(nib(format!("a store into {name} of a truth value")));
+        }
+        let field = field_of(slot)?;
+        let pad = self.pad();
+        for (c, part) in value.parts.iter().enumerate() {
+            self.stores.push(format!(
+                "{pad}args->{field}[({c} * n_samples) + i] = {part};"
+            ));
+        }
+        self.counts[1] += value.parts.len() as i64;
+        Ok(())
+    }
+
     /// A sum, maximum or minimum over samples: the sample's value goes to its column of the row of 32 samples, which the sample loop
     /// folds pairwise and stores as one cell of the sink's plane (and of its compensation plane for a sum), for the caller to fold.
     fn sample_sum(&mut self, ctx: *mut RxCtx, h: u32, slots: &[Slot]) -> Result<(), Refusal> {
@@ -2136,13 +2197,8 @@ impl Writer {
             door::text_field(ctx, h, "op")?,
             door::text_field(ctx, h, "name")?,
         );
-        if !matches!(op.as_str(), "sum" | "max" | "min") {
+        if !matches!(op.as_str(), "sum" | "max" | "min" | "argmax" | "argmin") {
             return Err(nib(format!("the C target writes no {op} over samples")));
-        }
-        if self.sums.first().is_some_and(|(first, ..)| *first != op) {
-            return Err(nib(
-                "the C target writes the columns of a unit over samples with one operation only",
-            ));
         }
         let find = |wanted: &str| {
             slots
@@ -2156,8 +2212,10 @@ impl Writer {
                     "a sum over samples into {name} the C target has no argument for"
                 ))
             })?;
+        // the companion plane holds the compensation of a sum and the lane of a position; a minimum or maximum has one only in a unit
+        // that asks for a position, which `sample_loop` requires of every column
         let comp = match (op.as_str(), find(&format!("{name}_comp"))) {
-            ("sum", Some(c)) => Some(field_of(c)?),
+            (_, Some(c)) => Some(field_of(c)?),
             ("sum", None) => {
                 return Err(nib(format!(
                     "a sum over samples into {name} with no compensation plane"
@@ -2267,14 +2325,37 @@ fn element_place(
 /// walks whole rows of 32 samples (the first row starting at or after the partition's start, the last cut at the sample count), keeps
 /// the values of the row in `hawk_ss_rows`, and at the end of each row folds its slots pairwise, slot `l` with slot `l + off` for
 /// `off` = 16 down to 1, as the host's row sum does, and stores the row's cell.
-fn sample_loop(sums: &[(String, String, Option<String>)]) -> (String, String, String) {
+fn sample_loop(
+    sums: &[(String, String, Option<String>)],
+) -> Result<(String, String, String), Refusal> {
     let Some((op, ..)) = sums.first() else {
-        return (
+        return Ok((
             "        for (i = base; i < (base + count); i++) {".into(),
             "        }".into(),
             String::new(),
-        );
+        ));
     };
+    let ops: Vec<&str> = sums.iter().map(|(op, ..)| op.as_str()).collect();
+    if !position::compatible(&ops) {
+        return Err(nib(format!(
+            "the C target writes the columns of a unit over samples with one operation, or with minima, maxima and positions only, not {}",
+            ops.join(", ")
+        )));
+    }
+    if ops.iter().any(|op| is_position(op)) {
+        let planes: Vec<&str> = sums.iter().map(|(_, plane, _)| plane.as_str()).collect();
+        let lanes = sums
+            .iter()
+            .map(|(_, plane, comp)| {
+                comp.as_deref().ok_or_else(|| {
+                    nib(format!(
+                        "a position over samples with no lane plane beside {plane}"
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(position::pair_loop(&ops, &planes, &lanes));
+    }
     let width = sums.len();
     let identity = match op.as_str() {
         "max" => "-HUGE_VAL".to_string(),
@@ -2361,7 +2442,7 @@ static void hawk_ss_pair(hawk_real_t* s, hawk_real_t* c, hawk_real_t s2, hawk_re
         }}",
         stores.join("\n")
     );
-    (open, close, helper)
+    Ok((open, close, helper))
 }
 
 /// The counter-based generator of the numerics library as C functions: Philox 4x32 with 10 rounds keyed by the stream's seed over the
@@ -2434,6 +2515,22 @@ static hawk_real_t hawk_standard_normal(uint64_t seed, int64_t sample, uint64_t 
 }}
 ") } else { String::new() }
     )
+}
+
+/// The place of the element at `index` among the parts of a value of `shape`, which are held row by row: one integer per axis.
+fn flat_place(index: &[i64], shape: &[i64]) -> Result<usize, Refusal> {
+    if index.len() != shape.len() {
+        return Err(nib("a component whose index and value differ in rank"));
+    }
+    let place = index
+        .iter()
+        .zip(shape)
+        .try_fold(0i64, |place, (&at, &extent)| {
+            (0..extent).contains(&at).then_some(place * extent + at)
+        });
+    place
+        .and_then(|place| usize::try_from(place).ok())
+        .ok_or_else(|| nib("a component past the value's end"))
 }
 
 /// Whether an element type is an integer one.
@@ -2674,6 +2771,7 @@ pub fn write(ctx: *mut RxCtx, walk: u32, unit: &Unit) -> Result<CUnit, Refusal> 
         locals: [0; 2],
         depth: 0,
         loops: HashMap::new(),
+        tapes: HashMap::new(),
         trips: vec![],
         carried: 0,
         counts: [0; 5],
@@ -2770,7 +2868,7 @@ pub fn write(ctx: *mut RxCtx, walk: u32, unit: &Unit) -> Result<CUnit, Refusal> 
     ]
     .join("\n")
         + "\n";
-    let (loop_open, loop_close, mut helpers) = sample_loop(&writer.sums);
+    let (loop_open, loop_close, mut helpers) = sample_loop(&writer.sums)?;
     if writer.draws != [false; 2] {
         helpers = format!("{}\n{helpers}", generator(writer.single, writer.draws));
     }
