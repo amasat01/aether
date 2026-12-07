@@ -69,6 +69,8 @@ aether/expr/nodes/Quaternion.h
 aether/expr/nodes/Structural.h
 aether/geometry/Ray.h
 aether/geometry/geometry.h
+aether/group/Group.h
+aether/group/Tags.h
 aether/index/BundleIndex.h
 aether/index/Offset.h
 aether/index/SampleIndex.h
@@ -105,6 +107,7 @@ aether/math/root.h
 aether/math/round.h
 aether/math/special.h
 aether/math/trig.h
+aether/raise/real.h
 aether/random/detail/Backend.h
 aether/random/detail/Philox.h
 aether/typedefs.h
