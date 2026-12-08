@@ -467,23 +467,59 @@ fn compiler(req: &Request, flags: &[String], more: &[&str]) -> Res<std::process:
         })
 }
 
+/// The refusal of a call that hands a traced value to code the trace arm has no overload for, or `None` when the
+/// compiler's first error is another one. The arm overloads the functions of `aether::math` and `aether::integer`;
+/// a helper written for plain numbers, or a standard function without an overload, cannot take a traced value,
+/// and the compiler says so as a failed conversion (a lone candidate) or a failed match (several), naming a trace
+/// type in the lines of that one error. The message quotes the author's source line, which holds the callee.
+fn foreign_call(stderr: &str) -> Option<String> {
+    let mut lines = stderr.lines();
+    let first = lines.by_ref().find(|l| l.contains("error:"))?;
+    let notes = lines.take_while(|l| !l.contains("error:"));
+    let refused = [
+        "no viable conversion",
+        "cannot convert",
+        "no matching function",
+    ];
+    let traced = std::iter::once(first)
+        .chain(notes)
+        .any(|l| l.contains("trace::"));
+    if !traced || !refused.iter().any(|kind| first.contains(kind)) {
+        return None;
+    }
+    let (file, line) = error_location(first)?;
+    let source = fs::read_to_string(file).ok()?;
+    let text = source.lines().nth(line.checked_sub(1)?)?.trim();
+    Some(format!(
+        "{file}:{line}: `{text}` passes a traced value to code that is not written in this library's vocabulary; \
+         only code written in this library's vocabulary can be raised; write the call in it or keep it outside the kernel"
+    ))
+}
+
 /// Step 5: the generated main must compile against the shadow tree.
 ///
 /// # Errors
 /// The compiler's first error line. When it lies in code the reader left as written, the error
-/// names that construct, its function and the way out; otherwise it points at `left.txt`.
+/// names that construct, its function and the way out; failing that, when it is a call into code outside the
+/// library's vocabulary, the error names the call; otherwise it points at `left.txt`.
 pub fn syntax_gate(req: &Request, flags: &[String], main: &Path, left: &[Left]) -> Res<()> {
     let output = compiler(req, flags, &["-fsyntax-only", &main.display().to_string()])?;
     if output.status.success() {
         return Ok(());
     }
-    let first = first_error(&String::from_utf8_lossy(&output.stderr));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let first = first_error(&stderr);
     let culprit = error_location(&first).and_then(|(file, line)| {
         left.iter().find(|l| {
             l.file.display().to_string() == file
                 && (l.report.span.0..=l.report.span.1).contains(&line)
         })
     });
+    if culprit.is_none() {
+        if let Some(refusal) = foreign_call(&stderr) {
+            return Err(RaiseError::new("syntax gate", refusal));
+        }
+    }
     let advice = match culprit {
         Some(l) => format!(
             "while raising {}, the reader left a construct as written: {}",

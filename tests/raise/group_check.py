@@ -123,6 +123,10 @@ def values_checks() -> list[str]:
     want = np.cumsum(rows, axis=1).ravel()
     lines.append(summed("groupRunning", got, want, np.abs(rows).sum(axis=1)))
 
+    got = np.asarray(raised("groupBefore")(x))
+    want = (np.cumsum(rows, axis=1) - rows).ravel()
+    lines.append(summed("groupBefore", got, want, np.abs(rows).sum(axis=1)))
+
     got = np.asarray(raised("groupRing")(x))
     want = np.roll(rows, -1, axis=1).ravel()
     lines.append(ulp.verdict("groupRing", got, want, 1))

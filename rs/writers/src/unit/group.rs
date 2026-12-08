@@ -676,6 +676,8 @@ pub(crate) struct Combine {
     pub dtype: String,
     /// Whether the node is a scan (else a reduce).
     pub scan: bool,
+    /// Whether a scan leaves each lane's own operand out of its sum.
+    pub exclusive: bool,
     /// How a reduce adds its terms.
     pub association: Association,
     /// The size bound of a group, in lanes: the length of the work array.
@@ -691,7 +693,7 @@ impl Combine {
     /// that share the array, one thread runs them.
     pub(crate) fn fold(&self) -> Result<Vec<String>, Refusal> {
         if self.scan {
-            Ok(scan_lines(self.node))
+            Ok(scan_lines(self.node, self.exclusive))
         } else {
             reduce_fold(
                 self.node,
@@ -787,14 +789,13 @@ fn combines_of(
             }
             _ => Association::Tree,
         };
-        if scan && !door::field_flag(ctx, node, "inclusive")?.unwrap_or(true) {
-            return Err(unwritten(unit, "an exclusive group scan"));
-        }
+        let exclusive = scan && !door::field_flag(ctx, node, "inclusive")?.unwrap_or(true);
         combines.push(Combine {
             node,
             op,
             dtype,
             scan,
+            exclusive,
             association,
             bound,
             phase: usize::try_from(phase).map_err(|_| fault("a negative evaluation phase"))?,

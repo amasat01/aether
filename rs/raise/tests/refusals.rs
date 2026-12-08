@@ -57,6 +57,45 @@ fn assert_names(err: &RaiseError, file: &Path, line: usize, function: &str, kind
     assert!(!err.message.contains('\n'));
 }
 
+/// The error is a refusal at the syntax gate that names the file, the line and the source text of a call that
+/// hands a traced value to code written for plain numbers, and the way out.
+fn assert_foreign(err: &RaiseError, file: &Path, line: usize, call: &str) {
+    assert_eq!(err.step, "syntax gate");
+    let place = format!("{}:{line}: `{call}` passes a traced value", file.display());
+    for wanted in [
+        place.as_str(),
+        "only code written in this library's vocabulary can be raised",
+    ] {
+        assert!(err.message.contains(wanted), "{wanted}\n{err}");
+    }
+    assert!(!err.message.contains('\n'));
+}
+
+#[test]
+fn a_standard_function_without_an_overload_stops_the_raise_naming_the_call() {
+    let kernel = "\
+inline void k(PerSample<Real> v, Mutable<Real> y) {
+    y = std::lgamma(v);
+}
+";
+    let (err, file) = refused("refused_standard", kernel);
+    assert_foreign(&err, &file, 8, "y = std::lgamma(v);");
+}
+
+#[test]
+fn a_helper_written_for_plain_numbers_stops_the_raise_naming_the_call() {
+    let kernel = "\
+inline double knee(double value) {
+    return value < 0.0 ? 0.0 : value;
+}
+inline void k(PerSample<Real> v, Mutable<Real> y) {
+    y = knee(v);
+}
+";
+    let (err, file) = refused("refused_helper", kernel);
+    assert_foreign(&err, &file, 11, "y = knee(v);");
+}
+
 #[test]
 fn a_ternary_used_as_an_assignable_value_stops_the_raise_by_name() {
     let kernel = "\

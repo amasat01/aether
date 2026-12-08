@@ -376,13 +376,22 @@ pub fn reduce_fold(
     Ok(lines)
 }
 
-/// The statements that replace the work array of `node` by its inclusive running sum in rank order: lane `l` then holds the
-/// first `l + 1` operands added one by one, as `numpy.cumsum` adds them.
-pub fn scan_lines(node: u32) -> Vec<String> {
+/// The statements that replace the work array of `node` by its running sum in rank order: lane `l` then holds the first
+/// `l + 1` operands added one by one, as `numpy.cumsum` adds them, or with `exclusive` the first `l` operands (zero for lane 0),
+/// which is the same sum of the operands moved up by one lane.
+pub fn scan_lines(node: u32, exclusive: bool) -> Vec<String> {
     let work = work_array(node);
-    vec![format!(
+    let mut lines = vec![];
+    if exclusive {
+        lines.push(format!(
+            "for (std::int64_t hawk_k = hawk_size - 1; hawk_k > 0; --hawk_k) {work}[hawk_k] = {work}[hawk_k - 1];"
+        ));
+        lines.push(format!("{work}[0] = 0;"));
+    }
+    lines.push(format!(
         "for (std::int64_t hawk_k = 1; hawk_k < hawk_size; ++hawk_k) {work}[hawk_k] = {work}[hawk_k - 1] + {work}[hawk_k];"
-    )]
+    ));
+    lines
 }
 
 /// How a scratch index is held to the plane.
@@ -586,9 +595,23 @@ mod tests {
     #[test]
     fn a_scan_is_the_serial_running_sum_read_at_the_lanes_place() {
         assert_eq!(
-            scan_lines(4),
+            scan_lines(4, false),
             vec!["for (std::int64_t hawk_k = 1; hawk_k < hawk_size; ++hawk_k) hawk_work_4[hawk_k] = hawk_work_4[hawk_k - 1] + hawk_work_4[hawk_k];"]
         );
         assert_eq!(scan_value(4), "hawk_work_4[hawk_rank]");
+    }
+
+    /// Oracle: the exclusive scan is the inclusive scan of the operands moved up by one lane, zero first, so the shift runs
+    /// from the last lane down before the running sum.
+    #[test]
+    fn an_exclusive_scan_shifts_the_operands_up_by_one_lane_before_the_running_sum() {
+        let lines = scan_lines(4, true);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(
+            lines[0],
+            "for (std::int64_t hawk_k = hawk_size - 1; hawk_k > 0; --hawk_k) hawk_work_4[hawk_k] = hawk_work_4[hawk_k - 1];"
+        );
+        assert_eq!(lines[1], "hawk_work_4[0] = 0;");
+        assert_eq!(lines[2], scan_lines(4, false)[0]);
     }
 }

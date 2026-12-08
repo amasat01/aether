@@ -186,7 +186,7 @@ if [ -n "${PYTHON:-}" ]; then
         && [ "$(grep -c 'within the bound$' out/views_values.log)" = 6 ]
     leg "the six view kernels: digests equal their hawk twins, built units within their ulp bound of the normal arm" $?
     "$PYTHON" group_check.py > out/group_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/group_values.log)" = 6 ] \
-        && [ "$(grep -c 'within the bound$' out/group_values.log)" = 4 ] && grep -q "^groupKeyed: rank and size equal the reference$" out/group_values.log
+        && [ "$(grep -c 'within the bound$' out/group_values.log)" = 5 ] && grep -q "^groupKeyed: rank and size equal the reference$" out/group_values.log
     leg "the six group kernels: digests equal their hawk twins, built units equal their NumPy references" $?
     "$PYTHON" wave_unit.py > out/wave_values.log 2>&1 && grep -q "within the bound$" out/wave_values.log
     leg "the math kernel as a built unit is within its ulp bound of the normal arm" $?
@@ -300,6 +300,19 @@ $raise --entry $example/negative/edge_custom.h --kernel bad::customEdge --root $
     --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/driver $link > out/edge_custom.log 2>&1
 [ $? != 0 ] && grep -q "an edge rule is aether::edge::clamp, aether::edge::wrap or aether::edge::unchecked" out/edge_custom.log
 leg "raise driver refuses a read under an edge rule of the kernel's own, by name" $?
+
+# A call into code that is not written in the library's vocabulary stops the raise by name: a helper of a header
+# outside the project roots and a standard function without an overload (the trace arm has one for each function of
+# aether::math and aether::integer that the writers emit).
+status=0
+for pair in foreign_helper:outsideHelper:"softKnee(x)" foreign_standard:standardFunction:"std::lgamma(x)"; do
+    file=${pair%%:*}; rest=${pair#*:}; kernel=${rest%%:*}; call=${rest#*:}
+    $raise --entry $example/negative/$file.h --kernel bad::$kernel --root $example/negative -I foreign \
+        --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/driver $link > out/$file.log 2>&1
+    [ $? != 0 ] && grep -q "$file.h:[0-9]*: \`.*$call.*\` passes a traced value to code that is not written in this library's vocabulary" out/$file.log \
+        && grep -q "only code written in this library's vocabulary can be raised; write the call in it or keep it outside the kernel" out/$file.log || status=1
+done
+leg "raise driver refuses a call into a helper outside the project roots and into a standard function without an overload, naming the call" $status
 
 if [ -n "${PYTHON:-}" ]; then
     "$PYTHON" edge_check.py > out/edge_values.log 2>&1 && grep -q "^digest tableEdges equal True$" out/edge_values.log \
