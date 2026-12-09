@@ -151,6 +151,14 @@ if [ -n "${NVCC:-}" ]; then
     leg "on the device the combines, a scratch plane asked for twice, uneven groups, spanned axes and a strided key give their closed forms" $?
     ${DEVICE_RUN:-} ./out/group_device zero > out/group_device_zero.log 2>&1
     leg "on the device a table read outside the table and a group's place past its size read zero, and the atomic or equals its definition" $?
+    $NVCC -x cu -std=c++20 -O2 -arch=native -Wno-deprecated-gpu-targets -fmad=false \
+        -Xcompiler=-ffp-contract=off,-Wall,-Wextra,-Wno-unused-parameter --Werror all-warnings "-ccbin=$CXX" \
+        -DAETHER_HAS_CUDA=1 "-I$aether" -I$example/physics/include break_sample_device.cu -o out/break_sample_device \
+        > out/break_sample_device_build.log 2>&1
+    leg "the plain-break kernels and the sampled read, unchanged, build for the device and no warning" $?
+    ${DEVICE_RUN:-} ./out/break_sample_device > out/break_sample_device.log 2>&1 \
+        && [ "$(grep -c ' 0 of ' out/break_sample_device.log)" = 4 ]
+    leg "on the device the plain-break kernels and the sampled read equal their closed forms" $?
     for misuse in mismatch:"the body declares lanes(4) and the launcher was given lanes(8)" \
         twice:"the body declares its group twice" \
         limit:"a group of 1025 lanes is above the block limit" \
