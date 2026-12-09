@@ -444,6 +444,19 @@ if [ -n "${PYTHON:-}" ]; then
         && [ "$(grep -c 'within the bound$' out/loop_bounds_values.log)" = 4 ]
     leg "the four loop-bound kernels: digests equal the < spelling or a hawk loop counting down, built units within their ulp bound of NumPy" $?
 fi
+# Loops that end early on `if (condition) break;`: at the top of the body, in the middle of it, and nested.
+mkdir -p out/early_break_driver
+$raise --entry $example/physics/early_break_kernels.cpp --kernel physics::breakAtTop --kernel physics::breakInTheMiddle --kernel physics::breakInAnInnerLoop \
+    --root $example/physics -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/early_break_driver $link \
+    > out/early_break_driver.log 2>&1 && [ "$(ls out/early_break_driver/*.ir | wc -l | tr -d ' ')" = 3 ] && [ ! -s out/early_break_driver/left.txt ]
+leg "raise driver raises the three loops that end early, nothing left" $?
+$CXX $flags -DAETHER_CPP_MODE -fsyntax-only "-I$aether" -I$example/physics/include $example/physics/early_break_kernels.cpp > out/early_break_normal.log 2>&1
+leg "the loops that end early, unchanged, build on the library's own headers" $?
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" early_break_check.py > out/early_break_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/early_break_values.log)" = 3 ] \
+        && [ "$(grep -c 'within the bound$' out/early_break_values.log)" = 3 ]
+    leg "the three loops that end early: digests equal their hawk twins, built units within their ulp bound of NumPy" $?
+fi
 # A sum carried across the turns of a bounded loop: plain, with the library's error-free sum, and Kahan's and Neumaier's written out.
 mkdir -p out/compensated_driver
 $raise --entry $example/physics/compensated_kernels.cpp --kernel physics::plainSum --kernel physics::libraryCompensated --kernel physics::kahanSum \

@@ -56,6 +56,12 @@ impl Report {
             "for-header" => {
                 "a `for` that is not `for (int i = a; i < b; ++i)` (or `<=`, `!=`, or `>` and `>=` counting down; a step by `+=` or `-=`) is left; a loop's trip count must be known when the kernel is read; bound it with a constant and leave early with a break"
             }
+            "break-not-exit" => {
+                "a `break` of a counted `for` is read only as `if (condition) break;` at the top level of the loop body; write the exit so, or move the other branches out of the loop"
+            }
+            "continue" => {
+                "a `continue` is left; skip the rest of a turn with an `if` around it, and end the loop with `if (condition) break;` at the top level of its body"
+            }
             "while" => "a `while` without `aether::bounded(condition, bound)` is left; state its bound",
             "switch" | "switch-return-and-break" => {
                 "a switch the reader cannot write is left; end every case in `break`, or every case in `return` of a value, with `default` last"
@@ -745,7 +751,8 @@ impl Census<'_, '_> {
     fn visit_break(&mut self, line: usize, start: usize, anc: &[Ancestor], exits: &HashSet<usize>) {
         let owner = anc.iter().rev().find(|a| !matches!(a, Ancestor::If));
         if matches!(owner, Some(Ancestor::For(true))) && !exits.contains(&start) {
-            self.report(line, "break-not-exit");
+            let span = self.if_spans.first().copied().unwrap_or(self.current);
+            self.report_span(line, span, "break-not-exit");
         }
     }
 }

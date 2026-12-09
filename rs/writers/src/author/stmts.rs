@@ -1,5 +1,7 @@
 //! The statements of an author-form kernel: stores to the planes, updates, the mask, the group
 //! and its body, loops, and the stores of a vector's components.
+use std::collections::HashSet;
+
 use super::emit::{unparen, Emitter};
 use super::params::Form;
 use crate::ir::door::{self, Scalar};
@@ -464,7 +466,7 @@ impl Emitter<'_> {
         }
         self.loops.insert(lp, names.clone());
         self.blocks.push(Vec::new());
-        let header = self.loop_header(lp, &carries)?;
+        let (header, assigned) = self.loop_header(lp, &carries, &nexts)?;
         let coupled = nexts.iter().enumerate().any(|(k, &next)| {
             carries[..k]
                 .iter()
@@ -474,7 +476,7 @@ impl Emitter<'_> {
         let inner = self.blocks.len() - 1;
         let mut steps = Vec::new();
         for (k, &next) in nexts.iter().enumerate() {
-            if next == carries[k] {
+            if next == carries[k] || assigned.contains(&k) {
                 continue;
             }
             let text = self.expr(next)?;
@@ -503,42 +505,165 @@ impl Emitter<'_> {
         self.push(depth, "}".into())
     }
 
-    /// The head of the loop's statement; the loop's index and condition are read into the open
-    /// block's scope here.
-    fn loop_header(&mut self, lp: u32, carries: &[u32]) -> Result<String, Refusal> {
-        let (start, stop, step) = (
-            self.g.int(lp, "start")?,
-            self.g.int(lp, "stop")?,
-            self.g.int(lp, "step")?,
-        );
+    /// The head of the loop's statement, and the carried values its early exit has already set (the
+    /// slots whose exit value is also their next value). A loop that never exits early is a plain
+    /// counted `for`; one that tests its condition first on every carried value is the bounded
+    /// `while`; any other exit is a counted `for` with `if (condition) break;` written into
+    /// its body at the turn's exit point.
+    fn loop_header(
+        &mut self,
+        lp: u32,
+        carries: &[u32],
+        nexts: &[u32],
+    ) -> Result<(String, Vec<usize>), Refusal> {
         let exit = door::field_refs(self.g.ctx, lp, "exit_cond")?.unwrap_or_default();
+        let index = door::field_refs(self.g.ctx, lp, "index")?.unwrap_or_default();
         let Some(&exit) = exit.first() else {
-            let index = door::field_refs(self.g.ctx, lp, "index")?.unwrap_or_default();
-            let name = self.claim(&self.g.text(index[0], "name")?);
-            self.memo.insert(index[0], name.clone());
-            let advance = if step == 1 {
-                format!("++{name}")
-            } else {
-                format!("{name} += {step}")
-            };
-            return Ok(format!(
-                "for (int {name} = {start}; {name} < {stop}; {advance}) {{"
-            ));
+            return Ok((self.counted_for(lp, index[0], false)?, Vec::new()));
         };
         let held = door::field_node_list(self.g.ctx, lp, "exit_values")?.unwrap_or_default();
-        let counted = start == 0 && step == 1 && stop == self.g.int(lp, "trip")?;
-        if !counted || held != carries || OpKind::of_op(self.g.ctx, exit)? != Some(OpKind::Lnot) {
-            return Err(self
-                .g
-                .refuse("a loop that exits other than by a bounded while"));
+        let stop = self.g.int(lp, "stop")?;
+        let counted = self.g.int(lp, "start")? == 0
+            && self.g.int(lp, "step")? == 1
+            && stop == self.g.int(lp, "trip")?;
+        let bounded = counted
+            && held == carries
+            && self.g.uses(index[0]) == 0
+            && OpKind::of_op(self.g.ctx, exit)? == Some(OpKind::Lnot);
+        if !bounded {
+            let header = self.counted_for(lp, index[0], true)?;
+            let assigned = self.exit_statement(exit, &held, carries, nexts)?;
+            return Ok((header, assigned));
         }
         let condition = self.expr(self.g.operands(exit)?[0])?;
         if !self.blocks.last().is_some_and(Vec::is_empty) {
             return Err(self.g.refuse("a loop condition that needs a named local"));
         }
-        Ok(format!(
-            "while (aether::bounded({}, {stop})) {{",
-            unparen(&condition)
+        Ok((
+            format!(
+                "while (aether::bounded({}, {stop})) {{",
+                unparen(&condition)
+            ),
+            Vec::new(),
         ))
+    }
+
+    /// `for (int n = start; n < stop; ++n) {`, the index named and readable in the body. With
+    /// `traced`, a body that reads the index reads a traced integer declared from the counter
+    /// (`aether::Int n = turn;`): a counter read as a plain integer would run the loop once per turn,
+    /// which a loop that exits on a traced condition cannot do.
+    fn counted_for(&mut self, lp: u32, index: u32, traced: bool) -> Result<String, Refusal> {
+        let (start, stop, step) = (
+            self.g.int(lp, "start")?,
+            self.g.int(lp, "stop")?,
+            self.g.int(lp, "step")?,
+        );
+        let wanted = self.g.text(index, "name")?;
+        let read = traced && self.g.uses(index) > 0;
+        let counter = if read {
+            self.fresh("turn")
+        } else {
+            self.claim(&wanted)
+        };
+        if read {
+            let name = self.claim(&wanted);
+            let inner = self.blocks.len() - 1;
+            self.push(inner, format!("aether::Int {name} = {counter};"))?;
+            self.memo.insert(index, name);
+        } else {
+            self.memo.insert(index, counter.clone());
+        }
+        let advance = if step == 1 {
+            format!("++{counter}")
+        } else {
+            format!("{counter} += {step}")
+        };
+        Ok(format!(
+            "for (int {counter} = {start}; {counter} < {stop}; {advance}) {{"
+        ))
+    }
+
+    /// Writes the exit of a loop into the open body as `if (condition) break;`. A
+    /// carried variable that the turn has replaced by the exit point holds the exit value from there
+    /// on: each such value is computed first into a local (the carried variables still hold the
+    /// turn's first values), the variables take them, and the exit follows. Returns the slots of the
+    /// variables set, which need no second assignment when their next value is that exit value.
+    fn exit_statement(
+        &mut self,
+        exit: u32,
+        held: &[u32],
+        carries: &[u32],
+        nexts: &[u32],
+    ) -> Result<Vec<usize>, Refusal> {
+        if held.len() != carries.len() {
+            return Err(fault(format!(
+                "kernel {}: a loop with {} carried values holds {} exit values",
+                self.g.name,
+                carries.len(),
+                held.len()
+            )));
+        }
+        let inner = self.blocks.len() - 1;
+        let replaced: Vec<usize> = (0..carries.len())
+            .filter(|&k| held[k] != carries[k])
+            .collect();
+        let mut staged = Vec::new();
+        for &k in &replaced {
+            let value = self.expr(held[k])?;
+            // a value already held in a local of its own needs no second name, unless that
+            // local is a carried variable, which the assignments below overwrite
+            let named = value.chars().all(|c| c.is_alphanumeric() || c == '_')
+                && !value.starts_with(|c: char| c.is_ascii_digit())
+                && !carries.iter().any(|c| self.memo.get(c) == Some(&value));
+            let local = if named {
+                value
+            } else {
+                let local = self.fresh("exit");
+                self.push(
+                    inner,
+                    format!("{} {local} = {};", self.scalar(held[k])?, unparen(&value)),
+                )?;
+                local
+            };
+            self.memo.insert(held[k], local.clone());
+            staged.push((k, local));
+        }
+        let replaced_carries: Vec<u32> = replaced.iter().map(|&k| carries[k]).collect();
+        let staged_nodes: Vec<u32> = replaced.iter().map(|&k| held[k]).collect();
+        let mut roots = vec![exit];
+        roots.extend(nexts);
+        if roots
+            .iter()
+            .any(|&root| self.reads_replaced(root, &replaced_carries, &staged_nodes))
+        {
+            return Err(self
+                .g
+                .refuse("a loop that reads a carried value after the exit point has replaced it"));
+        }
+        let condition = self.expr(exit)?;
+        for (k, local) in &staged {
+            self.push(inner, format!("{} = {local};", self.memo[&carries[*k]]))?;
+        }
+        self.push(inner, format!("if ({}) break;", unparen(&condition)))?;
+        Ok(replaced
+            .into_iter()
+            .filter(|&k| held[k] == nexts[k])
+            .collect())
+    }
+
+    /// Whether `node` reads one of the `replaced` carried values other than through a node already
+    /// held in a local (`staged`).
+    fn reads_replaced(&self, node: u32, replaced: &[u32], staged: &[u32]) -> bool {
+        let mut seen = HashSet::new();
+        let mut stack = vec![node];
+        while let Some(at) = stack.pop() {
+            if replaced.contains(&at) {
+                return true;
+            }
+            if !staged.contains(&at) && seen.insert(at) {
+                stack.extend_from_slice(self.g.reads(at));
+            }
+        }
+        false
     }
 }

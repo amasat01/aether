@@ -445,6 +445,55 @@ inline Bool operator!=(const Int& a, const Int& b)
 {
     return { makeOp("ne", { a.node(), b.node() }) };
 }
+/**
+ * @brief An integer beside a real (or a real literal): the operation takes both as they are, as the IR does when a
+ * loop index meets a real. These are templates over exactly those pairs, so that `Int + 1` and `Real + 1` keep
+ * their one meaning.
+ */
+template<class A, class B>
+concept IntBesideReal = (std::same_as<A, Int> && (std::same_as<B, Real> || std::same_as<B, double>))
+    || (std::same_as<B, Int> && (std::same_as<A, Real> || std::same_as<A, double>));
+
+inline rx_node nodeOf(const Int& i)
+{
+    return i.node();
+}
+inline rx_node nodeOf(const Real& r)
+{
+    return r.node();
+}
+inline rx_node nodeOf(double literal)
+{
+    return Real(literal).node();
+}
+
+#define AETHER_TRACE_MIXED(symbol, kind, Result)                                    \
+    template<class A, class B>                                                      \
+    requires IntBesideReal<A, B>                                                    \
+    inline Result operator symbol(const A& a, const B& b)                           \
+    {                                                                               \
+        return Result(makeOp(kind, { nodeOf(a), nodeOf(b) }));                      \
+    }
+AETHER_TRACE_MIXED(+, "add", Real)
+AETHER_TRACE_MIXED(-, "sub", Real)
+AETHER_TRACE_MIXED(*, "mul", Real)
+AETHER_TRACE_MIXED(/, "div", Real)
+#undef AETHER_TRACE_MIXED
+#define AETHER_TRACE_MIXED(symbol, kind)                                            \
+    template<class A, class B>                                                      \
+    requires IntBesideReal<A, B>                                                    \
+    inline Bool operator symbol(const A& a, const B& b)                             \
+    {                                                                               \
+        return { makeOp(kind, { nodeOf(a), nodeOf(b) }) };                          \
+    }
+AETHER_TRACE_MIXED(>, "gt")
+AETHER_TRACE_MIXED(<, "lt")
+AETHER_TRACE_MIXED(>=, "ge")
+AETHER_TRACE_MIXED(<=, "le")
+AETHER_TRACE_MIXED(==, "eq")
+AETHER_TRACE_MIXED(!=, "ne")
+#undef AETHER_TRACE_MIXED
+
 inline Bool operator>(const Int32& a, const Int32& b)
 {
     return { makeOp("gt", { a.node(), b.node() }) };
@@ -702,8 +751,9 @@ struct Exit {
                 pass == Pass::Unroll ? "raise: a loop whose index is used as a "
                                        "plain integer may not break "
                                        "on a traced value\n"
-                                     : "raise: a loop holds more than one "
-                                       "break on a traced value\n");
+                                     : "raise: a counted `for` holds one `if (condition) break;` "
+                                       "on a traced value at the top level of its body; join the two "
+                                       "conditions with `||`, or split the loop in two\n");
             std::exit(2);
         }
         if (pass == Pass::Record) {

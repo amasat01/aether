@@ -913,3 +913,49 @@ fn a_group_inside_a_branch_a_loop_or_a_block_is_reported() {
     let a = run("{ aether::Group g = aether::group(aether::lanes(8)); }");
     assert_eq!(kinds(&a), ["group-nested"]);
 }
+
+#[test]
+fn a_break_before_the_rest_of_the_body_becomes_the_loop_exit() {
+    let a = run("for (int n = 0; n < 9; ++n) { if (n >= c) break; r = r + n; }");
+    let out = flat(&a.output);
+    assert!(
+        out.contains("if (loopExit.when(n >= c)) return; r = r + n;"),
+        "{out}"
+    );
+    assert!(a.reports.is_empty(), "{:?}", kinds(&a));
+}
+
+#[test]
+fn a_break_in_the_middle_of_the_body_becomes_the_loop_exit() {
+    let a = run("for (int n = 0; n < 9; ++n) { r = r + n; if (r > c) break; s = s + r; }");
+    let out = flat(&a.output);
+    assert!(
+        out.contains("r = r + n; if (loopExit.when(r > c)) return; s = s + r;"),
+        "{out}"
+    );
+    assert!(a.reports.is_empty(), "{:?}", kinds(&a));
+}
+
+#[test]
+fn two_breaks_in_one_loop_are_both_read_as_exits() {
+    let a = run("for (int n = 0; n < 9; ++n) { if (a) break; r = r + 1; if (b) break; }");
+    let out = flat(&a.output);
+    assert!(
+        out.contains("if (loopExit.when(a)) return; r = r + 1; if (loopExit.when(b)) return;"),
+        "{out}"
+    );
+    assert!(a.reports.is_empty(), "{:?}", kinds(&a));
+}
+
+#[test]
+fn a_break_inside_another_if_leaves_the_loop_and_is_reported() {
+    let a = run("for (int n = 0; n < 9; ++n) { if (c) { if (b) break; } r = r + 1; }");
+    assert_eq!(a.rewritten_count("for"), 0);
+    assert!(kinds(&a).contains(&"break-not-exit"), "{:?}", kinds(&a));
+}
+
+#[test]
+fn a_continue_in_a_counted_loop_is_reported() {
+    let a = run("for (int n = 0; n < 9; ++n) { if (c) continue; r = r + 1; }");
+    assert_eq!(kinds(&a), ["continue"]);
+}

@@ -239,3 +239,81 @@ inline void k(PerSample<Real> v, Mutable<Real> y, aether::Terminated finished) {
         assert!(err.message.contains(wanted), "{wanted}\n{err}");
     }
 }
+
+/// The error is a refusal at the syntax gate of a loop exit the reader left: the file, the line, the kind and the way out.
+fn assert_loop_exit(err: &RaiseError, file: &Path, line: usize, kind: &str, way: &str) {
+    assert_names(err, file, line, "m::k", kind, way);
+}
+
+#[test]
+fn two_breaks_on_traced_values_in_one_loop_stop_the_raise_by_name() {
+    let kernel = "\
+inline void k(PerSample<Real> v, Mutable<Real> y) {
+    Real r = v;
+    for (int n = 0; n < 4; ++n) {
+        if (r > 3.0) break;
+        r = r * 2.0;
+        if (r > 5.0) break;
+    }
+    y = r;
+}
+";
+    let (err, _) = refused("refused_two_breaks", kernel);
+    assert!(
+        err.message
+            .contains("a counted `for` holds one `if (condition) break;` on a traced value"),
+        "{err}"
+    );
+    assert!(
+        err.message.contains("join the two conditions with `||`"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_break_that_is_not_the_exit_form_stops_the_raise_by_name() {
+    let kernel = "\
+inline void k(PerSample<Real> v, Mutable<Real> y) {
+    Real r = v;
+    for (int n = 0; n < 4; ++n) {
+        if (r > 3.0) {
+            r = 0.0;
+            break;
+        } else {
+            r = r * 2.0;
+        }
+    }
+    y = r;
+}
+";
+    let (err, file) = refused("refused_plain_break", kernel);
+    assert_loop_exit(
+        &err,
+        &file,
+        12,
+        "break-not-exit",
+        "read only as `if (condition) break;`",
+    );
+}
+
+#[test]
+fn a_continue_in_a_counted_loop_stops_the_raise_by_name() {
+    let kernel = "\
+inline void k(PerSample<Real> v, Mutable<Real> y) {
+    Real r = v;
+    for (int n = 0; n < 4; ++n) {
+        if (r > 3.0) continue;
+        r = r * 2.0;
+    }
+    y = r;
+}
+";
+    let (err, file) = refused("refused_continue", kernel);
+    assert_loop_exit(
+        &err,
+        &file,
+        10,
+        "continue",
+        "skip the rest of a turn with an `if` around it",
+    );
+}
