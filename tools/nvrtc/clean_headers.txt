@@ -112,6 +112,7 @@ aether/random/detail/Backend.h
 aether/random/detail/Philox.h
 aether/typedefs.h
 aether/view/Edge.h
+aether/view/Filter.h
 aether/view/Item.h
 aether/view/Reshape.h
 aether/view/RuntimeView.h
