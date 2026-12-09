@@ -18,6 +18,8 @@ pub struct SumSink {
     pub name: String,
     /// The element type of the plane.
     pub element: String,
+    /// The companion plane the walk states for the sink: the compensation of a sum, the lanes of a position.
+    pub companion: Option<String>,
 }
 
 /// The sample-sum sinks among a unit's sinks, in order.
@@ -32,7 +34,13 @@ pub fn sample_sum_nodes(ctx: *mut RxCtx, sinks: &[u32]) -> Result<Vec<u32>, Refu
 }
 
 /// The sample-sum sinks among `nodes`, read through the door; `walk` gives their planes' types.
-pub fn sum_sinks(ctx: *mut RxCtx, nodes: &[u32], walk: &Walk) -> Result<Vec<SumSink>, Refusal> {
+pub fn sum_sinks(
+    ctx: *mut RxCtx,
+    walk_handle: u32,
+    nodes: &[u32],
+    walk: &Walk,
+) -> Result<Vec<SumSink>, Refusal> {
+    let companions = door::walk_companions(ctx, walk_handle)?;
     let text =
         |node: u32, field: &str| door::field_text(ctx, node, field).map(Option::unwrap_or_default);
     let mut sinks = vec![];
@@ -50,6 +58,10 @@ pub fn sum_sinks(ctx: *mut RxCtx, nodes: &[u32], walk: &Walk) -> Result<Vec<SumS
         sinks.push(SumSink {
             op,
             role,
+            companion: companions
+                .iter()
+                .find(|(sum, _)| *sum == name)
+                .map(|(_, companion)| companion.clone()),
             name,
             element: element(&slot.dtype)?,
         });
@@ -170,8 +182,6 @@ pub fn store_lambda(
     } else {
         ("hawk_s", "hawk_c")
     };
-    // the lanes of the winners of a unit that asks for a position are the second value of every column
-    let paired = sinks.iter().any(|sink| is_position(&sink.op));
     let mut lines =
         vec!["    auto hawk_ss_store = [&](int hawk_col, auto hawk_s, auto hawk_c) {".to_string()];
     if rows > 1 {
@@ -197,10 +207,10 @@ pub fn store_lambda(
         } else {
             format!("            {plane}.data()[hawk_row] = {out};")
         });
-        if !whole && (sink.op == "sum" || paired) {
+        if let (false, Some(companion)) = (whole, &sink.companion) {
             lines.push(format!(
                 "            {}.data()[hawk_row] = {comp};",
-                binding_name(&sink.role, 0, &format!("{}_comp", sink.name))?
+                binding_name(&sink.role, 0, companion)?
             ));
         }
         lines.push("        } break;".to_string());
@@ -220,6 +230,7 @@ mod tests {
             role: "out".into(),
             name: name.into(),
             element: "double".into(),
+            companion: (op == "sum").then(|| format!("{name}_lanes")),
         }
     }
 
@@ -227,7 +238,7 @@ mod tests {
     fn a_banded_row_of_a_sum_holds_the_whole_accumulator_and_one_of_a_maximum_a_cell() {
         let text = store_lambda(&[sink("sum", "a")], 1, 0, true).unwrap();
         assert!(text.contains(".data())[hawk_row] = hawk_s.partial();"));
-        assert!(!text.contains("_comp"));
+        assert!(!text.contains("_lanes"));
         let text = store_lambda(&[sink("max", "b")], 1, 0, true).unwrap();
         assert!(text.contains(".data()[hawk_row] = hawk_abi::ssOut_(hawk_s);"));
     }
@@ -236,8 +247,9 @@ mod tests {
     fn the_store_is_a_switch_with_a_case_per_sink() {
         let sinks = [sink("sum", "a"), sink("max", "b")];
         let text = store_lambda(&sinks, 1, 0, false).unwrap();
-        let (first, second) = (
+        let (first, lanes, second) = (
             binding_name("out", 0, "a").unwrap(),
+            binding_name("out", 0, "a_lanes").unwrap(),
             binding_name("out", 0, "b").unwrap(),
         );
         let want = format!(
@@ -245,7 +257,7 @@ mod tests {
         switch (hawk_col) {{
         case 0: {{
             {first}.data()[hawk_row] = hawk_s;
-            {first}_comp.data()[hawk_row] = hawk_c;
+            {lanes}.data()[hawk_row] = hawk_c;
         }} break;
         case 1: {{
             {second}.data()[hawk_row] = hawk_s;

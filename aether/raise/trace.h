@@ -239,6 +239,9 @@ inline rx_node Var::priorNode() const
 }
 
 class Int;
+namespace detail {
+struct Index;
+}
 
 /** @brief A traced real value. */
 class Real : public Var {
@@ -261,6 +264,9 @@ public:
     /** @brief The real value of an integer, as `Real(i)` converts in the
      * normal arm. */
     explicit Real(const Int& i);
+    /** @brief The real value of a loop index, as the traced integer it
+     * converts to. */
+    explicit Real(const detail::Index& i);
     Real(const Real&) = default;
     /** @brief Assignment takes the value only: the plane a written parameter
      * starts from stays with the variable. */
@@ -321,6 +327,19 @@ public:
     }
     explicit Int(rx_node node)
         : Var(node, "i32")
+    {
+    }
+    /**
+     * @brief The integer of a real value, as `aether::Int(x)` converts in the
+     * normal arm: the value truncated toward zero, so the whole index of a real
+     * coordinate is `aether::Int(aether::math::floor(x))`. Only a value inside
+     * the range of `Int` has a meaning here: the normal arm's plain cast does
+     * not define a value outside it or NaN (the generated host kernels spell
+     * the same cast), and the embedded-C kernels saturate at the limits of the
+     * type and map NaN to 0.
+     */
+    explicit Int(const Real& x)
+        : Var(makeOp("cast", { x.node() }, "'i32'"), "i32")
     {
     }
 };
@@ -559,15 +578,28 @@ void branch(C&& condition, Then&& then, Else&& otherwise)
  * @brief The check that a recorded body wrote no PLAIN state: both sides of a
  * traced branch run, and a loop body runs more than once, so a plain variable
  * assigned there would hold a wrong value silently. It keeps the bytes of the
- * caller frames (from the recording call up to the kernel's entry) and compares
- * them after the body ran; the storage of traced variables is exempt.
+ * caller frames (from `boundary` up to the kernel's entry) and compares them
+ * after the body ran; the storage of traced variables is exempt.
+ *
+ * `boundary` is the address of a local of a function that only calls the one
+ * making the guard (see `branch`): every frame of the recording call lies below
+ * it on any target, so no local of the recording function is compared, whatever
+ * side of its frame the compiler puts the frame record on. The guard itself is
+ * such a local, and the constructor stops the raise when it is not below the
+ * boundary.
  */
 class PlainStateGuard {
 public:
-    explicit PlainStateGuard(const void* frame)
-        : low_(static_cast<const char*>(frame))
+    explicit PlainStateGuard(const void* boundary)
+        : low_(static_cast<const char*>(boundary))
         , high_(tape().stackBase)
     {
+        if (reinterpret_cast<const char*>(this) >= low_) {
+            std::fprintf(stderr,
+                "raise: the plain-state guard was made with a boundary that "
+                "is not above the frame making it\n");
+            std::exit(70);
+        }
         if (high_ > low_)
             bytes_.assign(low_, high_);
     }
@@ -659,10 +691,10 @@ inline void merge(Bool condition, const std::vector<rx_node>& before,
 /** @brief `if` on a traced condition: both sides run and their assignments are
  * merged. */
 template<class Then, class Else>
-__attribute__((noinline)) void branch(
+__attribute__((noinline)) void branchBelow(const char* boundary,
     Bool condition, Then&& then, Else&& otherwise)
 {
-    const PlainStateGuard guard(__builtin_frame_address(0));
+    const PlainStateGuard guard(boundary);
     const auto before = snapshot();
     ++tape().branchDepth;
     then();
@@ -673,6 +705,16 @@ __attribute__((noinline)) void branch(
     --tape().branchDepth;
     guard.check("a branch");
     merge(condition, before, afterThen, snapshot());
+}
+
+/** @brief `branchBelow`, from a frame of its own that bounds the guard's range:
+ * the local `edge` lies above every frame `branchBelow` has. */
+template<class Then, class Else>
+__attribute__((noinline)) void branch(
+    Bool condition, Then&& then, Else&& otherwise)
+{
+    char edge = 0;
+    branchBelow(&edge, condition, then, otherwise);
 }
 
 /** @brief A branch whose sides each return a value, on a plain condition: the
@@ -704,12 +746,12 @@ Real choose(Bool condition, Then&& then, Else&& otherwise)
  * is the select of the two.
  */
 template<class Then, class Else>
-__attribute__((noinline)) auto choose(
+__attribute__((noinline)) auto chooseBelow(const char* boundary,
     Bool condition, Then&& then, Else&& otherwise)
     -> std::common_type_t<decltype(then()), decltype(otherwise())>
 {
     using Value = std::common_type_t<decltype(then()), decltype(otherwise())>;
-    const PlainStateGuard guard(__builtin_frame_address(0));
+    const PlainStateGuard guard(boundary);
     const auto before = snapshot();
     ++tape().branchDepth;
     Value a = then();
@@ -722,6 +764,17 @@ __attribute__((noinline)) auto choose(
     merge(condition, before, afterThen, snapshot());
     return Value(makeNode("Select", a.dtype(), a.shape(),
         { condition.node, a.node(), b.node() }, "()"));
+}
+
+/** @brief `chooseBelow`, from a frame of its own that bounds the guard's range
+ * (see `branch`). */
+template<class Then, class Else>
+__attribute__((noinline)) auto choose(
+    Bool condition, Then&& then, Else&& otherwise)
+    -> std::common_type_t<decltype(then()), decltype(otherwise())>
+{
+    char edge = 0;
+    return chooseBelow(&edge, condition, then, otherwise);
 }
 
 /** @brief How a loop body is being run: to find what it carries, to record it,
@@ -786,6 +839,51 @@ struct Index {
     }
 };
 
+} // namespace detail
+inline Real::Real(const detail::Index& i)
+    : Real(Int(i))
+{
+}
+namespace detail {
+
+/** @brief The node of a loop index: the traced integer it converts to. */
+inline rx_node nodeOf(const Index& i)
+{
+    return Int(i).node();
+}
+
+/**
+ * @brief The loop index beside a traced real is the integer beside a real, as `Int` is: the operation takes both as
+ * they are, which is what the IR records for a loop index that meets a real. They sit beside `Index`, where the lookup
+ * of the operands finds them, and take a traced `Real` exactly, so a whole number beside the index keeps its built-in
+ * meaning. Beside a plain `double` the index stays a plain integer (and the loop runs once per turn): a plain number
+ * and a literal are the same type, so the two cannot be told apart.
+ */
+#define AETHER_TRACE_INDEX_BESIDE_REAL(symbol)                                      \
+    template<class R>                                                               \
+        requires std::is_same_v<R, Real>                                            \
+    inline auto operator symbol(const Index& a, const R& b)                         \
+    {                                                                               \
+        return Int(a) symbol b;                                                     \
+    }                                                                               \
+    template<class R>                                                               \
+        requires std::is_same_v<R, Real>                                            \
+    inline auto operator symbol(const R& a, const Index& b)                         \
+    {                                                                               \
+        return a symbol Int(b);                                                     \
+    }
+AETHER_TRACE_INDEX_BESIDE_REAL(+)
+AETHER_TRACE_INDEX_BESIDE_REAL(-)
+AETHER_TRACE_INDEX_BESIDE_REAL(*)
+AETHER_TRACE_INDEX_BESIDE_REAL(/)
+AETHER_TRACE_INDEX_BESIDE_REAL(>)
+AETHER_TRACE_INDEX_BESIDE_REAL(<)
+AETHER_TRACE_INDEX_BESIDE_REAL(>=)
+AETHER_TRACE_INDEX_BESIDE_REAL(<=)
+AETHER_TRACE_INDEX_BESIDE_REAL(==)
+AETHER_TRACE_INDEX_BESIDE_REAL(!=)
+#undef AETHER_TRACE_INDEX_BESIDE_REAL
+
 /** @brief A variable of the enclosing scope and the name it has in the source.
  */
 struct Named {
@@ -802,8 +900,9 @@ struct Named {
  * each iteration's store is its own commit at the index of that iteration.
  */
 template<class Body>
-__attribute__((noinline)) void loop(long start, long stop, long step,
-    const char* indexName, std::initializer_list<Named> names, Body&& body)
+__attribute__((noinline)) void loopBelow(const char* boundary, long start,
+    long stop, long step, const char* indexName,
+    std::initializer_list<Named> names, Body&& body)
 {
     auto& t                  = tape();
     const int depth          = t.loopDepth++;
@@ -823,7 +922,7 @@ __attribute__((noinline)) void loop(long start, long stop, long step,
     const auto sinksBefore = t.sinks.size();
     bool readPlain         = false;
     Exit discovery;
-    const PlainStateGuard guard(__builtin_frame_address(0));
+    const PlainStateGuard guard(boundary);
     const bool outerDiscovering = std::exchange(t.discovering, true);
     body(Index{ index, start, &readPlain, false }, discovery);
     t.discovering = outerDiscovering;
@@ -893,6 +992,16 @@ __attribute__((noinline)) void loop(long start, long stop, long step,
         exit.carried[slot]->rebind(value);
     }
     --t.loopDepth;
+}
+
+/** @brief `loopBelow`, from a frame of its own that bounds the guard's range
+ * (see `branch`). */
+template<class Body>
+__attribute__((noinline)) void loop(long start, long stop, long step,
+    const char* indexName, std::initializer_list<Named> names, Body&& body)
+{
+    char edge = 0;
+    loopBelow(&edge, start, stop, step, indexName, names, body);
 }
 
 } // namespace detail

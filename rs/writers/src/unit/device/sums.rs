@@ -237,6 +237,7 @@ mod tests {
             role: "out".into(),
             name: op.into(),
             element: "double".into(),
+            companion: None,
         }
     }
 

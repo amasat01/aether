@@ -88,6 +88,30 @@ TEST_F(MathDispatchTest, PowMatchesStdForFloatAndDouble)
     EXPECT_FLOAT_EQ(aether::math::pow(2.0f, 10.0f), std::pow(2.0f, 10.0f));
 }
 
+TEST_F(MathDispatchTest, PowOfAnIntegerExponentIsThePowOfTheSameValueAsAReal)
+{
+    // The meaning is exactly pow(a, T(n)), so every comparison is bit-exact.
+    for (const double a : { -2.5, -1.0, -0.0, 0.0, 0.3, 1.0, 1.7, 40.0 }) {
+        for (int n = -4; n <= 8; ++n) {
+            EXPECT_EQ(aether::math::pow(a, n), aether::math::pow(a, double(n))) << a << " ** " << n;
+            EXPECT_EQ(aether::math::pow(float(a), n), aether::math::pow(float(a), float(n))) << a << " ** " << n;
+        }
+    }
+    // n == 0 is 1 for every base, a NaN too; the other results are the plain powers.
+    EXPECT_EQ(aether::math::pow(std::nan(""), 0), 1.0);
+    EXPECT_EQ(aether::math::pow(0.0, 0), 1.0);
+    EXPECT_EQ(aether::math::pow(-3.0, 3), -27.0);
+    EXPECT_EQ(aether::math::pow(-3.0, 4), 81.0);
+    EXPECT_EQ(aether::math::pow(2.0, -2), 0.25);
+    // A zero base with a negative n is an infinity, signed by the base when n is odd.
+    EXPECT_EQ(aether::math::pow(0.0, -3), std::numeric_limits<double>::infinity());
+    EXPECT_EQ(aether::math::pow(-0.0, -3), -std::numeric_limits<double>::infinity());
+    EXPECT_EQ(aether::math::pow(-0.0, -2), std::numeric_limits<double>::infinity());
+    EXPECT_EQ(aether::math::pow(0.0, 2), 0.0);
+    static_assert(std::is_same_v<decltype(aether::math::pow(1.0f, 2)), float>);
+    static_assert(std::is_same_v<decltype(aether::math::pow(1.0, 2L)), double>);
+}
+
 TEST_F(MathDispatchTest, SqrtMatchesStdForFloatAndDouble)
 {
     EXPECT_DOUBLE_EQ(aether::math::sqrt(2.0), std::sqrt(2.0));

@@ -187,6 +187,11 @@ struct Writer {
     signs: HashMap<u32, u8>,
     /// How many reals and how many truth values the body keeps as locals.
     locals: [i64; 2],
+    /// The real locals in the order they are declared, and which of them are loads of a plane component the counts took in: a local
+    /// nothing reads is not declared, since the compiler's unused-variable check is an error for the text.
+    declared: Vec<String>,
+    /// The locals that are loads of a plane component at the walk level, counted as one plane read each.
+    counted_loads: BTreeSet<String>,
     /// How deep in loops the text being written is: the indent of its lines is twelve spaces and four more per level.
     depth: usize,
     /// The carried values of each loop written, by the loop's handle, one per carried slot.
@@ -222,6 +227,15 @@ fn literal(value: f64) -> Result<String, Refusal> {
     } else {
         Err(nib("the C target writes a constant that is not finite"))
     }
+}
+
+/// Whether `line` names the identifier `name` as a whole word.
+fn mentions(line: &str, name: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    line.match_indices(name).any(|(at, _)| {
+        !line[..at].chars().next_back().is_some_and(word)
+            && !line[at + name.len()..].chars().next().is_some_and(word)
+    })
 }
 
 /// The product of the extents of a shape: how many components a value has.
@@ -463,6 +477,9 @@ impl Writer {
     fn local(&mut self, name: String, expr: &str, truth: bool) -> String {
         let ctype = if truth { "int" } else { "hawk_real_t" };
         self.locals[usize::from(truth)] += 1;
+        if !truth {
+            self.declared.push(name.clone());
+        }
         let pad = self.pad();
         self.body
             .push(format!("{pad}const {ctype} {name} = {expr};"));
@@ -521,7 +538,14 @@ impl Writer {
             "Finish" if within.is_none() => return self.finish(ctx, h),
             "Update" if within.is_none() => return self.update(ctx, h, slots),
             "Update" => return self.update_in_loop(ctx, h, slots),
-            "SampleSum" if within.is_none() => return self.sample_sum(ctx, h, slots),
+            "Assign" => {
+                return Err(nib(
+                    "the C target writes no store into a plane inside a loop body: that store commits the element a loop reads at a run-time \
+                     index (a vector read by the loop index), which needs element reads and adds at a run-time index; \
+                     carry the value in a loop variable and assign it after the loop",
+                ))
+            }
+            "SampleSum" if within.is_none() => return self.sample_sum(ctx, walk, h, slots),
             "Loop" => return self.lp(ctx, walk, unit, h, &place),
             "Dispatch" | "PredicatedDispatch" | "AutoDispatch" | "SegmentedDispatch" => {
                 self.dispatch(ctx, walk, h, &place, &shape)?
@@ -593,12 +617,37 @@ impl Writer {
                 self.counts[0] += 1;
                 format!("args->{field}[({c} * n_samples) + i]")
             };
-            parts.push(self.local(format!("{}_{c}", place.stem), &expr, false));
+            let part = self.local(format!("{}_{c}", place.stem), &expr, false);
+            // a load inside a loop body (its stem is the node's handle, not a walk position) is counted once per trip, which the
+            // count taken back below does not know
+            if slot.role != Role::Uniform && place.stem.starts_with('v') {
+                self.counted_loads.insert(part.clone());
+            }
+            parts.push(part);
         }
         Ok(Value {
             parts,
             truth: false,
         })
+    }
+
+    /// Takes out the declarations of the real locals no statement reads (the unread part of a vector or matrix input, the unread part
+    /// of a product that only a triangle of is used), and takes them out of the counts of locals and plane reads. A local is read only
+    /// by what comes after it, so one pass from the last declaration to the first leaves none unread.
+    fn drop_unread_locals(&mut self) {
+        for name in std::mem::take(&mut self.declared).into_iter().rev() {
+            let declaration = format!("const hawk_real_t {name} = ");
+            let read = self
+                .body
+                .iter()
+                .any(|line| !line.contains(&declaration) && mentions(line, &name));
+            if read {
+                continue;
+            }
+            self.body.retain(|line| !line.contains(&declaration));
+            self.locals[0] -= 1;
+            self.counts[0] -= i64::from(self.counted_loads.contains(&name));
+        }
     }
 
     /// An operation node: its kind's spelling over the components of its operands.
@@ -728,21 +777,23 @@ impl Writer {
         } else {
             self.spell(kind, &refs, width(shape))?
         };
-        let truth = matches!(
-            kind,
-            OpKind::Lt
-                | OpKind::Le
-                | OpKind::Gt
-                | OpKind::Ge
-                | OpKind::Eq
-                | OpKind::Ne
-                | OpKind::Land
-                | OpKind::Lor
-                | OpKind::Lnot
-                | OpKind::Isnan
-                | OpKind::Isinf
-                | OpKind::Isfinite
-        );
+        // a vector built of truth values is one: its components are held as `int`, as a condition reads them
+        let truth = (kind == OpKind::Vec && refs.iter().all(|r| r.truth))
+            || matches!(
+                kind,
+                OpKind::Lt
+                    | OpKind::Le
+                    | OpKind::Gt
+                    | OpKind::Ge
+                    | OpKind::Eq
+                    | OpKind::Ne
+                    | OpKind::Land
+                    | OpKind::Lor
+                    | OpKind::Lnot
+                    | OpKind::Isnan
+                    | OpKind::Isinf
+                    | OpKind::Isfinite
+            );
         if let Some(word) = DOMAIN_KINDS.iter().find(|w| **w == kind.name()) {
             // a division by a literal other than zero is proven; any other operand is not
             let literal_divisor = kind == OpKind::Div
@@ -2004,15 +2055,14 @@ impl Writer {
         let exprs: Vec<String> = (0..width(shape))
             .map(|c| format!("({} ? {} : {})", pick(cond, c), pick(yes, c), pick(no, c)))
             .collect();
+        // a choice between truth values is a truth value
+        let truth = yes.truth && no.truth;
         let parts = exprs
             .iter()
             .enumerate()
-            .map(|(c, e)| self.local(format!("{}_{c}", place.stem), e, false))
+            .map(|(c, e)| self.local(format!("{}_{c}", place.stem), e, truth))
             .collect();
-        Ok(Value {
-            parts,
-            truth: false,
-        })
+        Ok(Value { parts, truth })
     }
 
     /// A store of the sample's components into the plane the node names.
@@ -2192,7 +2242,13 @@ impl Writer {
 
     /// A sum, maximum or minimum over samples: the sample's value goes to its column of the row of 32 samples, which the sample loop
     /// folds pairwise and stores as one cell of the sink's plane (and of its compensation plane for a sum), for the caller to fold.
-    fn sample_sum(&mut self, ctx: *mut RxCtx, h: u32, slots: &[Slot]) -> Result<(), Refusal> {
+    fn sample_sum(
+        &mut self,
+        ctx: *mut RxCtx,
+        walk: u32,
+        h: u32,
+        slots: &[Slot],
+    ) -> Result<(), Refusal> {
         let (op, name) = (
             door::text_field(ctx, h, "op")?,
             door::text_field(ctx, h, "name")?,
@@ -2212,10 +2268,20 @@ impl Writer {
                     "a sum over samples into {name} the C target has no argument for"
                 ))
             })?;
-        // the companion plane holds the compensation of a sum and the lane of a position; a minimum or maximum has one only in a unit
-        // that asks for a position, which `sample_loop` requires of every column
-        let comp = match (op.as_str(), find(&format!("{name}_comp"))) {
-            (_, Some(c)) => Some(field_of(c)?),
+        // the companion plane holds the compensation of a sum and the lane of a position; the IR states which sample sums have one
+        let named = door::walk_companions(ctx, walk)?
+            .into_iter()
+            .find(|(sum, _)| *sum == name)
+            .map(|(_, companion)| companion);
+        let comp = match (op.as_str(), named) {
+            (_, Some(companion)) => {
+                let slot = find(&companion).ok_or_else(|| {
+                    nib(format!(
+                        "a sum over samples into {name} whose companion plane {companion} the C target has no argument for"
+                    ))
+                })?;
+                Some(field_of(slot)?)
+            }
             ("sum", None) => {
                 return Err(nib(format!(
                     "a sum over samples into {name} with no compensation plane"
@@ -2775,6 +2841,8 @@ pub fn write(ctx: *mut RxCtx, walk: u32, unit: &Unit) -> Result<CUnit, Refusal> 
         trips: vec![],
         carried: 0,
         counts: [0; 5],
+        declared: vec![],
+        counted_loads: BTreeSet::new(),
         draws: [false; 2],
         correction: match &unit.kind.sink {
             SinkPolicy::Compensated { plane, .. } => Some(plane.clone()),
@@ -2800,6 +2868,7 @@ pub fn write(ctx: *mut RxCtx, walk: u32, unit: &Unit) -> Result<CUnit, Refusal> 
     );
     writer.body.extend(stores);
     writer.body.extend(epilogue);
+    writer.drop_unread_locals();
     if !guards.is_empty() {
         let skip = guards
             .iter()

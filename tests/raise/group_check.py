@@ -6,10 +6,9 @@ import pathlib
 import numpy as np
 
 import hawk
-from hawk import Grid, Index, Mutable, Scalar, _ir
+from hawk import Grid, Index, Mutable, Scalar, Vector, _ir
 from hawk.trace import decl
 from hawk.trace.kernel import Kernel
-from hawk.trace.value import Value, node_of
 import hawk.math as m
 
 import ulp
@@ -36,8 +35,7 @@ def groupRunning(x: Scalar, y: Mutable[Scalar]):
 @hawk.kernel
 def groupBefore(x: Scalar, y: Mutable[Scalar]):
     with hawk.group(lanes=8) as g:
-        # hawk's g.scan refuses the exclusive form; the IR holds it, so the twin states the element itself
-        y = Value(_ir.group_scan("sum", node_of(x), False))
+        y = g.scan(x, exclusive=True)
 
 
 @hawk.kernel
@@ -62,7 +60,19 @@ def groupKeyed(cell: Index, place: Mutable[Index], count: Mutable[Index]):
         count = g.size
 
 
-TWINS = {k.name: k for k in (groupTotal, groupRunning, groupBefore, groupRing, groupRows, groupKeyed)}
+@hawk.kernel
+def groupVectorTotal(p: Vector[3], y: Mutable[Scalar]):
+    with hawk.group(lanes=8) as g:
+        t = g.scratch("t", Vector[3])
+        t[g.rank] = p
+        g.barrier()
+        y = m.norm(g.sum(t.at(g.rank + 1, edge="wrap")))
+
+
+TWINS = {
+    k.name: k
+    for k in (groupTotal, groupRunning, groupBefore, groupRing, groupRows, groupKeyed, groupVectorTotal)
+}
 
 
 def declaration(role: str, name: str, dtype: str):
@@ -130,6 +140,12 @@ def values_checks() -> list[str]:
     got = np.asarray(raised("groupRing")(x))
     want = np.roll(rows, -1, axis=1).ravel()
     lines.append(ulp.verdict("groupRing", got, want, 1))
+
+    vectors = RNG.normal(size=(LANES, 3))
+    got = np.asarray(raised("groupVectorTotal")(p=np.ascontiguousarray(vectors.T)))
+    members = vectors.reshape(-1, 8, 3)
+    want = np.repeat(np.linalg.norm(members.sum(axis=1), axis=1), 8)
+    lines.append(summed("groupVectorTotal", got, want, np.abs(members).sum(axis=(1, 2))))
 
     grid_x = RNG.uniform(0.0, 1.0, size=(3, 4))
     y = np.zeros_like(grid_x)

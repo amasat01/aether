@@ -454,9 +454,13 @@ fn the_reads_and_weights_of_a_linear_sample_are_written_as_the_sample_member() {
 fn a_weighting_that_is_not_the_expansion_is_not_taken_for_a_sample() {
     let g = Graph::new();
     let root = g.store(g.linear_expansion("clamp", true));
-    let why = kernel_text(g.0, &[root], "k").unwrap_err();
-    assert_eq!(why.kind, RefusalKind::NotWritten);
-    assert!(why.reason.contains("a conversion to i32"), "{}", why.reason);
+    // not the expansion: it is written as the reads and the arithmetic it is, the whole index included
+    let text = kernel_text(g.0, &[root], "k").unwrap();
+    assert!(!text.contains(".sample("), "{text}");
+    assert!(
+        text.contains("aether::Int(value0)") && text.contains("table.at(value2 + 1,"),
+        "{text}"
+    );
 }
 
 #[test]

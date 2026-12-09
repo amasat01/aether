@@ -590,6 +590,23 @@ TEST_F(BandedRealCert, LimitsAreDerivedFromTheCodecConstantsAndNotTranscribed)
     EXPECT_FALSE(NL::has_signaling_NaN);
 }
 
+/* True when numeric_limits specialization L states the member itself (the primary template's own are not visible here). */
+template<class L>
+concept StatesHasDenorm = requires { L::has_denorm; };
+template<class L>
+concept StatesHasDenormLoss = requires { L::has_denorm_loss; };
+
+TEST_F(BandedRealCert, LimitsStateNoDeprecatedDenormMembers)
+{
+    /* C++23 deprecates `has_denorm` and `has_denorm_loss`, and a specialization that states them draws
+     * a deprecation warning from libc++ in every translation unit that includes the header (an error
+     * under the warnings-as-errors build). The primary template supplies them, so the specialization
+     * must leave them out; `denorm_min() == min()` carries the same statement (checked above). */
+    static_assert(!StatesHasDenorm<NL>, "the banded limits must not state has_denorm");
+    static_assert(!StatesHasDenormLoss<NL>, "the banded limits must not state has_denorm_loss");
+    EXPECT_EQ(NL::denorm_min().toBits(), NL::min().toBits());
+}
+
 TEST_F(BandedRealCert, LimitsMaxIsTheMarginRespectingAdmissibleTopAndTheCodecTopIsNot)
 {
     /* The known-answer row for the type-level margin-respecting top.

@@ -73,7 +73,7 @@ value_red=0
 if value_row scalar_check.py "mathUnary mathRounding mathBinary mathFlags integerHelpers" 5; then
     echo "VALUE math kernels on the second IR: equal to their references (scalar_check.py)"
 else value_red=$((value_red + 1)); echo "VALUE math kernels on the second IR: RED (see $trips/value_scalar_check/values.log)"; fi
-if value_row group_check.py "groupTotal groupRunning groupBefore groupRing groupRows groupKeyed" 6; then
+if value_row group_check.py "groupTotal groupRunning groupBefore groupRing groupVectorTotal groupRows groupKeyed" 7; then
     echo "VALUE group kernels on the second IR: equal to their references (group_check.py)"
 else value_red=$((value_red + 1)); echo "VALUE group kernels on the second IR: RED (see $trips/value_group_check/values.log)"; fi
 if value_row matrix_check.py "matrixProducts matrixTransposes matrixSquares vectorChoices" 4; then

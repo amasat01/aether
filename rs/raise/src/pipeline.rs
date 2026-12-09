@@ -17,6 +17,9 @@ pub struct Summary {
     pub closure: usize,
     /// Project files in the closure.
     pub project: usize,
+    /// The files the translation unit read under the roots and the include directories of the request, absolute and
+    /// sorted: the files a build must watch to know the raised kernels are still current. The library's own headers and the compiler's are not among them.
+    pub project_files: Vec<PathBuf>,
     /// Statements the reader left untouched.
     pub left: usize,
     /// Kernels raised.
@@ -76,8 +79,8 @@ pub fn run(req: &Request) -> Res<Summary> {
     let shadow = req.out.join("shadow");
     let mirror = Mirror::new(&req.includes, &req.roots);
     let mut flags = base_flags(req);
-    flags.extend(req.includes.iter().map(|d| format!("-I{}", d.display())));
     flags.extend(arm_includes(req));
+    flags.extend(req.includes.iter().map(|d| format!("-I{}", d.display())));
     let files = closure(req, &flags)?;
     write_depfile(req, &files)?;
     let left = rewrite_project(req, &files, &mirror, &shadow)?;
@@ -86,8 +89,8 @@ pub fn run(req: &Request) -> Res<Summary> {
     let kernels = find_kernels(req, &files)?;
     let main = generate(req, &mirror, &shadow, &kernels)?;
     let mut build_flags = base_flags(req);
-    build_flags.extend(mirror.include_flags(&shadow));
     build_flags.extend(arm_includes(req));
+    build_flags.extend(mirror.include_flags(&shadow));
     syntax_gate(req, &build_flags, &main, &left)?;
     let output = build_and_run(req, &build_flags, &main)?;
     let documents = kernels
@@ -100,11 +103,31 @@ pub fn run(req: &Request) -> Res<Summary> {
     Ok(Summary {
         closure: files.all.len(),
         project: files.project.len(),
+        project_files: watched(req, &files),
         left: left.len(),
         kernels: kernels.len(),
         output,
         documents,
     })
+}
+
+/// The files a build must watch, in path order: every file of the closure under a root or under an include directory of
+/// the request. The roots alone decide which files are rewritten (`files.project`); the include directories only add to
+/// this list, so a header kept in an include directory is watched without being rewritten.
+fn watched(req: &Request, files: &Closure) -> Vec<PathBuf> {
+    let mut listed: Vec<PathBuf> = files
+        .all
+        .iter()
+        .filter(|f| {
+            req.roots
+                .iter()
+                .chain(&req.includes)
+                .any(|d| f.starts_with(d))
+        })
+        .cloned()
+        .collect();
+    listed.sort();
+    listed
 }
 
 /// The IR and the plane report the raise program wrote for `kernel`.
@@ -133,7 +156,9 @@ fn base_flags(req: &Request) -> Vec<String> {
 }
 
 /// The trace arm's headers (its stand-ins for the library's view headers ahead of the library's
-/// own) and the IR library's header.
+/// own) and the IR library's header. They come before the author's include directories: the library's
+/// vocabulary is the one it embeds, so an author directory that holds a copy of its headers is not
+/// searched for them (a second copy would define each type twice).
 fn arm_includes(req: &Request) -> Vec<String> {
     vec![
         format!("-I{}", req.trace_include.join("aether/raise/arm").display()),

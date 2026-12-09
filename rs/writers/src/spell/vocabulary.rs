@@ -152,6 +152,10 @@ const UNIFORM: &str = "aether::random::detail::uniform01<Real>(static_cast<std::
 /// The normal draw, as `UNIFORM` with its own salt.
 const NORMAL: &str = "aether::random::detail::standardNormal<Real>(static_cast<std::uint64_t>({0}) ^ 0x13198A2E03707344ULL, static_cast<aether::offset_t>(hawk_i), static_cast<std::uint64_t>({1}))";
 
+/// The math calls whose second operand may also be a whole number: the same call spells `pow(x, n)` of a real base and a
+/// traced integer exponent, which the IR holds as the same operation with an integer second operand.
+pub static WHOLE_SECOND_OPERAND: &[OpKind] = &[OpKind::Pow];
+
 /// Every infix, prefix and math-call operation.
 pub static VOCABULARY: &[Row] = &[
     integer(

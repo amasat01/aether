@@ -195,8 +195,9 @@ impl<'g> Emitter<'g> {
         self.expr(node)
     }
 
-    /// Names a value that is read more than once. A boolean has no type an author declares, so its
-    /// text is written at each read (the IR shares it).
+    /// Names a value that is read more than once, so that the text raises to one node, not one per read.
+    /// A boolean has no type an author declares: it is held by `auto`, which is a `bool` in a normal
+    /// build and the traced condition in a raise.
     fn local_if_shared(&mut self, node: u32, text: String) -> Result<String, Refusal> {
         if self.held.contains(&text) {
             return Ok(text);
@@ -219,7 +220,9 @@ impl<'g> Emitter<'g> {
         // A vector or matrix computed by an operation, or chosen between by a condition, is always
         // held by a local: the library's vector arithmetic is lazy, and only a value held in an
         // `Item` can be read by component or be one side of a choice.
-        let vector = matches!(class, "Op" | "Select") && !ty.shape.is_empty();
+        // A vector read from group scratch is held the same way: the scratch hands back an `Item`.
+        let from_scratch = class == "At" && self.g.class(self.g.operands(node)?[0])? == "Scratch";
+        let vector = (matches!(class, "Op" | "Select") || from_scratch) && !ty.shape.is_empty();
         let cheap = matches!(
             class,
             "Leaf"
@@ -233,11 +236,15 @@ impl<'g> Emitter<'g> {
                 | "SampleIndex"
                 | "SamplePosition"
         );
-        if !vector && (cheap || self.g.uses(node) < 2 || ty.dtype == "bool") {
+        if !vector && (cheap || self.g.uses(node) < 2) {
             return Ok(text);
         }
-        let declared = if vector {
+        let declared = if vector && ty.dtype == "bool" {
+            "auto".to_string()
+        } else if vector {
             self.item_type(&ty.shape, &ty.dtype)?
+        } else if ty.dtype == "bool" {
+            "auto".to_string()
         } else {
             self.scalar(node)?.to_string()
         };
@@ -673,6 +680,11 @@ impl<'g> Emitter<'g> {
             let value = self.operand(operand, false)?;
             return Ok(format!("aether::Real({})", unparen(&value)));
         }
+        // a real to a whole index: the library's own conversion, truncating toward zero
+        if target == "i32" && door::ttype_of(self.g.ctx, operand)?.dtype == "f64" {
+            let value = self.operand(operand, false)?;
+            return Ok(format!("aether::Int({})", unparen(&value)));
+        }
         // an integer table's element is read as an integer already: the conversion is the library's own
         if target == "i32" && self.g.class(operand)? == "At" {
             let table = self.g.operands(operand)?[0];
@@ -687,8 +699,43 @@ impl<'g> Emitter<'g> {
         Err(self.g.refuse(format!("a conversion to {target}")))
     }
 
+    /// A comparison with a tensor operand: the library's component-wise function, a tensor of booleans. A scalar
+    /// operand is the bound of the other one: on the left it moves to the right, with the comparison mirrored.
+    fn tensor_comparison(
+        &mut self,
+        kind: OpKind,
+        operands: &[u32],
+    ) -> Result<Option<String>, Refusal> {
+        let (direct, mirrored) = match kind {
+            OpKind::Eq => ("cwiseEq", "cwiseEq"),
+            OpKind::Ne => ("cwiseNe", "cwiseNe"),
+            OpKind::Lt => ("cwiseLt", "cwiseGt"),
+            OpKind::Le => ("cwiseLe", "cwiseGe"),
+            OpKind::Gt => ("cwiseGt", "cwiseLt"),
+            OpKind::Ge => ("cwiseGe", "cwiseLe"),
+            _ => return Ok(None),
+        };
+        let left_is_scalar = door::ttype_of(self.g.ctx, operands[0])?.shape.is_empty();
+        let right_is_scalar = door::ttype_of(self.g.ctx, operands[1])?.shape.is_empty();
+        if left_is_scalar && right_is_scalar {
+            return Ok(None);
+        }
+        self.includes.insert("aether/expr/nodes/Elementwise.h");
+        let left = self.operand(operands[0], false)?;
+        let right = self.operand(operands[1], false)?;
+        let (left, right) = (unparen(&left), unparen(&right));
+        Ok(Some(if left_is_scalar && !right_is_scalar {
+            format!("aether::{mirrored}({right}, {left})")
+        } else {
+            format!("aether::{direct}({left}, {right})")
+        }))
+    }
+
     /// An operation spelled by a row of the vocabulary table.
     fn scalar_op(&mut self, kind: OpKind, operands: &[u32]) -> Result<String, Refusal> {
+        if let Some(text) = self.tensor_comparison(kind, operands)? {
+            return Ok(text);
+        }
         let dtype = door::ttype_of(self.g.ctx, operands[0])?.dtype;
         let Some(found) = row(kind, operands.len(), ValueClass::of(&dtype)) else {
             return Err(self.g.refuse(format!("the operation {kind}")));
@@ -729,6 +776,14 @@ impl<'g> Emitter<'g> {
         let condition = self.expr(operands[0])?;
         let then = self.expr(operands[1])?;
         let otherwise = self.expr(operands[2])?;
+        // a condition per component is the library's select; one condition is a ternary
+        if !door::ttype_of(self.g.ctx, operands[0])?.shape.is_empty() {
+            self.includes.insert("aether/expr/nodes/Elementwise.h");
+            return Ok(format!(
+                "aether::select({}, {then}, {otherwise})",
+                unparen(&condition)
+            ));
+        }
         Ok(format!("({} ? {then} : {otherwise})", unparen(&condition)))
     }
 
@@ -827,7 +882,9 @@ impl<'g> Emitter<'g> {
         let text = self.expr(value)?;
         let text = unparen(&text);
         match (op.as_str(), contract.as_str()) {
-            ("sum", "auto") | ("min" | "max", "auto") => Ok(format!("aether::{op}({text})")),
+            ("sum", "auto") | ("min" | "max" | "argmin" | "argmax", "auto") => {
+                Ok(format!("aether::{op}({text})"))
+            }
             ("sum", "ordered" | "compensated") => {
                 Ok(format!("aether::sum({text}, aether::contract::{contract})"))
             }

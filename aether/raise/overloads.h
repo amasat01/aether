@@ -23,6 +23,8 @@
  * has no such row), and the kinds the writers refuse.
  */
 
+#include <type_traits>
+
 #include "aether/integer/integer.h"
 #include "aether/raise/trace.h"
 
@@ -209,6 +211,16 @@ inline trace::Bool isfinite(const Real& a)
 inline Real pow(const Real& a, const Real& b)
 {
     return Real(trace::makeOp("pow", { a.node(), b.node() }));
+}
+
+/** @brief `pow` of a real first operand and a traced integer second operand: the `pow` node with an integer
+ *         second operand. Only a traced `Int` or a loop index takes it: a plain number converts to a `Real` and to
+ *         an `Int` alike, which would make the call ambiguous. */
+template<class I>
+    requires std::is_same_v<I, Int> || std::is_same_v<I, trace::detail::Index>
+inline Real pow(const Real& a, const I& n)
+{
+    return Real(trace::makeOp("pow", { a.node(), nodeOf(n) }));
 }
 
 inline Real fmin(const Real& a, const Real& b)

@@ -5,7 +5,7 @@
 
 /**
  * @file SampleReduce.h
- * @brief The sum, minimum, maximum and mean of a value over all the samples of
+ * @brief The sum, minimum, maximum, mean and the index of the minimum or maximum of a value over all the samples of
  * the run, as a kernel's body writes them.
  *
  *     y = aether::sum(x, aether::contract::ordered);
@@ -68,6 +68,23 @@ template<class V>
 V max(const V&)
 {
     static_assert(detail::notRunnable<V>, AETHER_NOT_RUNNABLE("aether::max"));
+    return detail::refusedValue<V>();
+}
+
+/** @brief The index of the sample that holds the smallest value of `x`, as a real number holding a whole number: the lowest
+ * sample wins a tie, a NaN never wins, and when no sample wins (every value is NaN) the index is the number of samples. */
+template<class V>
+V argmin(const V&)
+{
+    static_assert(detail::notRunnable<V>, AETHER_NOT_RUNNABLE("aether::argmin"));
+    return detail::refusedValue<V>();
+}
+
+/** @brief The index of the sample that holds the largest value of `x`, under the rules of `argmin`. */
+template<class V>
+V argmax(const V&)
+{
+    static_assert(detail::notRunnable<V>, AETHER_NOT_RUNNABLE("aether::argmax"));
     return detail::refusedValue<V>();
 }
 

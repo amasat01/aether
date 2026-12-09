@@ -184,12 +184,13 @@ fn unpack(ctx: *mut RxCtx, walk: u32, w: &Walk) -> Result<String, Refusal> {
 /// not in the plane's element type. A banded mode's sinks of different folds are refused here, where they are first known.
 fn sample_sum_sinks(
     ctx: *mut RxCtx,
+    walk: u32,
     unit: &Unit,
     w: &Walk,
     mode: &unit::Mode,
 ) -> Result<Vec<sums::SumSink>, Refusal> {
     let sum_nodes = sums::sample_sum_nodes(ctx, &unit.sinks)?;
-    let mut sum_sinks = sums::sum_sinks(ctx, &sum_nodes, w)?;
+    let mut sum_sinks = sums::sum_sinks(ctx, walk, &sum_nodes, w)?;
     if !sum_sinks.is_empty() {
         sums::refuse_grouped_sum(&unit.name, unit.active.as_ref())?;
         super::sums::refuse_unwritten_sum_geometry(
@@ -346,7 +347,7 @@ pub fn render(ctx: *mut RxCtx, walk: u32, input: &Render) -> Result<HostSource, 
     let typed_walk = unit.walk.as_ref();
     let w = unit::walk_from(typed_walk.ok_or_else(|| nib("a unit without a kernel walk"))?);
     refuse_unwritten(unit)?;
-    let sum_sinks = sample_sum_sinks(ctx, unit, &w, &mode)?;
+    let sum_sinks = sample_sum_sinks(ctx, walk, unit, &w, &mode)?;
     let companions = an::companions(ctx, walk)?;
     let needs = needs_of_unit(
         input,

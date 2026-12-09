@@ -78,11 +78,11 @@ impl Emitter<'_> {
     }
 
     /// A reduction over all the samples written straight to a plane. The sink holds the operation
-    /// and no contract, so the text is the plain `aether::sum`, `min` or `max`; the plane is
+    /// and no contract, so the text is the plain `aether::sum`, `min`, `max`, `argmin` or `argmax`; the plane is
     /// a cell holding the one value.
     fn sample_sum(&mut self, node: u32) -> Result<Vec<String>, Refusal> {
         let (name, op) = (self.g.text(node, "name")?, self.g.text(node, "op")?);
-        if !matches!(op.as_str(), "sum" | "min" | "max") {
+        if !matches!(op.as_str(), "sum" | "min" | "max" | "argmin" | "argmax") {
             return Err(self
                 .g
                 .refuse(format!("the sample sum with the operation {op}")));
@@ -378,7 +378,13 @@ impl Emitter<'_> {
         )?;
         for scratch in door::field_node_list(self.g.ctx, node, "scratch")?.unwrap_or_default() {
             let name = self.g.text(scratch, "name")?;
-            let ty = self.scalar(scratch)?;
+            let held = door::ttype_of(self.g.ctx, scratch)?;
+            // a scratch plane holds the type of its elements: a scalar, or the library's vector or matrix
+            let ty = if held.shape.is_empty() {
+                self.scalar(scratch)?.to_string()
+            } else {
+                self.item_type(&held.shape, &held.dtype)?
+            };
             let local = self.claim(&name);
             self.scratches.insert(scratch, local.clone());
             self.push(
@@ -519,7 +525,7 @@ impl Emitter<'_> {
         let exit = door::field_refs(self.g.ctx, lp, "exit_cond")?.unwrap_or_default();
         let index = door::field_refs(self.g.ctx, lp, "index")?.unwrap_or_default();
         let Some(&exit) = exit.first() else {
-            return Ok((self.counted_for(lp, index[0], false)?, Vec::new()));
+            return Ok((self.counted_for(lp, index[0])?, Vec::new()));
         };
         let held = door::field_node_list(self.g.ctx, lp, "exit_values")?.unwrap_or_default();
         let stop = self.g.int(lp, "stop")?;
@@ -531,7 +537,7 @@ impl Emitter<'_> {
             && self.g.uses(index[0]) == 0
             && OpKind::of_op(self.g.ctx, exit)? == Some(OpKind::Lnot);
         if !bounded {
-            let header = self.counted_for(lp, index[0], true)?;
+            let header = self.counted_for(lp, index[0])?;
             let assigned = self.exit_statement(exit, &held, carries, nexts)?;
             return Ok((header, assigned));
         }
@@ -548,18 +554,18 @@ impl Emitter<'_> {
         ))
     }
 
-    /// `for (int n = start; n < stop; ++n) {`, the index named and readable in the body. With
-    /// `traced`, a body that reads the index reads a traced integer declared from the counter
-    /// (`aether::Int n = turn;`): a counter read as a plain integer would run the loop once per turn,
-    /// which a loop that exits on a traced condition cannot do.
-    fn counted_for(&mut self, lp: u32, index: u32, traced: bool) -> Result<String, Refusal> {
+    /// `for (int n = start; n < stop; ++n) {`, the index named and readable in the body. A body that
+    /// reads the index reads a traced integer declared from the counter (`aether::Int n = turn;`),
+    /// whatever it does with it, beside a real or in a comparison: a counter read as a plain integer
+    /// would run the loop once per turn.
+    fn counted_for(&mut self, lp: u32, index: u32) -> Result<String, Refusal> {
         let (start, stop, step) = (
             self.g.int(lp, "start")?,
             self.g.int(lp, "stop")?,
             self.g.int(lp, "step")?,
         );
         let wanted = self.g.text(index, "name")?;
-        let read = traced && self.g.uses(index) > 0;
+        let read = self.g.uses(index) > 0;
         let counter = if read {
             self.fresh("turn")
         } else {
@@ -573,13 +579,16 @@ impl Emitter<'_> {
         } else {
             self.memo.insert(index, counter.clone());
         }
-        let advance = if step == 1 {
-            format!("++{counter}")
-        } else {
-            format!("{counter} += {step}")
+        let advance = match step {
+            1 => format!("++{counter}"),
+            -1 => format!("--{counter}"),
+            s if s > 0 => format!("{counter} += {s}"),
+            s => format!("{counter} -= {}", -s),
         };
+        // a loop that counts down runs while the counter is above its stop
+        let test = if step > 0 { "<" } else { ">" };
         Ok(format!(
-            "for (int {counter} = {start}; {counter} < {stop}; {advance}) {{"
+            "for (int {counter} = {start}; {counter} {test} {stop}; {advance}) {{"
         ))
     }
 

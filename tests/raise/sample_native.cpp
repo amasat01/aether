@@ -59,7 +59,7 @@ int main()
     std::vector<double> table(kLength);
     for (auto& v : table)
         v = uniform(-1.0, 1.0);
-    std::vector<double> clamped(samples), wrapped(samples), zeroed(samples), nearest(samples);
+    std::vector<double> clamped(samples), wrapped(samples), zeroed(samples), nearest(samples), rise(samples);
 
     const auto positions
         = viewOver<View<const double, extents<dyn>>>(position.data(), samples);
@@ -73,9 +73,14 @@ int main()
         = viewOver<View<double, extents<dyn>>>(zeroed.data(), samples);
     const auto nearestView
         = viewOver<View<double, extents<dyn>>>(nearest.data(), samples);
-    for (std::size_t s = 0; s < samples; ++s)
+    const auto riseView
+        = viewOver<View<double, extents<dyn>>>(rise.data(), samples);
+    for (std::size_t s = 0; s < samples; ++s) {
         physics::tableSample(positions, tableView, clampedView, wrappedView,
             zeroedView, nearestView, aether::SampleIndex::make(s));
+        physics::tableRise(
+            positions, tableView, riseView, aether::SampleIndex::make(s));
+    }
 
     print("position", position);
     print("table", table);
@@ -83,5 +88,6 @@ int main()
     print("wrapped", wrapped);
     print("zeroed", zeroed);
     print("nearest", nearest);
+    print("rise", rise);
     return 0;
 }

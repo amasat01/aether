@@ -48,19 +48,23 @@ fn read(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     Ok(Out::Bound)
 }
 
-/// Element `hawk_lk` (row-major) of a per-sample operand: through `data()` for a fresh or held
-/// item, else by index.
-fn element(held: &str, shape: &[usize]) -> String {
-    let item = |prefix: &str| {
-        held.strip_prefix(prefix)
-            .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
-    };
-    if item("hawk_la") || item("hawk_it") {
-        format!("{held}.data()[hawk_lk]")
-    } else if shape.len() == 1 {
-        format!("{held}.at(hawk_lk)")
-    } else {
-        format!("{held}.at(hawk_lk / {}, hawk_lk % {})", shape[1], shape[1])
+/// How the operand of a store holds its elements, by what the value is, never by what its name looks like: a row of a plane
+/// is read through its proxy (`.at`), every other value reaches the store as an `aether::Item` (a library result, a held copy,
+/// an assembled vector or a team read), whose elements are `data()`.
+#[derive(Clone, Copy)]
+enum Held {
+    /// A row of a plane, read through its proxy.
+    Proxy,
+    /// An `aether::Item`, read through `data()`.
+    Item,
+}
+
+/// Element `hawk_lk` (row-major) of a per-sample operand held as `how`.
+fn element(held: &str, shape: &[usize], how: Held) -> String {
+    match (how, shape.len()) {
+        (Held::Item, _) => format!("{held}.data()[hawk_lk]"),
+        (Held::Proxy, 1) => format!("{held}.at(hawk_lk)"),
+        (Held::Proxy, _) => format!("{held}.at(hawk_lk / {}, hawk_lk % {})", shape[1], shape[1]),
     }
 }
 
@@ -76,8 +80,13 @@ pub fn store(f: &mut Frame, p: usize) -> Result<(), Refusal> {
     } else {
         linalg::operand(f, value_p, &value)?
     };
+    let how = if matches!(f.node(value_p).class, Class::Leaf | Class::At) {
+        Held::Proxy
+    } else {
+        Held::Item
+    };
     let copy = f.node(p).class == Class::TeamCopy;
-    write(f, f.node(p).h, &held, &index, &shape, copy)
+    write(f, f.node(p).h, (&held, how), &index, &shape, copy)
 }
 
 /// A log store inside a loop body, whose operands have no place of their own in the walk and are
@@ -89,15 +98,15 @@ pub fn store_in_loop(f: &mut Frame, h: u32) -> Result<(), Refusal> {
         return Err(nib("a log store of a rank > 0 value inside a loop body"));
     }
     let (value, index) = (f.arg(operands[0])?, f.arg(operands[1])?);
-    write(f, h, &value, &index, &[], false)
+    write(f, h, (&value, Held::Item), &index, &[], false)
 }
 
 /// The statement of a store into the lane's own slice of the scratch plane the node `h` names:
-/// `held` the value (an element-readable item when `shape` is not empty), `index` its slice.
+/// `held` the value and how it holds its elements, `index` its slice.
 fn write(
     f: &mut Frame,
     h: u32,
-    held: &str,
+    (held, how): (&str, Held),
     index: &str,
     shape: &[usize],
     copy: bool,
@@ -115,7 +124,7 @@ fn write(
     }
     let assign = format!(
         "{target}.data()[{base} + hawk_lk] = {};",
-        element(held, shape)
+        element(held, shape, how)
     );
     if copy {
         f.need(Need::Linalg);

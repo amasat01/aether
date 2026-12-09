@@ -160,13 +160,33 @@ inline void requireTopLevel(const char* what)
                   "write it at the top level of the kernel");
 }
 
-/** @brief The scratch plane of a group: its leaf, its name and element type.
+/** @brief The IR's text of a shape: `()` for a scalar, `(3,)` for a vector. */
+inline std::string shapeText(const Shape& shape)
+{
+    std::string text;
+    for (const std::int64_t extent : shape)
+        text += std::to_string(extent) + ",";
+    return "(" + text + ")";
+}
+
+/** @brief A traced vector `Item<Real, N>`: the one non-scalar value a group
+ * holds in scratch. A group combines scalars, so a vector is combined one
+ * component at a time, as the library's own group does. */
+template<class T>
+concept TracedVector = requires {
+    requires T::Rank == 1;
+    T::Size;
+};
+
+/** @brief The scratch plane of a group: its leaf, its name and the type of one
+ * element.
  */
 struct ScratchPlane {
     std::string name;
     const char* dtype;
     rx_node leaf;
     std::string axes;
+    Shape shape;
 
     /** @brief The store of `value` at `place`; it joins the group's body. */
     void store(rx_node place, rx_node value) const
@@ -186,7 +206,7 @@ struct ScratchPlane {
     /** @brief The read at `place` under the edge rule `edge`. */
     rx_node read(rx_node place, const char* edge) const
     {
-        return makeNode("At", dtype, { leaf, place },
+        return makeNode("At", dtype, shape, { leaf, place },
             std::string("(('kind', 'at'), ('literal', None), ('edge', '") + edge
                 + "'))");
     }
@@ -263,24 +283,27 @@ public:
         trace::tape().commit(trace::makeNew("Barrier", "()"));
     }
 
-    /** @brief Declares the scratch plane `name`; `T` is `Real` or `Int`. */
+    /** @brief Declares the scratch plane `name`; `T` is `Real`, `Int` or a
+     * vector `Item<Real, N>`. */
     template<class T>
     Scratch<T> scratch(const char* name) const
     {
-        static_assert(std::is_same_v<T, Real> || std::is_same_v<T, Int>,
+        static_assert(std::is_same_v<T, Real> || std::is_same_v<T, Int>
+                || trace::groups::TracedVector<T>,
             "Group::scratch: the element type of a scratch plane is "
-            "aether::Real or aether::Int; a vector or any other type is not "
-            "recorded");
+            "aether::Real, aether::Int or a vector Item<Real, N>; a matrix or "
+            "any other type is not recorded");
         const auto& s = trace::groups::state();
         trace::groups::requireTopLevel("a scratch declaration");
         const std::string axes = trace::groups::scratchAxes(s);
         const std::string type = std::string("'") + T().dtype() + "'";
-        const rx_node leaf     = trace::makeNew("Scratch",
-            "(('name', '" + std::string(name)
-                + "'), ('ttype', TensorType(shape=(), dtype=" + type
+        const trace::Shape shape = T().shape();
+        const rx_node leaf       = trace::makeNew("Scratch",
+            "(('name', '" + std::string(name) + "'), ('ttype', TensorType(shape="
+                + trace::groups::shapeText(shape) + ", dtype=" + type
                 + ", tag=None)), ('axes', " + axes + "))");
         trace::groups::state().scratches.push_back(leaf);
-        return Scratch<T>({ name, T().dtype(), leaf, axes });
+        return Scratch<T>({ name, T().dtype(), leaf, axes, shape });
     }
 
     /** @brief The sum of `x` over the lanes of the group, in a fixed tree. */

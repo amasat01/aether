@@ -227,6 +227,15 @@ Item<trace::Real, Es...> operator-(
         trace::makeOp("sub", { a.node(), b.node() }));
 }
 
+/** @brief Component-wise `a - bound`: the scalar is subtracted from every component. */
+template<std::size_t... Es>
+Item<trace::Real, Es...> operator-(
+    const Item<trace::Real, Es...>& a, const trace::Real& bound)
+{
+    return Item<trace::Real, Es...>(
+        trace::makeOp("sub", { a.node(), bound.node() }));
+}
+
 /** @brief Component-wise `a * b` of two vectors; two matrices multiply as
  * matrices, their component-wise product is `cwiseMul`. */
 template<std::size_t N>
@@ -294,5 +303,86 @@ Item<trace::Real, N, M> outer(
     return Item<trace::Real, N, M>(
         trace::makeOp("outer", { u.node(), v.node() }));
 }
+
+/** @brief The component-wise comparison `kind` of two items of one shape: a traced tensor of booleans, which
+ * `select` takes as its condition. */
+template<std::size_t... Es>
+trace::Bool compareItems(const char* kind, const Item<trace::Real, Es...>& a,
+    const Item<trace::Real, Es...>& b)
+{
+    return { trace::makeOp(kind, { a.node(), b.node() }) };
+}
+
+/** @brief The component-wise comparison `kind` of an item with a scalar bound. */
+template<std::size_t... Es>
+trace::Bool compareItems(const char* kind, const Item<trace::Real, Es...>& a,
+    const trace::Real& bound)
+{
+    return { trace::makeOp(kind, { a.node(), bound.node() }) };
+}
+
+/** @brief `a == b`, component-wise: the library's `cwiseEq`, recording the IR's `eq`. */
+template<std::size_t... Es, class B>
+trace::Bool cwiseEq(const Item<trace::Real, Es...>& a, const B& b)
+{
+    return compareItems("eq", a, b);
+}
+
+/** @brief `a != b`, component-wise. @see cwiseEq. */
+template<std::size_t... Es, class B>
+trace::Bool cwiseNe(const Item<trace::Real, Es...>& a, const B& b)
+{
+    return compareItems("ne", a, b);
+}
+
+/** @brief `a < b`, component-wise. @see cwiseEq. */
+template<std::size_t... Es, class B>
+trace::Bool cwiseLt(const Item<trace::Real, Es...>& a, const B& b)
+{
+    return compareItems("lt", a, b);
+}
+
+/** @brief `a <= b`, component-wise. @see cwiseEq. */
+template<std::size_t... Es, class B>
+trace::Bool cwiseLe(const Item<trace::Real, Es...>& a, const B& b)
+{
+    return compareItems("le", a, b);
+}
+
+/** @brief `a > b`, component-wise. @see cwiseEq. */
+template<std::size_t... Es, class B>
+trace::Bool cwiseGt(const Item<trace::Real, Es...>& a, const B& b)
+{
+    return compareItems("gt", a, b);
+}
+
+/** @brief `a >= b`, component-wise. @see cwiseEq. */
+template<std::size_t... Es, class B>
+trace::Bool cwiseGe(const Item<trace::Real, Es...>& a, const B& b)
+{
+    return compareItems("ge", a, b);
+}
+
+/** @brief The library's `select(condition, a, b)` of two items of one shape: the IR's select, the condition one
+ * boolean or one per component. */
+template<std::size_t... Es>
+Item<trace::Real, Es...> select(const trace::Bool& condition,
+    const Item<trace::Real, Es...>& a, const Item<trace::Real, Es...>& b)
+{
+    return Item<trace::Real, Es...>(trace::makeNode("Select", "f64",
+        { static_cast<std::int64_t>(Es)... },
+        { condition.node, a.node(), b.node() }, "()"));
+}
+
+namespace math {
+/** @brief Component-wise `pow(a, b)` of two items of one shape. */
+template<std::size_t... Es>
+Item<trace::Real, Es...> pow(
+    const Item<trace::Real, Es...>& a, const Item<trace::Real, Es...>& b)
+{
+    return Item<trace::Real, Es...>(
+        trace::makeOp("pow", { a.node(), b.node() }));
+}
+} // namespace math
 
 } // namespace aether

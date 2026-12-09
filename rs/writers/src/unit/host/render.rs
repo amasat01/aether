@@ -580,6 +580,7 @@ pub fn render(ctx: *mut RxCtx, walk: u32, input: &Render) -> Result<HostSource, 
         refuse_grouped_sum(&unit.name, active.as_ref())?;
         Some(sample_sum_frame(
             ctx,
+            walk,
             &sums,
             &w,
             unit.build.cells_row,
@@ -804,6 +805,7 @@ fn tiled_or(tiled: &Option<String>, plain: Vec<String>) -> Vec<String> {
 /// runs the sample the set names (its live count bounds the positions, its map names the sample).
 fn sample_sum_frame(
     ctx: *mut RxCtx,
+    walk: u32,
     sums: &[u32],
     w: &Walk,
     row: i64,
@@ -821,7 +823,7 @@ fn sample_sum_frame(
             "the host wing's cells.row must be a power of two; it is {row}"
         )));
     }
-    let sinks = sum_sinks(ctx, sums, w)?;
+    let sinks = sum_sinks(ctx, walk, sums, w)?;
     let width = sums.len() as i64;
     let store = store_lambda(&sinks, 1, row, false)?;
     let pair = pair_directions(&sinks)?;

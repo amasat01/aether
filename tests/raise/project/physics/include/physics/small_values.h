@@ -63,6 +63,16 @@ inline void sampleTotals(aether::PerSample<Real> x, aether::Mutable<Real> total,
     greatest = aether::max(x);
 }
 
+/// The smallest and the largest value over all the samples and the sample that holds each.
+inline void sampleWinners(aether::PerSample<Real> x, aether::Mutable<Real> least,
+                          aether::Mutable<Real> leastAt, aether::Mutable<Real> greatest,
+                          aether::Mutable<Real> greatestAt) {
+    least = aether::min(x);
+    leastAt = aether::argmin(x);
+    greatest = aether::max(x);
+    greatestAt = aether::argmax(x);
+}
+
 /// The values added into bins by key: one plane with the default contract, one in sample order.
 inline void scatterTotals(const View<const std::int32_t, extents<dyn>> key,
                           const View<const double, extents<dyn>> value,

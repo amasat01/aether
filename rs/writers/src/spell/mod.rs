@@ -599,7 +599,7 @@ fn structure_op(op: &TensorOp) -> Option<Result<String, Refusal>> {
     })
 }
 
-/// Sums, differences, products, quotients, minima, maxima and powers of two operands; none for
+/// Sums, differences, products, quotients, minima, maxima, powers and comparisons of two operands; none for
 /// another op.
 fn arithmetic_op(
     op: &TensorOp,
@@ -638,7 +638,29 @@ fn arithmetic_op(
             };
             Ok(format!("aether::{f}({l}, {})", args[1]))
         })(),
+        OpKind::Eq | OpKind::Ne | OpKind::Lt | OpKind::Le | OpKind::Gt | OpKind::Ge => {
+            comparison_op(op)
+        }
         _ => return None,
+    })
+}
+
+/// A component-wise comparison of two operands, a tensor of bool. A rank-0 operand is the scalar bound
+/// of the other: on the left it moves to the right, with the comparison mirrored.
+fn comparison_op(op: &TensorOp) -> Result<String, Refusal> {
+    let (direct, mirrored) = match op.kind {
+        OpKind::Eq => ("cwiseEq", "cwiseEq"),
+        OpKind::Ne => ("cwiseNe", "cwiseNe"),
+        OpKind::Lt => ("cwiseLt", "cwiseGt"),
+        OpKind::Le => ("cwiseLe", "cwiseGe"),
+        OpKind::Gt => ("cwiseGt", "cwiseLt"),
+        _ => ("cwiseGe", "cwiseLe"),
+    };
+    let (left, right) = (&op.args[0], &op.args[1]);
+    Ok(if op.ranks[0] > 0 || op.ranks[1] == 0 {
+        format!("aether::{direct}({left}, {right})")
+    } else {
+        format!("aether::{mirrored}({right}, {left})")
     })
 }
 
@@ -962,5 +984,39 @@ mod tests {
             "static_cast<Int>(lut_p.samples())"
         );
         assert!(axis_extent("lookup", 0, "p", 1, false).is_err());
+    }
+
+    /// The text of the comparison `kind` of two operands of the given ranks.
+    fn spelled(kind: OpKind, ranks: [usize; 2]) -> String {
+        let args = ["l".to_string(), "r".to_string()];
+        let op = TensorOp {
+            kind,
+            args: &args,
+            ranks: &ranks,
+            dtype: "bool",
+            shape: &[3],
+            component: &[],
+            lazy_source: None,
+        };
+        tensor_op(&op, &mut |t| t).expect("a comparison is spelled")
+    }
+
+    #[test]
+    fn a_comparison_of_two_tensors_is_the_component_wise_function() {
+        assert_eq!(spelled(OpKind::Eq, [1, 1]), "aether::cwiseEq(l, r)");
+        assert_eq!(spelled(OpKind::Ne, [1, 1]), "aether::cwiseNe(l, r)");
+        assert_eq!(spelled(OpKind::Lt, [1, 1]), "aether::cwiseLt(l, r)");
+        assert_eq!(spelled(OpKind::Le, [1, 1]), "aether::cwiseLe(l, r)");
+        assert_eq!(spelled(OpKind::Gt, [1, 1]), "aether::cwiseGt(l, r)");
+        assert_eq!(spelled(OpKind::Ge, [1, 1]), "aether::cwiseGe(l, r)");
+    }
+
+    #[test]
+    fn a_scalar_operand_is_the_bound_on_the_right_and_a_left_one_moves_with_the_comparison_mirrored(
+    ) {
+        assert_eq!(spelled(OpKind::Lt, [1, 0]), "aether::cwiseLt(l, r)");
+        assert_eq!(spelled(OpKind::Lt, [0, 1]), "aether::cwiseGt(r, l)");
+        assert_eq!(spelled(OpKind::Ge, [0, 1]), "aether::cwiseLe(r, l)");
+        assert_eq!(spelled(OpKind::Eq, [0, 1]), "aether::cwiseEq(r, l)");
     }
 }

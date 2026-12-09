@@ -4,7 +4,9 @@
 //!
 //! To regenerate after a change of the table: `cargo test --test trace_overloads -- --ignored`.
 use aether_writers::kind::OpKind;
-use aether_writers::spell::vocabulary::{Row, Spelling, ValueClass, VOCABULARY};
+use aether_writers::spell::vocabulary::{
+    Row, Spelling, ValueClass, VOCABULARY, WHOLE_SECOND_OPERAND,
+};
 use std::fmt::Write;
 
 /// Where the committed header lives, from this crate's folder.
@@ -39,6 +41,8 @@ const PREAMBLE: &str = "\
  * `mul`, `neg`, `abs`, `min`, `max`: a traced `Int` is the wide scalar, which
  * has no such row), and the kinds the writers refuse.
  */
+
+#include <type_traits>
 
 #include \"aether/integer/integer.h\"
 #include \"aether/raise/trace.h\"
@@ -93,6 +97,20 @@ fn overload(row: &Row, name: &str, scalar: &str, specialization: bool) -> String
     format!("{head}\n{{\n    return {value};\n}}\n")
 }
 
+/// The overload of `name` whose second operand is a traced integer, or the index of a loop, which is one: only those
+/// take it, because a plain number converts to a `Real` and to an `Int` alike, which would make the call ambiguous.
+fn whole_second(row: &Row, name: &str) -> String {
+    format!(
+        "\n/** @brief `{name}` of a real first operand and a traced integer second operand: the `{kind}` node with an integer\n \
+         *         second operand. Only a traced `Int` or a loop index takes it: a plain number converts to a `Real` and to\n \
+         *         an `Int` alike, which would make the call ambiguous. */\n\
+         template<class I>\n    requires std::is_same_v<I, Int> || std::is_same_v<I, trace::detail::Index>\n\
+         inline Real {name}(const Real& a, const I& n)\n{{\n    \
+         return Real(trace::makeOp(\"{kind}\", {{ a.node(), nodeOf(n) }}));\n}}\n",
+        kind = row.kind.name()
+    )
+}
+
 /// The header the table generates.
 fn generated() -> String {
     let mut math = String::new();
@@ -124,6 +142,9 @@ fn generated() -> String {
             "{name}: a wide-integer row is a specialization"
         );
         write!(out, "\n{}", overload(row, &name, scalar, specialization)).unwrap();
+        if scalar == "Real" && WHOLE_SECOND_OPERAND.contains(&row.kind) {
+            out.push_str(&whole_second(row, &name));
+        }
     }
     let mut text = String::from(PREAMBLE);
     text.push_str("namespace math {");

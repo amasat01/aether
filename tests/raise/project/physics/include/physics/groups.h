@@ -6,6 +6,7 @@
 #include "aether/expr/Assign.h"
 #include "aether/group/Group.h"
 #include "aether/index/SampleIndex.h"
+#include "aether/view/Item.h"
 #include "aether/raise/real.h"
 #include "aether/view/View.h"
 
@@ -13,6 +14,8 @@ namespace physics {
 
 using aether::Int;
 using aether::Real;
+
+using Vec3 = aether::Item<Real, 3>;
 
 /// Every lane of a group of eight gets the sum of the eight values.
 inline void groupTotal(aether::PerSample<Real> x, aether::Mutable<Real> y) {
@@ -55,6 +58,20 @@ inline void groupKeyed(const aether::View<const std::int32_t, aether::extents<ae
     aether::Group g = aether::group(aether::key(cell, 4), aether::maxSize(16));
     place = g.rank();
     count = g.size();
+}
+
+/// Each lane stores a vector, the group meets at a barrier, and every lane gets the length of the sum, over
+/// the group, of the vectors its neighbours stored (a group sums one component at a time).
+inline void groupVectorTotal(const aether::View<const double, aether::extents<3, aether::dyn>> p,
+                             aether::Mutable<Real> y, aether::SampleIndex i) {
+    aether::Group g = aether::group(aether::lanes(8));
+    auto t = g.scratch<Vec3>("t");
+    Vec3 mine = p[i].get();
+    t[g.rank()] = mine;
+    g.barrier();
+    Vec3 next = t.at(g.rank() + 1, aether::edge::wrap);
+    Vec3 total(g.sum(next.get<0>()), g.sum(next.get<1>()), g.sum(next.get<2>()));
+    y = total.norm();
 }
 
 } // namespace physics

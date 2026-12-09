@@ -100,14 +100,18 @@ leg "raise driver raises the six view kernels (component access, gather, scatter
 $CXX $flags -DAETHER_TRACE "-I$arm" "-I$aether" $ir leaky.cpp $lib -o out/leaky && ./out/leaky > out/leaky.log 2>&1
 [ $? = 3 ]
 leg "a plain variable assigned under a traced condition is refused" $?
+$CXX $flags -DAETHER_TRACE "-I$arm" "-I$aether" $ir guard_range.cpp $lib -o out/guard_range > out/guard_range_build.log 2>&1 \
+    && ./out/guard_range > out/guard_range.log 2>&1 && grep -q "^guard ranges hold$" out/guard_range.log \
+    && { ./out/guard_range inside > out/guard_inside.log 2>&1; [ $? = 70 ] && grep -q "not above the frame making it" out/guard_inside.log; }
+leg "the plain-state guard compares from above the frame that makes it: branch, branch that returns and loop run through it, and a boundary inside that frame stops the raise" $?
 
 mkdir -p out/groups_driver
 $raise --entry $example/physics/group_kernels.cpp --kernel physics::groupTotal --kernel physics::groupRunning \
-    --kernel physics::groupBefore --kernel physics::groupRing --kernel physics::groupRows --kernel physics::groupKeyed \
+    --kernel physics::groupBefore --kernel physics::groupRing --kernel physics::groupRows --kernel physics::groupKeyed --kernel physics::groupVectorTotal \
     --root $example/physics -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" \
     --out out/groups_driver $link > out/groups_driver.log 2>&1 \
-    && [ "$(ls out/groups_driver/*.ir | wc -l | tr -d ' ')" = 6 ] && [ ! -s out/groups_driver/left.txt ]
-leg "raise driver raises the six group kernels (sum, running sums, scratch behind a barrier, an axis, a key)" $?
+    && [ "$(ls out/groups_driver/*.ir | wc -l | tr -d ' ')" = 7 ] && [ ! -s out/groups_driver/left.txt ]
+leg "raise driver raises the seven group kernels (sum, running sums, scratch behind a barrier, an axis, a key, a vector in scratch)" $?
 
 for refusal in late:10:group-late twice:10:group-twice nested:10:group-nested; do
     name=${refusal%%:*}; rest=${refusal#*:}; line=${rest%%:*}; kind=${rest#*:}
@@ -204,9 +208,9 @@ if [ -n "${PYTHON:-}" ]; then
     "$PYTHON" views_check.py > out/views_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/views_values.log)" = 6 ] \
         && [ "$(grep -c 'within the bound$' out/views_values.log)" = 6 ]
     leg "the six view kernels: digests equal their hawk twins, built units within their ulp bound of the normal arm" $?
-    "$PYTHON" group_check.py > out/group_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/group_values.log)" = 6 ] \
-        && [ "$(grep -c 'within the bound$' out/group_values.log)" = 5 ] && grep -q "^groupKeyed: rank and size equal the reference$" out/group_values.log
-    leg "the six group kernels: digests equal their hawk twins, built units equal their NumPy references" $?
+    "$PYTHON" group_check.py > out/group_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/group_values.log)" = 7 ] \
+        && [ "$(grep -c 'within the bound$' out/group_values.log)" = 6 ] && grep -q "^groupKeyed: rank and size equal the reference$" out/group_values.log
+    leg "the seven group kernels: digests equal their hawk twins, built units equal their NumPy references" $?
     "$PYTHON" wave_unit.py > out/wave_values.log 2>&1 && grep -q "within the bound$" out/wave_values.log
     leg "the math kernel as a built unit is within its ulp bound of the normal arm" $?
 fi
@@ -236,6 +240,12 @@ $raise --entry $example/physics/small_kernels.cpp --kernel physics::sampleTotals
     > out/totals_driver.log 2>&1 && [ "$(ls out/totals_driver/*.ir | wc -l | tr -d ' ')" = 1 ] && [ ! -s out/totals_driver/left.txt ]
 leg "raise driver raises the kernel whose results are reductions over all the samples: the sum under each contract, the minimum and the maximum" $?
 
+mkdir -p out/winners_driver
+$raise --entry $example/physics/small_kernels.cpp --kernel physics::sampleWinners --root $example/physics \
+    -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/winners_driver $link \
+    > out/winners_driver.log 2>&1 && [ "$(ls out/winners_driver/*.ir | wc -l | tr -d ' ')" = 1 ] && [ ! -s out/winners_driver/left.txt ]
+leg "raise driver raises the kernel whose results are the smallest and largest value over all the samples and the sample that holds each" $?
+
 mkdir -p out/scatter_driver
 $raise --entry $example/physics/small_kernels.cpp --kernel physics::scatterTotals --root $example/physics \
     -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/scatter_driver $link \
@@ -244,7 +254,7 @@ leg "raise driver raises the kernel that scatters by key under the default and t
 
 $CXX $flags -fsyntax-only "-I$aether" -I$example/physics/include small_normal.cpp > out/small_normal.log 2>&1
 status=$?; [ $status != 0 ] && status=0 || status=1
-for entry in sampleIndex samplePosition sampleCount Terminated sum min max mean scatter; do
+for entry in sampleIndex samplePosition sampleCount Terminated sum min max argmin argmax mean scatter; do
     grep -q "aether::$entry cannot run in a native build" out/small_normal.log || status=1
 done
 # the automatic contract, the edge rule and the ordered fold of a scatter element stop the same way, one message per overload
@@ -253,15 +263,16 @@ $CXX $flags -fsyntax-only "-I$aether" -I$example/physics/include scatter_edge_no
 leg "the small values, built in a normal build, stop at compile time with one message each" $status
 
 if [ -n "${PYTHON:-}" ]; then
-    "$PYTHON" small_check.py > out/small_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/small_values.log)" = 5 ] \
+    "$PYTHON" small_check.py > out/small_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/small_values.log)" = 6 ] \
         && grep -q "^samplePlace: index, position and count equal the reference$" out/small_values.log \
         && grep -q "^finishAbove: result and mask equal the reference$" out/small_values.log \
         && [ "$(grep -c '^sampleSums .*within the bound$' out/small_values.log)" = 4 ] \
         && [ "$(grep -c '^sampleSums .*: equal the reference$' out/small_values.log)" = 2 ] \
         && [ "$(grep -c '^sampleTotals .*within the bound$' out/small_values.log)" = 3 ] \
         && [ "$(grep -c '^sampleTotals .*: equal the reference$' out/small_values.log)" = 2 ] \
+        && [ "$(grep -c '^sampleWinners .*: equal the reference$' out/small_values.log)" = 2 ] \
         && [ "$(grep -c '^scatterTotals .*within the bound$' out/small_values.log)" = 2 ]
-    leg "the small-value kernels: digests equal their hawk twins, built units equal their NumPy references" $?
+    leg "the small-value kernels: digests equal their hawk twins, built units equal their NumPy references (the winners with a tie and a NaN lane)" $?
 fi
 
 # Scalar calls: the trace arm's overloads are generated from the writers' vocabulary table.
@@ -417,6 +428,10 @@ if [ -n "${PYTHON:-}" ]; then
         && [ "$(grep -c 'within the bound$' out/vector_values.log)" = 11 ]
     leg "the five vector kernels: digests equal their hawk twins, built units within their ulp bound of NumPy" $?
 fi
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" tensor_compare_check.py > out/tensor_compare.log 2>&1 && [ "$(grep -c 'spelled True, digest equal True, values within the bound of NumPy True$' out/tensor_compare.log)" = 2 ]
+    leg "a component-wise comparison and select on tensors: written, raised to the same digest, values within the bound of NumPy" $?
+fi
 $CXX $flags -DAETHER_CPP_MODE "-I$aether" -I$example/physics/include vectors_native.cpp -o out/vectors_native > out/vectors_native_build.log 2>&1 \
     && ./out/vectors_native > out/vectors_native_values.txt
 leg "the vector negation kernel builds in a normal build and runs on the library's own vector headers" $?
@@ -555,11 +570,17 @@ $raise --entry $example/physics/sample_kernels.cpp --kernel physics::tableSample
     -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/sample_driver $link \
     > out/sample_driver.log 2>&1 && [ "$(ls out/sample_driver/*.ir | wc -l | tr -d ' ')" = 1 ] && [ ! -s out/sample_driver/left.txt ]
 leg "raise driver raises the sampled-read kernel (linear under clamp, wrap and zero, and the nearest element)" $?
+$raise --entry $example/physics/sample_kernels.cpp --kernel physics::tableRise --root $example/physics \
+    -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/sample_driver $link \
+    > out/sample_rise_driver.log 2>&1 && [ -f out/sample_driver/physics_tableRise.ir ] && [ ! -s out/sample_driver/left.txt ]
+leg "raise driver raises the kernel that reads the table at the whole index of the position and at the next" $?
 
 if [ -n "${PYTHON:-}" ]; then
     "$PYTHON" sample_check.py > out/sample_values.log 2>&1 && grep -q "^digest tableSample equal True$" out/sample_values.log \
-        && [ "$(grep -c 'within the bound$' out/sample_values.log)" = 3 ] && grep -q "^tableSample nearest: equal to the reference$" out/sample_values.log
-    leg "the sampled-read kernel: digest equals its hawk twin, built unit within its ulp bound of np.interp and equal to the nearest element" $?
+        && grep -q "^digest tableRise equal True$" out/sample_values.log \
+        && [ "$(grep -c 'within the bound$' out/sample_values.log)" = 3 ] && grep -q "^tableSample nearest: equal to the reference$" out/sample_values.log \
+        && grep -q "^tableRise rise: equal to the reference$" out/sample_values.log
+    leg "the sampled-read kernels: digests equal their hawk twins, built units within their ulp bound of np.interp, equal to the nearest element and to the NumPy rise" $?
 fi
 $CXX $flags -DAETHER_CPP_MODE "-I$aether" -I$example/physics/include sample_native.cpp -o out/sample_native > out/sample_native_build.log 2>&1 \
     && ./out/sample_native > out/sample_native_values.txt
@@ -568,8 +589,28 @@ leg "the sampled-read kernel builds in a normal build and runs on the library's 
 if [ -n "${PYTHON:-}" ]; then
     "$PYTHON" sample_check.py out/sample_native_values.txt > out/sample_native_check.log 2>&1 \
         && [ "$(grep -c 'within the bound$' out/sample_native_check.log)" = 3 ] \
-        && grep -q "^tableSample native nearest: equal to the reference$" out/sample_native_check.log
-    leg "the sampled-read kernel run natively is within its ulp bound of np.interp and equal to the nearest element" $?
+        && grep -q "^tableSample native nearest: equal to the reference$" out/sample_native_check.log \
+        && grep -q "^tableRise native rise: equal to the reference$" out/sample_native_check.log
+    leg "the sampled-read kernels run natively are within their ulp bound of np.interp, equal to the nearest element and to the NumPy rise" $?
+fi
+# A loop index beside a traced real: it stays one loop, as hawk records it.
+mkdir -p out/index_driver
+$raise --entry $example/physics/index_kernels.cpp --kernel physics::indexBesideReal --root $example/physics \
+    -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/index_driver $link \
+    > out/index_driver.log 2>&1 && [ "$(ls out/index_driver/*.ir | wc -l | tr -d ' ')" = 1 ] && [ ! -s out/index_driver/left.txt ] \
+    && grep -q "^n|Loop|" out/index_driver/physics_indexBesideReal.ir
+leg "raise driver raises the kernel that reads its loop index beside a real as one loop" $?
+$raise --entry $example/physics/index_kernels.cpp --kernel physics::indexCompared --root $example/physics \
+    -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/index_driver $link \
+    > out/index_compared_driver.log 2>&1 && grep -q "^n|Loop|" out/index_driver/physics_indexCompared.ir
+leg "raise driver raises the kernel that compares its loop index held in an aether::Int as one loop" $?
+
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" index_check.py > out/index_values.log 2>&1 && grep -q "^digest indexBesideReal equal True$" out/index_values.log \
+        && grep -q "^digest indexCompared equal True$" out/index_values.log \
+        && grep -q "^indexBesideReal: within the bound of the reference$" out/index_values.log \
+        && grep -q "^indexCompared: within the bound of the reference$" out/index_values.log
+    leg "the loop index beside a real and compared in an aether::Int: digests equal their hawk twins and the built units are within their bound of NumPy" $?
 fi
 # Ray intersections and quaternion operations: the library's own calls on an item, the four values of an
 # intersection read by element.

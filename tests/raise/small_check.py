@@ -60,8 +60,15 @@ def sampleTotals(x: hawk.Scalar, total: Mutable[hawk.Scalar], ordered: Mutable[h
     greatest = hawk.max(x)
 
 
+@hawk.kernel
+def sampleWinners(x: hawk.Scalar, least: Mutable[hawk.Scalar], leastAt: Mutable[hawk.Scalar],
+                  greatest: Mutable[hawk.Scalar], greatestAt: Mutable[hawk.Scalar]):
+    least, leastAt = hawk.min(x, with_index=True)
+    greatest, greatestAt = hawk.max(x, with_index=True)
+
+
 TWINS = {"samplePlace": samplePlace, "finishAbove": finishAbove, "sampleSums": sampleSums,
-         "scatterTotals": scatterTotals, "sampleTotals": sampleTotals}
+         "scatterTotals": scatterTotals, "sampleTotals": sampleTotals, "sampleWinners": sampleWinners}
 
 
 def declaration(role: str, name: str, dtype: str):
@@ -154,6 +161,27 @@ def total_values() -> list[str]:
     return lines
 
 
+def winner_values() -> list[str]:
+    """sampleWinners on inputs with a tie for both extremes and a NaN lane, against NumPy (the oracle): the
+    value and the first sample that holds it, the NaN lane never winning (`np.nanmin`, `np.nanargmin`); a
+    plane of nothing but NaN has no winner, and the index is then the number of samples."""
+    x = RNG.normal(size=SAMPLES)
+    x[3], x[7] = x.min() - 1.0, x.min() - 1.0
+    x[2], x[5] = x.max() + 1.0, x.max() + 1.0
+    x[0] = np.nan
+    lines = []
+    for what, plane, wants in (
+        ("ties and a NaN", x, (np.nanmin(x), np.nanargmin(x), np.nanmax(x), np.nanargmax(x))),
+        ("only NaN", np.full(SAMPLES, np.nan), (np.nan, SAMPLES, np.nan, SAMPLES)),
+    ):
+        outputs = [np.zeros(1) for _ in range(4)]
+        raised("winners_driver", "sampleWinners")(plane, *outputs)
+        got = [float(o[0]) for o in outputs]
+        same = all(g == w or (np.isnan(g) and np.isnan(w)) for g, w in zip(got, wants))
+        lines.append(f"sampleWinners {what}: {'equal' if same else 'DIFFER from'} the reference")
+    return lines
+
+
 def scatter_values() -> list[str]:
     """scatterTotals on random keys: both planes against `np.add.at`, the oracle. The adds that meet at
     one bin differ from the exact sum by at most n - 1 roundings of a partial sum, each at most one epsilon
@@ -171,10 +199,10 @@ def scatter_values() -> list[str]:
 
 
 DIRECTORIES = {"samplePlace": "samples_driver", "finishAbove": "finish_driver", "sampleSums": "sums_driver",
-               "scatterTotals": "scatter_driver", "sampleTotals": "totals_driver"}
+               "scatterTotals": "scatter_driver", "sampleTotals": "totals_driver", "sampleWinners": "winners_driver"}
 
 if __name__ == "__main__":
     for name, twin in TWINS.items():
         same = _ir.digest(twin.walk) == _ir.digest(raised(DIRECTORIES[name], name).walk)
         print(f"digest {name} equal {same}")
-    print("\n".join(sample_values() + finish_values() + sum_values() + total_values() + scatter_values()))
+    print("\n".join(sample_values() + finish_values() + sum_values() + total_values() + winner_values() + scatter_values()))

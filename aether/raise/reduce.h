@@ -5,7 +5,7 @@
 
 /**
  * @file reduce.h
- * @brief The traced `aether::sum`, `min`, `max` and `mean` of
+ * @brief The traced `aether::sum`, `min`, `max`, `argmin`, `argmax` and `mean` of
  * `aether/accum/SampleReduce.h`: each records one `ReduceSamples` of the IR
  * over all the samples, the sum with the contract the author named.
  *
@@ -202,6 +202,22 @@ inline Real min(const Real& x)
 inline Real max(const Real& x)
 {
     return trace::samples::reduce("max", "auto", x);
+}
+
+/** @brief The index of the sample that holds the smallest value of `x`, as a
+ * real number holding a whole number: the lowest sample wins a tie, a NaN never
+ * wins, and when no sample wins (every value is NaN) the index is the number of
+ * samples. */
+inline Real argmin(const Real& x)
+{
+    return trace::samples::reduce("argmin", "auto", x);
+}
+
+/** @brief The index of the sample that holds the largest value of `x`, under
+ * the rules of `argmin`. */
+inline Real argmax(const Real& x)
+{
+    return trace::samples::reduce("argmax", "auto", x);
 }
 
 /** @brief The mean of `x` over all the samples. */
