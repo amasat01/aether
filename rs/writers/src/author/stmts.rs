@@ -100,8 +100,35 @@ impl Emitter<'_> {
         ) {
             return self.vector_stores(&name, value);
         }
+        if let Some(updates) = self.accumulation(&name, value)? {
+            return Ok(updates.iter().map(|u| format!("{name} {u};")).collect());
+        }
         let text = self.expr(value)?;
         Ok(vec![format!("{name} = {};", unparen(&text))])
+    }
+
+    /// The compound assignments (`+= x`, `-= x`) a value written to the plane `name` stands for
+    /// when it is the plane's earlier contents with values added or taken off in turn, first to
+    /// last; none when the value is anything else.
+    fn accumulation(&mut self, name: &str, value: u32) -> Result<Option<Vec<String>>, Refusal> {
+        let mut steps = Vec::new();
+        let mut at = value;
+        while !self.is_prior(at, name)? {
+            let sign = match OpKind::of_op(self.g.ctx, at)? {
+                Some(OpKind::Add) => "+=",
+                Some(OpKind::Sub) => "-=",
+                _ => return Ok(None),
+            };
+            let parts = self.g.operands(at)?;
+            steps.push((sign, parts[1]));
+            at = parts[0];
+        }
+        let mut updates = Vec::new();
+        for (sign, part) in steps.into_iter().rev() {
+            let text = self.expr(part)?;
+            updates.push(format!("{sign} {}", unparen(&text)));
+        }
+        Ok((!updates.is_empty()).then_some(updates))
     }
 
     /// The stores of a vector plane's components, under the branch that guards them if any. A
@@ -140,6 +167,10 @@ impl Emitter<'_> {
             at = parts[0];
         }
         if sets.is_empty() {
+            if let Some(updates) = self.accumulation(name, value)? {
+                let place = format!("{name}[{}]", self.index());
+                return Ok(updates.iter().map(|u| format!("{place} {u};")).collect());
+            }
             // a vector value that is not built by component: the whole element is stored at once
             let text = self.expr(value)?;
             return Ok(vec![format!(

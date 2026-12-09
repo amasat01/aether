@@ -199,4 +199,138 @@ inline void harmonicGravityLoaded(const View<const double, extents<3, dyn>> posi
     acceleration[i] = q.quatRotate(local);
 }
 
+/// The next entry of a column of the solid-harmonic recursion: row `row` of column `order`, from the two rows before it.
+inline Real nextRow(const Real& current, const Real& before, const Real& row, const Real& order, const Real& z0,
+    const Real& rho)
+{
+    return ((2.0 * row - 1.0) * z0 * current - (row + order - 1.0) * rho * before) / (row - order);
+}
+
+/// The sum of `harmonicAcceleration` for a degree and order known only at run time, with both loops leaving early:
+/// the order outside runs to the loaded order and the degree inside to the loaded degree, so the work follows the
+/// loaded model and the declared maximum `kMaxDegree` only bounds the trip counts.
+///
+/// A loop that may leave on a traced value cannot read its index as a plain integer, so no array is subscripted
+/// here: every recurrence is carried as a traced value. The term of degree n and order m reads row n + 1 of the three
+/// columns m - 1, m and m + 1 of the recursion; the three columns advance together, one row per turn of the inner
+/// loop, from the diagonal entries carried by the outer loop. The normalisation of the term is carried as its square
+/// `norm2`, updated from one degree to the next, and the position of the coefficient as the traced integer `place`.
+inline Vec3 harmonicAccelerationBounded(const Vec3& r, const View<const double, extents<dyn>>& coefficients,
+    Real mu, Real radius, const Int& degree, const Int& order)
+{
+    constexpr int sines = (kMaxDegree + 1) * (kMaxDegree + 2) / 2;
+    constexpr int turns = kMaxDegree + 1;
+    Real r2  = r.dot(r);
+    Real rho = radius * radius / r2;
+    Real x0  = radius * r.get<0>() / r2;
+    Real y0  = radius * r.get<1>() / r2;
+    Real z0  = radius * r.get<2>() / r2;
+    Real ax  = 0.0;
+    Real ay  = 0.0;
+    Real az  = 0.0;
+    // The diagonal entries of the recursion for the order m and the order before it.
+    Real diagV     = radius / aether::math::sqrt(r2);
+    Real diagW     = 0.0;
+    Real diagBeforeV = 0.0;
+    Real diagBeforeW = 0.0;
+    Real diagNorm2 = 1.0; // the squared normalisation of degree and order m
+    Int diagPlace  = 0;   // the position of the cosine coefficient of degree and order m
+    // The order 0 has no sine terms and no lower neighbour column; every later order has both, with half weights.
+    Real upper = 1.0;
+    Real lower = 0.0;
+    Real sine  = 0.0;
+    Real norm2Step = 2.0; // the factor of the squared normalisation from order m to m + 1
+    Real m = 0.0;
+    Int orderAt = 0;
+    while (aether::bounded(orderAt <= order, turns)) {
+        // Columns m + 1, m and m - 1 at row m + 1, each as (entry, entry one row before).
+        Real upperV = (2.0 * m + 1.0) * (x0 * diagV - y0 * diagW);
+        Real upperW = (2.0 * m + 1.0) * (x0 * diagW + y0 * diagV);
+        Real upperBeforeV = 0.0;
+        Real upperBeforeW = 0.0;
+        Real middleV = (2.0 * m + 1.0) * z0 * diagV;
+        Real middleW = (2.0 * m + 1.0) * z0 * diagW;
+        Real middleBeforeV = diagV;
+        Real middleBeforeW = diagW;
+        Real lowerFirstV = (2.0 * m - 1.0) * z0 * diagBeforeV;
+        Real lowerFirstW = (2.0 * m - 1.0) * z0 * diagBeforeW;
+        Real lowerV = ((2.0 * m + 1.0) * z0 * lowerFirstV - (2.0 * m - 1.0) * rho * diagBeforeV) / 2.0;
+        Real lowerW = ((2.0 * m + 1.0) * z0 * lowerFirstW - (2.0 * m - 1.0) * rho * diagBeforeW) / 2.0;
+        Real lowerBeforeV = lowerFirstV;
+        Real lowerBeforeW = lowerFirstW;
+        Real n     = m;
+        Int degreeAt  = orderAt;
+        Int place  = diagPlace;
+        Real norm2 = diagNorm2;
+        while (aether::bounded(degreeAt <= degree, turns)) {
+            Real norm = aether::math::sqrt(norm2);
+            Real c    = norm * coefficients.at(place, aether::edge::clamp);
+            Real s    = sine * norm * coefficients.at(place + sines, aether::edge::clamp);
+            Real gap  = (n - m + 2.0) * (n - m + 1.0);
+            ax = ax + upper * (-c * upperV - s * upperW) + lower * gap * (c * lowerV + s * lowerW);
+            ay = ay + upper * (-c * upperW + s * upperV) + lower * gap * (-c * lowerW + s * lowerV);
+            az = az + (n - m + 1.0) * (-c * middleV - s * middleW);
+            Real row = n + 2.0;
+            Real nextUpperV  = nextRow(upperV, upperBeforeV, row, m + 1.0, z0, rho);
+            Real nextUpperW  = nextRow(upperW, upperBeforeW, row, m + 1.0, z0, rho);
+            Real nextMiddleV = nextRow(middleV, middleBeforeV, row, m, z0, rho);
+            Real nextMiddleW = nextRow(middleW, middleBeforeW, row, m, z0, rho);
+            Real nextLowerV  = nextRow(lowerV, lowerBeforeV, row, m - 1.0, z0, rho);
+            Real nextLowerW  = nextRow(lowerW, lowerBeforeW, row, m - 1.0, z0, rho);
+            upperBeforeV = upperV;
+            upperBeforeW = upperW;
+            middleBeforeV = middleV;
+            middleBeforeW = middleW;
+            lowerBeforeV = lowerV;
+            lowerBeforeW = lowerW;
+            upperV = nextUpperV;
+            upperW = nextUpperW;
+            middleV = nextMiddleV;
+            middleW = nextMiddleW;
+            lowerV = nextLowerV;
+            lowerW = nextLowerW;
+            norm2 = norm2 * (2.0 * n + 3.0) * (n + 1.0 - m) / ((2.0 * n + 1.0) * (n + 1.0 + m));
+            place = place + degreeAt + 1;
+            n = n + 1.0;
+            degreeAt = degreeAt + 1;
+        }
+        diagBeforeV = diagV;
+        diagBeforeW = diagW;
+        Real nextDiagV = (2.0 * m + 1.0) * (x0 * diagV - y0 * diagW);
+        Real nextDiagW = (2.0 * m + 1.0) * (x0 * diagW + y0 * diagV);
+        diagV = nextDiagV;
+        diagW = nextDiagW;
+        diagNorm2 = diagNorm2 * norm2Step * (2.0 * m + 3.0) / ((2.0 * m + 1.0) * (2.0 * m + 1.0) * (2.0 * m + 2.0));
+        diagPlace = diagPlace + orderAt + 2;
+        upper = 0.5;
+        lower = 0.5;
+        sine  = 1.0;
+        norm2Step = 1.0;
+        m = m + 1.0;
+        orderAt = orderAt + 1;
+    }
+    Real scale = mu / (radius * radius);
+    return Vec3{ scale * ax, scale * ay, scale * az };
+}
+
+/// Step 4 with both loops leaving early: the loaded degree and order are read from the table header and the work
+/// follows them.
+inline void harmonicGravityBounded(const View<const double, extents<3, dyn>> position,
+    const View<const double, extents<3, dyn>> centre, const View<const double, extents<4, dyn>> attitude,
+    const View<const std::int32_t, extents<dyn>> header, const View<const double, extents<dyn>> coefficients,
+    aether::Uniform<Real> mu, aether::Uniform<Real> radius, View<double, extents<3, dyn>> acceleration,
+    SampleIndex i)
+{
+    Int degree      = header.at(0, aether::edge::clamp);
+    Int order       = header.at(1, aether::edge::clamp);
+    Vec3 p          = position[i].get();
+    Vec3 c          = centre[i].get();
+    Vec4 q          = attitude[i].get();
+    Vec3 r          = p - c;
+    Vec4 inverse    = q.quatConj();
+    Vec3 body       = inverse.quatRotate(r);
+    Vec3 local      = harmonicAccelerationBounded(body, coefficients, mu, radius, degree, order);
+    acceleration[i] = q.quatRotate(local);
+}
+
 } // namespace pilot

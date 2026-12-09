@@ -60,14 +60,14 @@ done < "$trips/digests.txt"
 # SECOND documents (copied under the names the checks read); each check compares the unit hawk
 # builds from them with its NumPy reference and the digest with the hawk-authored twin.
 value_row() {
-    script=$1; kernel_names=$2; expect=$3
+    script=$1; kernel_names=$2; expect=$3; pattern=${4:-equal True$}
     folder=$trips/value_${script%.py}; mkdir -p "$folder"
     for kernel in $kernel_names; do
         for suffix in ir planes; do cp "$trips/$kernel/again/roundtrip_$kernel.$suffix" "$folder/physics_$kernel.$suffix" || return 1; done
     done
     sed "s|^out = .*|out = pathlib.Path(\"$here/$folder\")|" "$script" > "$trips/$script"
     PYTHONPATH="$here:${PYTHONPATH:-}" "$PYTHON" "$trips/$script" > "$folder/values.log" 2>&1 || return 1
-    [ "$(grep -c 'equal True$' "$folder/values.log")" = "$expect" ]
+    [ "$(grep -c -E "$pattern" "$folder/values.log")" = "$expect" ]
 }
 value_red=0
 if value_row scalar_check.py "mathUnary mathRounding mathBinary mathFlags integerHelpers" 5; then
@@ -82,6 +82,10 @@ else value_red=$((value_red + 1)); echo "VALUE matrix kernels on the second IR: 
 if value_row factor_check.py "luSolve2 luSolve3 luSolve4 choleskySolve2 choleskySolve3 choleskySolve4 choleskyFromSolve factorStatus3 eighParts transposedSolve3 triangularSolve3" 9; then
     echo "VALUE factorisation kernels on the second IR: equal to their references (factor_check.py)"
 else value_red=$((value_red + 1)); echo "VALUE factorisation kernels on the second IR: RED (see $trips/value_factor_check/values.log)"; fi
+
+if value_row compensated_check.py "plainSum libraryCompensated kahanSum neumaierSum" 6 'within the bound$|worse than the bound$'; then
+    echo "VALUE table-sum kernels on the second IR: compensated within their bound, the plain sum worse (compensated_check.py)"
+else value_red=$((value_red + 1)); echo "VALUE table-sum kernels on the second IR: RED (see $trips/value_compensated_check/values.log)"; fi
 
 if value_row lane_sum_check.py "rowShares rowCentred rowCompensated columnShares columnOrdered" 10; then
     echo "VALUE sums and means over some axes on the second IR: equal to their references (lane_sum_check.py)"

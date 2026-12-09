@@ -187,7 +187,7 @@ pub fn rewrite_project(
 ) -> Res<Vec<Left>> {
     // A shadow tree of an earlier run could hold a different file under the same index.
     let _ = fs::remove_dir_all(shadow);
-    let mut left = Vec::new();
+    let mut texts = Vec::new();
     for file in &files.project {
         let text = fs::read_to_string(file).map_err(|e| {
             RaiseError::new(
@@ -195,6 +195,12 @@ pub fn rewrite_project(
                 format!("{}: {e}; the file must be UTF-8 text", file.display()),
             )
         })?;
+        texts.push((file, text));
+    }
+    let unraised = unraised_kernels(req, &texts);
+    let mut left = Vec::new();
+    for (index, (file, text)) in texts.iter().enumerate() {
+        let text = emptied(text, &unraised, index);
         let analysis = aether_reader::analyse(&text);
         // The directive makes the compiler name the author's file in every diagnostic.
         let body = format!(
@@ -214,7 +220,7 @@ pub fn rewrite_project(
             write_file(&target, &body, "rewrite")?;
         }
         left.extend(analysis.reports.into_iter().map(|report| Left {
-            file: file.clone(),
+            file: (*file).clone(),
             report,
         }));
     }
@@ -224,6 +230,64 @@ pub fn rewrite_project(
         .fold(String::new(), |all, line| all + line + "\n");
     write_file(&req.out.join("left.txt"), &listing, "rewrite")?;
     Ok(left)
+}
+
+/// How many times `text` holds `word` as a whole identifier.
+fn identifier_count(text: &str, word: &str) -> usize {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(word)
+        .filter(|(at, _)| {
+            let before = text[..*at].chars().next_back();
+            let after = text[at + word.len()..].chars().next();
+            !before.is_some_and(part) && !after.is_some_and(part)
+        })
+        .count()
+}
+
+/// The bodies, as byte spans, of the kernels the request does not name and that nothing else in
+/// the project mentions. A kernel is a function returning `void` whose parameters spell a role.
+/// Such a body is never called by the raise, so a construct the reader or the trace arm cannot
+/// read in it must not stop the kernels that are named.
+fn unraised_kernels(req: &Request, texts: &[(&PathBuf, String)]) -> Vec<(usize, (usize, usize))> {
+    let mut unraised = Vec::new();
+    for (index, (_, text)) in texts.iter().enumerate() {
+        for sig in aether_reader::signatures(text) {
+            let kernel = sig.returns_void && sig.params.iter().any(|p| p.role.is_some());
+            let simple = sig.name.rsplit("::").next().unwrap_or(&sig.name);
+            if !kernel || req.kernels.contains(&sig.name) {
+                continue;
+            }
+            // one mention is the definition's own name; a prototype or a call adds another
+            let mentions: usize = texts.iter().map(|(_, t)| identifier_count(t, simple)).sum();
+            let definitions: usize = texts
+                .iter()
+                .map(|(_, t)| {
+                    aether_reader::signatures(t)
+                        .iter()
+                        .filter(|s| s.name == sig.name)
+                        .count()
+                })
+                .sum();
+            if mentions == definitions {
+                unraised.push((index, sig.body));
+            }
+        }
+    }
+    unraised
+}
+
+/// `text` with the bodies of the kernels that are not raised emptied: the braces and the line
+/// breaks stay, so that every line number of the file is the author's.
+fn emptied(text: &str, unraised: &[(usize, (usize, usize))], index: usize) -> String {
+    let mut out = text.to_string();
+    for &(_, (start, end)) in unraised.iter().filter(|(i, _)| *i == index).rev() {
+        let inside: String = text[start + 1..end - 1]
+            .chars()
+            .map(|c| if c == '\n' { '\n' } else { ' ' })
+            .collect();
+        out.replace_range(start + 1..end - 1, &inside);
+    }
+    out
 }
 
 /// Step 2b: a group declared anywhere but as the first statement of a body, or twice, has no
@@ -490,9 +554,31 @@ fn foreign_call(stderr: &str) -> Option<String> {
     let (file, line) = error_location(first)?;
     let source = fs::read_to_string(file).ok()?;
     let text = source.lines().nth(line.checked_sub(1)?)?.trim();
+    if text.starts_with("for") {
+        return Some(format!(
+            "{file}:{line}: `{text}` has a limit or a step that is a traced value; a loop's trip count must be known when the kernel is read; bound it with a constant and leave early with a break"
+        ));
+    }
     Some(format!(
         "{file}:{line}: `{text}` passes a traced value to code that is not written in this library's vocabulary; \
          only code written in this library's vocabulary can be raised; write the call in it or keep it outside the kernel"
+    ))
+}
+
+/// The refusal of a read of the launch's finished mask, or `None` when the compiler's first error is another one.
+/// A kernel sets the mask (`finished = condition`); the compiler only says the mask is no valid operand, so the
+/// message quotes the author's line and names the way out.
+fn terminated_read(stderr: &str) -> Option<String> {
+    let first = stderr.lines().find(|l| l.contains("error:"))?;
+    if !first.contains("aether::Terminated") {
+        return None;
+    }
+    let (file, line) = error_location(first)?;
+    let source = fs::read_to_string(file).ok()?;
+    let text = source.lines().nth(line.checked_sub(1)?)?.trim();
+    Some(format!(
+        "{file}:{line}: `{text}` reads the launch's finished mask; a finished sample is not run, so a kernel never sees the \
+         mask set; the launch skips finished samples itself; a kernel only sets it (`finished = condition`)"
     ))
 }
 
@@ -516,22 +602,24 @@ pub fn syntax_gate(req: &Request, flags: &[String], main: &Path, left: &[Left]) 
         })
     });
     if culprit.is_none() {
-        if let Some(refusal) = foreign_call(&stderr) {
+        if let Some(refusal) = terminated_read(&stderr).or_else(|| foreign_call(&stderr)) {
             return Err(RaiseError::new("syntax gate", refusal));
         }
     }
-    let advice = match culprit {
+    // a construct the reader left is named first: the author reads what it is and the way out before
+    // the compiler's own line
+    let message = match culprit {
         Some(l) => format!(
-            "while raising {}, the reader left a construct as written: {}",
+            "while raising {}, the reader left a construct as written: {}; the compiler's first error: {first}",
             req.kernels.join(", "),
             describe(l)
         ),
         None => format!(
-            "the file named is the author's source as rewritten (statements the reader left are in {}/left.txt); rewrite that construct in a form the reader knows",
+            "{first}; the file named is the author's source as rewritten (statements the reader left are in {}/left.txt); rewrite that construct in a form the reader knows",
             req.out.display()
         ),
     };
-    Err(RaiseError::new("syntax gate", format!("{first}; {advice}")))
+    Err(RaiseError::new("syntax gate", message))
 }
 
 /// Step 6: builds the main against the IR library and runs it; returns what the program printed.
@@ -565,9 +653,18 @@ pub fn build_and_run(req: &Request, flags: &[String], main: &Path) -> Res<String
         .map_err(|e| RaiseError::new("run", format!("{}: {e}", binary.display())))?;
     if !run.status.success() {
         let first = first_error(&String::from_utf8_lossy(&run.stderr));
+        // the program raises the kernels in the order asked and stops at the first it refuses
+        let printed = String::from_utf8_lossy(&run.stdout);
+        let refused = req
+            .kernels
+            .iter()
+            .find(|k| !printed.contains(&format!("raised {k}:")));
         return Err(RaiseError::new(
             "run",
-            format!("{first}; a kernel was refused by the trace arm"),
+            match refused {
+                Some(kernel) => format!("kernel {kernel}: {first}; the trace arm refused it"),
+                None => format!("{first}; a kernel was refused by the trace arm"),
+            },
         ));
     }
     Ok(String::from_utf8_lossy(&run.stdout).into_owned())

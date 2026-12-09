@@ -6,6 +6,7 @@
 mod emit;
 mod graph;
 mod params;
+mod sample;
 mod stmts;
 
 use crate::ir::door::CtxPtr;

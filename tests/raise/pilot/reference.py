@@ -110,16 +110,17 @@ def pack(c: np.ndarray, s: np.ndarray) -> np.ndarray:
 
 
 def _legendre(n: int, m: int, x: np.ndarray):
-    """``P_nm(x)`` (no Condon-Shortley phase) and its derivative in ``x``, from the derivatives of the Legendre
-    polynomial ``P_n``: ``P_nm = (1 - x^2)^(m/2) d^m P_n / dx^m``."""
-    base = np.polynomial.legendre.Legendre.basis(n).convert(
-        kind=np.polynomial.Polynomial
-    )
-    low, high = base.deriv(m) if m else base, base.deriv(m + 1)
+    """``P_nm(x)`` (no Condon-Shortley phase) and its derivative in ``x``, away from ``x = +-1``.
+
+    ``P_mm = (2m - 1)!! (1 - x^2)^(m/2)``, then the recursion in the degree
+    ``(n - m) P_nm = (2n - 1) x P_(n-1)m - (n + m - 1) P_(n-2)m``, which stays accurate to degree 70 where the power
+    basis of the polynomial does not; and ``(x^2 - 1) P_nm' = n x P_nm - (n + m) P_(n-1)m``.
+    """
     root = np.sqrt(1 - x * x)
-    value = root**m * low(x)
-    slope = root**m * high(x) - m * x * root ** (m - 2) * low(x)
-    return value, slope
+    behind, value = np.zeros_like(x), math.prod(range(1, 2 * m, 2)) * root**m
+    for k in range(m + 1, n + 1):
+        behind, value = value, ((2 * k - 1) * x * value - (k + m - 1) * behind) / (k - m)
+    return value, (n * x * value - (n + m) * behind) / (x * x - 1)
 
 
 def harmonic_acceleration(r, c, s, mu, radius, degree=None, order=None):

@@ -21,6 +21,7 @@
  * when you need `make_view`.
  */
 
+#include <cmath>
 #include <cstddef>
 #include <type_traits>
 #include <utility>
@@ -33,6 +34,7 @@
 #include "aether/layout/Extents.h"
 #include "aether/layout/Layout.h"
 #include "aether/macros.h"
+#include "aether/view/Filter.h"
 
 namespace aether {
 
@@ -263,6 +265,31 @@ public:
         const auto length       = static_cast<std::size_t>(extent(0));
         const std::size_t place = rule(index, length);
         return place == length ? std::remove_cv_t<T>{ } : (*this)(place);
+    }
+
+    /**
+     * @brief The table at the real coordinate `x`, in index units, under the
+     * filter `how` (`aether::filter::nearest` or `linear`) and the edge rule
+     * `rule` of each element it reads: a whole coordinate is the stored
+     * element. The view is a one-mode table of real elements.
+     */
+    AETHER_DEVICEHOST()
+    std::remove_cv_t<T> sample(std::remove_cv_t<T> x, filter::Rule how,
+        std::size_t (*rule)(int, std::size_t)) const
+    {
+        static_assert(Extents::Rank == 1,
+            "View::sample(x, filter, rule): only a view of one mode is a table "
+            "to read");
+        static_assert(std::is_floating_point_v<std::remove_cv_t<T>>,
+            "View::sample(x, filter, rule): the table holds real elements");
+        using Real = std::remove_cv_t<T>;
+        if (how == filter::nearest)
+            return at(static_cast<int>(std::floor(x + Real(0.5))), rule);
+        const Real base     = std::floor(x);
+        const Real fraction = x - base;
+        const int low       = static_cast<int>(base);
+        return (Real(1) - fraction) * at(low, rule)
+            + fraction * at(low + 1, rule);
     }
 
     /** @brief A read-only view of the same data (Volatile- and ReadOnly-preserving). */

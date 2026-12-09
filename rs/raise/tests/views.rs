@@ -95,32 +95,16 @@ fn a_plane_used_as_a_sample_element_and_as_a_table_is_refused_by_name() {
 }
 
 #[test]
-fn updating_a_sample_element_before_it_was_assigned_is_refused_by_name() {
-    let err = refused(
-        "views_update_first",
-        "inline void k(const View<const double, extents<dyn>> v, View<double, extents<dyn>> out, SampleIndex i) {\n    out[i] += v[i].eval<>();\n}\n",
-    );
-    assert_eq!(err.step, "run");
-    assert!(
-        err.message
-            .contains("plane out is updated with += or -= before it was assigned"),
-        "{err}"
-    );
-}
-
-#[test]
-fn a_project_alias_that_hides_a_view_is_refused_at_the_kernels_step() {
+fn a_project_alias_of_a_view_is_read_as_the_role_it_names() {
     let (req, file) = project(
         "views_alias",
-        "using Vec3In = const View<const double, extents<3, dyn>>;\ninline void k(Vec3In v, View<double, extents<dyn>> out, SampleIndex i) {\n    out[i] = v[i].eval<0>();\n}\n",
+        "using Vec3In = View<const double, extents<3, dyn>>;\nusing Vec3Out = View<double, extents<3, dyn>>;\ninline void k(const Vec3In v, Vec3Out out, SampleIndex i) {\n    out[i].at(0) = v[i].eval<0>();\n}\n",
     );
     let files = Closure {
         all: vec![file.clone()],
         project: vec![file.clone()],
     };
-    let err = find_kernels(&req, &files).unwrap_err();
-    assert_eq!(err.step, "kernels");
-    for wanted in ["parameter v", "`Vec3In`", "spells no role"] {
-        assert!(err.message.contains(wanted), "{wanted}: {err}");
-    }
+    let kernels = find_kernels(&req, &files).unwrap();
+    let roles: Vec<_> = kernels[0].params.iter().map(|(_, role)| *role).collect();
+    assert_eq!(roles, ["view_read", "view_write", "sample_index"]);
 }

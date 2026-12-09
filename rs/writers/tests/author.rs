@@ -382,3 +382,93 @@ fn an_update_that_folds_a_minimum_in_no_order_keeps_the_atomic_spelling() {
     let text = fold_text("min", "any").unwrap();
     assert!(text.contains("aether::accum::atomic::minAt("), "{text}");
 }
+
+impl Graph {
+    /// An operation of the kind and type over operands, with its literal text.
+    fn typed_op(&self, (kind, dtype): (&str, &str), ops: &[u32], literal: &str) -> u32 {
+        self.make(
+            "Op",
+            dtype,
+            ops,
+            &format!("(('kind', '{kind}'), ('literal', {literal}))"),
+        )
+    }
+
+    /// A number of the type.
+    fn number(&self, dtype: &str, literal: &str) -> u32 {
+        self.make("Const", dtype, &[], &format!("(('literal', {literal}),)"))
+    }
+
+    /// The lookup plane `table` read at the whole index under the edge rule.
+    fn table_read(&self, table: u32, index: u32, edge: &str) -> u32 {
+        self.make(
+            "At",
+            "f64",
+            &[table, index],
+            &format!("(('kind', 'at'), ('literal', None), ('edge', '{edge}'))"),
+        )
+    }
+
+    /// The lookup plane `table`, a one-axis table of reals.
+    fn table(&self) -> u32 {
+        self.make(
+            "Leaf",
+            "f64",
+            &[],
+            "(('kind', 'table_read'), ('role', 'lookup'), ('name', 'table'), ('quantity', None), ('wire_index', 0), ('sorted', False), ('axes', ()))",
+        )
+    }
+
+    /// The interpolation of `table` at the plane `x`, written as the reads and weights the IR core
+    /// expands a linear sample to; `swapped` weighs the two reads the wrong way round.
+    fn linear_expansion(&self, edge: &str, swapped: bool) -> u32 {
+        let (table, x) = (self.table(), self.plane("x"));
+        let floor = self.op("floor", &[x]);
+        let low = self.typed_op(("cast", "i32"), &[floor], "'i32'");
+        let high = self.typed_op(("add", "i32"), &[low, self.number("i32", "1")], "None");
+        let fraction = self.op("sub", &[x, floor]);
+        let complement = self.op("sub", &[self.number("f64", "1.0"), fraction]);
+        let (first, second) = if swapped {
+            (fraction, complement)
+        } else {
+            (complement, fraction)
+        };
+        let from_low = self.op("mul", &[first, self.table_read(table, low, edge)]);
+        let from_high = self.op("mul", &[second, self.table_read(table, high, edge)]);
+        self.op("add", &[from_low, from_high])
+    }
+}
+
+#[test]
+fn the_reads_and_weights_of_a_linear_sample_are_written_as_the_sample_member() {
+    let g = Graph::new();
+    let root = g.store(g.linear_expansion("wrap", false));
+    let text = kernel_text(g.0, &[root], "k").unwrap();
+    assert!(
+        text.contains("y = table.sample(x, aether::filter::linear, aether::edge::wrap);"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_weighting_that_is_not_the_expansion_is_not_taken_for_a_sample() {
+    let g = Graph::new();
+    let root = g.store(g.linear_expansion("clamp", true));
+    let why = kernel_text(g.0, &[root], "k").unwrap_err();
+    assert_eq!(why.kind, RefusalKind::NotWritten);
+    assert!(why.reason.contains("a conversion to i32"), "{}", why.reason);
+}
+
+#[test]
+fn the_element_at_the_rounded_coordinate_is_written_as_the_nearest_sample() {
+    let g = Graph::new();
+    let (table, x) = (g.table(), g.plane("x"));
+    let shifted = g.op("add", &[x, g.number("f64", "0.5")]);
+    let whole = g.typed_op(("cast", "i32"), &[g.op("floor", &[shifted])], "'i32'");
+    let root = g.store(g.table_read(table, whole, "zero"));
+    let text = kernel_text(g.0, &[root], "k").unwrap();
+    assert!(
+        text.contains("y = table.sample(x, aether::filter::nearest, aether::edge::zero);"),
+        "{text}"
+    );
+}

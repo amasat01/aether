@@ -29,6 +29,7 @@ BASE = {
     "attitude": 0.5,
     "coefficients": 1.0e-3,
     "header": 8,
+    "long_header": 70,
 }
 UNIFORM = {"mu": MU, "radius": RADIUS, "j2": J2}
 VIEW = re.compile(
@@ -137,7 +138,9 @@ def build(source: pathlib.Path, folder: pathlib.Path, include: list[str]) -> flo
         capture_output=True,
         text=True,
     )
-    assert done.returncode == 0, done.stderr.strip().splitlines()[:3]
+    assert done.returncode == 0, (
+        f"{source.name}: {done.stderr.strip().splitlines()[:2]}"
+    )
     return time.perf_counter() - start
 
 
@@ -229,6 +232,51 @@ def report(label: str, found: dict) -> None:
     )
 
 
+def run_cost() -> None:
+    """The run time of a degree known at run time at a declared maximum of 70: masked loops against loops that leave early.
+
+    One program alternates three calls over 1e5 samples, seven rounds: the masked kernel and the early-exit kernel
+    with a loaded degree and order of 8, and the early-exit kernel with a loaded degree and order of 70. Prints the
+    median nanoseconds per sample of each and the load on the machine the numbers were taken under.
+    """
+    define = "#define PILOT_MAX_DEGREE 70\n"
+    text = (HERE / "gravity.h").read_text()
+    calls, views = [], {}
+    for name, header, acceleration in (
+        ("harmonicGravityLoaded", "header", "masked_acceleration"),
+        ("harmonicGravityBounded", "header", "bounded_acceleration"),
+        ("harmonicGravityBounded", "long_header", "long_acceleration"),
+    ):
+        arguments, found = planes(text, name)
+        rename = {"header": header, "acceleration": acceleration}
+        calls.append(
+            f"pilot::{name}({', '.join(rename.get(a, a) for a in arguments)});"
+        )
+        for plane, element, parts in found:
+            views[rename.get(plane, plane)] = (element, parts)
+    with tempfile.TemporaryDirectory() as folder_name:
+        folder = pathlib.Path(folder_name)
+        (folder / "primal.h").write_text(define + f'#include "{HERE / "gravity.h"}"\n')
+        source = folder / "run.cpp"
+        source.write_text(program(calls, views, ["primal.h"], ROUNDS))
+        build(source, folder, [str(folder)])
+        ran = subprocess.run(
+            [str(folder / "run")], capture_output=True, text=True, check=True
+        ).stdout.split("\n")
+    times = {index: [] for index in range(len(calls))}
+    for line in filter(None, ran):
+        index, value = line.split()
+        times[int(index)].append(float(value))
+    ns = [statistics.median(times[i]) / SAMPLES * 1e9 for i in range(len(calls))]
+    load = os.getloadavg()[0]
+    print(
+        f"COST step 4 loaded harmonics, declared degree 70, {ROUNDS} interleaved rounds of {SAMPLES} samples at -O3: "
+        f"masked at loaded degree 8 {ns[0]:.0f} ns per sample, early exit at loaded degree 8 {ns[1]:.0f} ns, "
+        f"early exit at loaded degree 70 {ns[2]:.0f} ns; one-minute load average on the machine {load:.1f} "
+        f"({os.cpu_count()} cores)"
+    )
+
+
 def main() -> None:
     """Print one COST line per step, then the loaded-degree kernel at larger declared maxima."""
     steps = (
@@ -239,15 +287,21 @@ def main() -> None:
     for label, name, define in steps:
         report(label, cost("entry.cpp", name, ("position",), define))
     for top in (8, 20, 70):
-        report(
-            f"step 4 loaded harmonics, declared degree {top}",
-            cost(
-                "entry.cpp",
-                "harmonicGravityLoaded",
-                ("position",),
-                [f"PILOT_MAX_DEGREE={top}"],
-            ),
-        )
+        label = f"step 4 loaded harmonics, declared degree {top}"
+        try:
+            report(
+                label,
+                cost(
+                    "entry.cpp",
+                    "harmonicGravityLoaded",
+                    ("position",),
+                    [f"PILOT_MAX_DEGREE={top}"],
+                ),
+            )
+        except AssertionError as error:
+            # The compiler itself fails on a translation unit this large; the line says which one.
+            print(f"NOT EXPRESSIBLE: the build of {label}: {error}")
+    run_cost()
 
 
 if __name__ == "__main__":

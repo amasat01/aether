@@ -74,6 +74,17 @@ $raise --entry $example/negative/bad.h --kernel bad::unbounded --root $example/n
 [ $? != 0 ] && grep -q "bad.h:9" out/driver_negative.log
 leg "raise driver stops an unbounded while on a traced value, naming the source line" $?
 
+# A kernel the request does not name never stops the kernels it names; one it names and the reader cannot read is refused by name.
+mkdir -p out/mixed_driver
+$raise --entry $example/negative/mixed.h --kernel mixed::good --root $example/negative \
+    --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/mixed_driver $link > out/mixed_driver.log 2>&1 \
+    && [ "$(ls out/mixed_driver/*.ir | wc -l | tr -d ' ')" = 1 ] && [ ! -s out/mixed_driver/left.txt ]
+leg "raise driver raises the readable kernel of a file whose other kernel it cannot read" $?
+$raise --entry $example/negative/mixed.h --kernel mixed::good --kernel mixed::unreadable --root $example/negative \
+    --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/mixed_both $link > out/mixed_both.log 2>&1
+[ $? != 0 ] && grep -q "in mixed::unreadable" out/mixed_both.log
+leg "raise driver refuses the kernel it is asked for and cannot read, naming it" $?
+
 status=0
 $CXX $flags -DAETHER_CPP_MODE "-I$aether" -I$example/physics/include views_values.cpp -o out/views_values \
     && ./out/views_values > out/views_values.txt || status=1
@@ -406,6 +417,68 @@ if [ -n "${PYTHON:-}" ]; then
         && grep -q "^vectorNegations native: equal to NumPy$" out/vectors_native_check.log
     leg "the vector negation kernel run natively equals NumPy" $?
 fi
+# Recurrences in counted loops, over traced scratch arrays and over plain numbers.
+mkdir -p out/scratch_loops_driver
+$raise --entry $example/physics/scratch_loops_kernels.cpp --kernel physics::legendreFive --kernel physics::powerFive --kernel physics::triangleFill \
+    --kernel physics::triangleSum --kernel physics::plainProduct --kernel physics::plainRecurrence --root $example/physics -I $example/physics/include \
+    --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/scratch_loops_driver $link > out/scratch_loops_driver.log 2>&1 \
+    && [ "$(ls out/scratch_loops_driver/*.ir | wc -l | tr -d ' ')" = 6 ] && [ ! -s out/scratch_loops_driver/left.txt ]
+leg "raise driver raises the six recurrence kernels (scratch arrays of traced values, plain numbers moved by a loop)" $?
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" scratch_loops_check.py > out/scratch_loops_values.log 2>&1 && [ "$(grep -c 'within the bound$' out/scratch_loops_values.log)" = 6 ]
+    leg "the six recurrence kernels: built units within their ulp bound of NumPy" $?
+fi
+$raise --entry $example/negative/plain_carry.h --kernel bad::plainCarry --root $example/negative \
+    --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/plain_carry $link > out/plain_carry.log 2>&1
+[ $? != 0 ] && grep -q "a recorded loop cannot carry a plain variable" out/plain_carry.log
+leg "raise driver refuses a loop that carries a plain number without reading its index, by name" $?
+# A loop header written with each bound the reader knows: up with `<=` and `!=`, down with `>` and `>=`.
+mkdir -p out/loop_bounds_driver
+$raise --entry $example/physics/loop_bounds_kernels.cpp --kernel physics::coupledLessEqual --kernel physics::coupledNotEqual --kernel physics::coupledDown \
+    --kernel physics::coupledDownEqual --root $example/physics -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" \
+    --out out/loop_bounds_driver $link > out/loop_bounds_driver.log 2>&1 && [ "$(ls out/loop_bounds_driver/*.ir | wc -l | tr -d ' ')" = 4 ] \
+    && [ ! -s out/loop_bounds_driver/left.txt ]
+leg "raise driver raises the four loops written with <=, !=, > and >=, nothing left" $?
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" loop_bounds_check.py > out/loop_bounds_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/loop_bounds_values.log)" = 4 ] \
+        && [ "$(grep -c 'within the bound$' out/loop_bounds_values.log)" = 4 ]
+    leg "the four loop-bound kernels: digests equal the < spelling or a hawk loop counting down, built units within their ulp bound of NumPy" $?
+fi
+# A sum carried across the turns of a bounded loop: plain, with the library's error-free sum, and Kahan's and Neumaier's written out.
+mkdir -p out/compensated_driver
+$raise --entry $example/physics/compensated_kernels.cpp --kernel physics::plainSum --kernel physics::libraryCompensated --kernel physics::kahanSum \
+    --kernel physics::neumaierSum --root $example/physics -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" \
+    --out out/compensated_driver $link > out/compensated_driver.log 2>&1 && [ "$(ls out/compensated_driver/*.ir | wc -l | tr -d ' ')" = 4 ] \
+    && [ ! -s out/compensated_driver/left.txt ]
+leg "raise driver raises the four table-sum kernels (a plain sum, the library's error-free sum, Kahan's and Neumaier's loops)" $?
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" compensated_check.py > out/compensated_values.log 2>&1 && [ "$(grep -c 'within the bound$' out/compensated_values.log)" = 4 ] \
+        && [ "$(grep -c 'worse than the bound$' out/compensated_values.log)" = 2 ]
+    leg "the compensated sums are within their bound of math.fsum, and the plain sum is worse than it" $?
+fi
+# Traced integers against plain ones, and a choice between plain literals under a traced condition.
+mkdir -p out/traced_values_driver
+$raise --entry $example/physics/traced_values_kernels.cpp --kernel physics::integerCombination --kernel physics::literalChoice --root $example/physics \
+    -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/traced_values_driver $link \
+    > out/traced_values_driver.log 2>&1 && [ "$(ls out/traced_values_driver/*.ir | wc -l | tr -d ' ')" = 2 ] && [ ! -s out/traced_values_driver/left.txt ]
+leg "raise driver raises the integer-combination and literal-choice kernels" $?
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" traced_values_check.py > out/traced_values_values.log 2>&1 && [ "$(grep -c ': equal to NumPy$' out/traced_values_values.log)" = 2 ]
+    leg "the integer-combination and literal-choice kernels: built units equal their NumPy references" $?
+fi
+# Accumulation: `+=` and `-=` on the plane other kernels also add to; the plane's earlier contents are the starting value.
+$CXX $flags -DAETHER_CPP_MODE -fsyntax-only "-I$aether" -I$example/physics/include $example/physics/accumulate_kernels.cpp > out/accumulate_normal.log 2>&1
+leg "the accumulating kernels, unchanged, build on the library's own view headers" $?
+mkdir -p out/accumulate_driver
+$raise --entry $example/physics/accumulate_kernels.cpp --kernel physics::accumulateScalar --kernel physics::accumulateOnPlane --kernel physics::accumulateVector \
+    --root $example/physics -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/accumulate_driver $link \
+    > out/accumulate_driver.log 2>&1 && [ "$(ls out/accumulate_driver/*.ir | wc -l | tr -d ' ')" = 3 ] && [ ! -s out/accumulate_driver/left.txt ]
+leg "raise driver raises the three accumulating kernels (a written scalar, a plane of scalars, a plane of 3-vectors)" $?
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" accumulate_check.py > out/accumulate_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/accumulate_values.log)" = 3 ] \
+        && [ "$(grep -c 'within the bound$' out/accumulate_values.log)" = 3 ]
+    leg "the three accumulating kernels: digests equal their hawk twins, built units on a non-zero plane within their ulp bound of NumPy" $?
+fi
 # Sums and means over the lanes along some axes, read back per lane: raised with the key and the count the lane
 # coordinates give; the sum in lane order is a wing kind, which the trace arm's context declares as hawk's does.
 mkdir -p out/lane_sums_driver
@@ -454,6 +527,28 @@ if [ -n "${PYTHON:-}" ]; then
         && [ "$(grep -c 'within the bound$' out/factor_values.log)" = 22 ] \
         && [ "$(grep -c ' equal to NumPy' out/factor_values.log)" = 6 ]
     leg "the factorisation kernels: nine digests equal their hawk twins (hawk spells no transposed or triangular solve), built units within their bound of NumPy and every status equal to NumPy's" $?
+fi
+# Reads at a real coordinate: the library's `sample` on a lookup plane is raised as the reads and weights it stands for.
+mkdir -p out/sample_driver
+$raise --entry $example/physics/sample_kernels.cpp --kernel physics::tableSample --root $example/physics \
+    -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/sample_driver $link \
+    > out/sample_driver.log 2>&1 && [ "$(ls out/sample_driver/*.ir | wc -l | tr -d ' ')" = 1 ] && [ ! -s out/sample_driver/left.txt ]
+leg "raise driver raises the sampled-read kernel (linear under clamp, wrap and zero, and the nearest element)" $?
+
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" sample_check.py > out/sample_values.log 2>&1 && grep -q "^digest tableSample equal True$" out/sample_values.log \
+        && [ "$(grep -c 'within the bound$' out/sample_values.log)" = 3 ] && grep -q "^tableSample nearest: equal to the reference$" out/sample_values.log
+    leg "the sampled-read kernel: digest equals its hawk twin, built unit within its ulp bound of np.interp and equal to the nearest element" $?
+fi
+$CXX $flags -DAETHER_CPP_MODE "-I$aether" -I$example/physics/include sample_native.cpp -o out/sample_native > out/sample_native_build.log 2>&1 \
+    && ./out/sample_native > out/sample_native_values.txt
+leg "the sampled-read kernel builds in a normal build and runs on the library's own view headers" $?
+
+if [ -n "${PYTHON:-}" ]; then
+    "$PYTHON" sample_check.py out/sample_native_values.txt > out/sample_native_check.log 2>&1 \
+        && [ "$(grep -c 'within the bound$' out/sample_native_check.log)" = 3 ] \
+        && grep -q "^tableSample native nearest: equal to the reference$" out/sample_native_check.log
+    leg "the sampled-read kernel run natively is within its ulp bound of np.interp and equal to the nearest element" $?
 fi
 # Ray intersections and quaternion operations: the library's own calls on an item, the four values of an
 # intersection read by element.

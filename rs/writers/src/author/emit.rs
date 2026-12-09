@@ -3,6 +3,7 @@
 //! begins.
 use super::graph::Graph;
 use super::params::{scalar_type, Form, Params};
+use super::sample;
 use crate::ir::door;
 use crate::kind::OpKind;
 use crate::refuse::{fault, Refusal};
@@ -252,9 +253,12 @@ impl<'g> Emitter<'g> {
         match class.as_str() {
             "Leaf" => self.leaf(node),
             "Const" => self.constant(node, false),
-            "Op" => self.op(node),
+            "Op" | "At" => match sample::recognize(self.g, node)? {
+                Some(sampled) => self.sampled(&sampled),
+                None if class == "Op" => self.op(node),
+                None => self.at(node),
+            },
             "Select" => self.select(node),
-            "At" => self.at(node),
             "AxisExtent" => self.axis_extent(node),
             "SampleIndex" => self.small("sampleIndex"),
             "SamplePosition" => self.small("samplePosition"),
@@ -664,6 +668,22 @@ impl<'g> Emitter<'g> {
                 return Ok(format!("{name}[{}].eval<>()", self.index()));
             }
         }
+        // an integer read as a real is spelled as the library's conversion
+        if target == "f64" && door::ttype_of(self.g.ctx, operand)?.dtype == "i32" {
+            let value = self.operand(operand, false)?;
+            return Ok(format!("aether::Real({})", unparen(&value)));
+        }
+        // an integer table's element is read as an integer already: the conversion is the library's own
+        if target == "i32" && self.g.class(operand)? == "At" {
+            let table = self.g.operands(operand)?[0];
+            let name = self.g.text(table, "name")?;
+            if matches!(
+                self.params.find(&name).map(|p| &p.form),
+                Some(Form::IndexTable)
+            ) {
+                return self.at(operand);
+            }
+        }
         Err(self.g.refuse(format!("a conversion to {target}")))
     }
 
@@ -734,6 +754,20 @@ impl<'g> Emitter<'g> {
             }
             _ => Err(self.g.refuse(format!("the edge rule {edge}"))),
         }
+    }
+
+    /// A read of a one-axis lookup plane at a real coordinate: the plane's `sample` member.
+    fn sampled(&mut self, read: &sample::Sampled) -> Result<String, Refusal> {
+        let name = self.g.text(read.plane, "name")?;
+        let coordinate = self.expr(read.coordinate)?;
+        self.includes.insert("aether/view/Edge.h");
+        self.includes.insert("aether/view/Filter.h");
+        Ok(format!(
+            "{name}.sample({}, aether::filter::{}, aether::edge::{})",
+            unparen(&coordinate),
+            read.filter,
+            read.edge
+        ))
     }
 
     /// The extent of a lookup plane.

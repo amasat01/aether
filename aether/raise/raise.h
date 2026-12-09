@@ -109,6 +109,8 @@ struct Arg<T&> {
         run().declared.push_back(std::string("mutable ") + p.name + " "
             + storage<T>().back().dtype());
         run().written.emplace_back(p.name, &storage<T>().back());
+        if constexpr (std::is_same_v<T, Real>)
+            storage<T>().back().startsFrom(p.name);
         return storage<T>().back();
     }
 };

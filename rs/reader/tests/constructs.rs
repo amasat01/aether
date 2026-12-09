@@ -145,8 +145,10 @@ fn for_with_a_braceless_body_is_braced() {
 #[test]
 fn a_for_whose_header_is_not_the_known_form_is_left_and_reported() {
     for header in [
-        "int i = 0; i <= 8; ++i",
+        "int i = 0; i <= 8; i = i + 1",
         "int i = 0; i < 8; i *= 2",
+        "int i = 0; i != 8; i += 2",
+        "int i = 8; i > 0; ++i",
         "Real x = 0; x < 1; ++x",
         ";;",
         "int i = 0, j = 5; i < 4; ++i, --j",
@@ -154,6 +156,20 @@ fn a_for_whose_header_is_not_the_known_form_is_left_and_reported() {
         let a = run(&format!("for ({header}) {{ s += 1; }}"));
         assert_eq!(a.rewritten_count("for"), 0, "{header}");
         assert_eq!(kinds(&a), ["for-header"], "{header}");
+    }
+}
+
+#[test]
+fn a_for_counted_up_or_down_with_any_comparison_is_rewritten() {
+    for header in [
+        "int i = 0; i <= 8; ++i",
+        "int i = 0; i != 8; ++i",
+        "int i = 8; i > 0; --i",
+        "int i = 8; i >= 1; i -= 2",
+    ] {
+        let a = run(&format!("for ({header}) {{ s += 1; }}"));
+        assert_eq!(a.rewritten_count("for"), 1, "{header}");
+        assert_eq!(a.reports, [], "{header}");
     }
 }
 

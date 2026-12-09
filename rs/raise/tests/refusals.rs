@@ -21,7 +21,7 @@ fn refused(name: &str, kernel: &str) -> (RaiseError, PathBuf) {
     fs::create_dir_all(dir.join("inc")).unwrap();
     fs::create_dir_all(dir.join("out")).unwrap();
     let dir = fs::canonicalize(dir).unwrap();
-    let header = format!("#pragma once\n#include \"aether/raise/real.h\"\nnamespace m {{\nusing aether::Mutable;\nusing aether::PerSample;\nusing aether::Real;\n{kernel}}}\n");
+    let header = format!("#include \"aether/raise/real.h\"\n#include \"aether/expr/Terminated.h\"\nnamespace m {{\nusing aether::Mutable;\nusing aether::PerSample;\nusing aether::Real;\n{kernel}}}\n");
     fs::write(dir.join("inc/m.h"), header).unwrap();
     fs::write(dir.join("entry.cpp"), "#include <m.h>\n").unwrap();
     let req = Request {
@@ -217,4 +217,25 @@ inline void k(PerSample<Real> v, Mutable<Real> y) {
 ";
     let (err, file) = refused("refused_group_nested", kernel);
     assert_names_group(&err, &file, 9, "group-nested", "not inside a branch");
+}
+
+#[test]
+fn a_read_of_the_finished_mask_stops_the_raise_saying_why() {
+    let kernel = "\
+inline void k(PerSample<Real> v, Mutable<Real> y, aether::Terminated finished) {
+    y = v + finished;
+}
+";
+    let (err, file) = refused("refused_finished_read", kernel);
+    let place = format!(
+        "{}:8: `y = v + finished;` reads the launch's finished mask",
+        file.display()
+    );
+    for wanted in [
+        place.as_str(),
+        "a finished sample is not run, so a kernel never sees the mask set",
+        "the launch skips finished samples itself",
+    ] {
+        assert!(err.message.contains(wanted), "{wanted}\n{err}");
+    }
 }

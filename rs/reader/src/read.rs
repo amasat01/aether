@@ -392,8 +392,13 @@ pub struct ForHeader {
     pub start: (usize, usize),
     /// Byte range of the stop expression.
     pub stop: (usize, usize),
-    /// Byte range of the step expression; `None` for `++i` and `i++` (step one).
+    /// Byte range of the step expression; `None` for `++i` and `i++` (step one) and for `--i` and
+    /// `i--` (step minus one).
     pub step: Option<(usize, usize)>,
+    /// The index counts down: the header steps with `--` or `-=` and its bound is `>` or `>=`.
+    pub descending: bool,
+    /// The stop expression is the last value the index takes (`<=` or `>=`), not one past it.
+    pub inclusive: bool,
 }
 
 /// A `for` statement.
@@ -532,6 +537,8 @@ pub struct Function {
     pub body: Stmt,
     /// The declared return type has a `&` or `&&`: a callable that returns by value would copy.
     pub returns_reference: bool,
+    /// The declared return type is `void`.
+    pub returns_void: bool,
     /// The name with its enclosing namespaces and classes (`ns::name`); empty for a lambda.
     pub name: String,
     /// The parameters in order.
@@ -693,10 +700,12 @@ impl Parser<'_, '_> {
             Brace::Function => match self.parse_block() {
                 Ok(body) => {
                     let returns_reference = self.head_returns_reference(head, open);
+                    let returns_void = self.head_returns_void(head, open);
                     let (name, params) = self.signature(head, open);
                     funcs.push(Function {
                         body,
                         returns_reference,
+                        returns_void,
                         name,
                         params,
                     });
@@ -710,6 +719,14 @@ impl Parser<'_, '_> {
                 self.k = self.matching(open).map_or(self.s.sig.len(), |c| c + 1);
             }
         }
+    }
+
+    /// True when the words before the parameter list of the declaration `[head, open)` include `void`.
+    fn head_returns_void(&self, head: usize, open: usize) -> bool {
+        let params = (head..open)
+            .find(|&j| self.s.word(j) == "(")
+            .unwrap_or(open);
+        (head..params).any(|j| self.s.word(j) == "void")
     }
 
     /// True when the declaration `[head, open)` names a `&` or `&&` before its parameter list or
@@ -820,7 +837,7 @@ impl Parser<'_, '_> {
             return match self.s.word(to - 1) {
                 "SampleIndex" => Some("sample_index"),
                 "Terminated" => Some("terminated"),
-                _ => None,
+                name => self.alias_role(name, from, to),
             };
         };
         match self.s.word(angle - 1) {
@@ -840,6 +857,26 @@ impl Parser<'_, '_> {
             }
             _ => None,
         }
+    }
+
+    /// The role of a parameter whose type is the alias `name` (`using name = ...;`) of this file:
+    /// the role the alias names, read when the parameter's own type `[from, to)` says `const`.
+    fn alias_role(&self, name: &str, from: usize, to: usize) -> Option<&'static str> {
+        let declared = (0..self.s.sig.len().saturating_sub(3)).find(|&j| {
+            self.s.word(j) == "using" && self.s.word(j + 1) == name && self.s.word(j + 2) == "="
+        })?;
+        let end = (declared..self.s.sig.len()).find(|&j| self.s.word(j) == ";")?;
+        // an alias that ends in its own name (`using Real = aether::Real;`) names a type, not another alias
+        if self.s.word(end - 1) == name {
+            return None;
+        }
+        let role = self.type_role(declared + 3, end)?;
+        let const_use = (from..to).any(|j| self.s.word(j) == "const");
+        Some(if role == "view_write" && const_use {
+            "view_read"
+        } else {
+            role
+        })
     }
 
     /// The parameter in tokens `[from, to)`: its name, the role its type spells and its type.
@@ -1264,19 +1301,38 @@ impl Parser<'_, '_> {
         if !integer || !is_name(index) || eq + 1 >= init.len() {
             return None;
         }
-        if cond.len() < 3 || cond[0] != index || cond[1] != "<" {
+        if cond.len() < 3 || cond[0] != index {
             return None;
         }
-        let step_range = match step.as_slice() {
-            ["++", i] | [i, "++"] if *i == index => None,
-            [i, "+=", _, ..] if *i == index => Some(self.byte_range(parts[2].0 + 2, parts[2].1)),
+        // `!=` leaves by equality: it is read only for a step of one, in the direction the step goes.
+        let (counts_down, inclusive) = match cond[1] {
+            "<" | "!=" => (false, false),
+            "<=" => (false, true),
+            ">" => (true, false),
+            ">=" => (true, true),
             _ => return None,
         };
+        let (descending, step_range) = match step.as_slice() {
+            ["++", i] | [i, "++"] if *i == index => (false, None),
+            ["--", i] | [i, "--"] if *i == index => (true, None),
+            [i, "+=", _, ..] if *i == index && cond[1] != "!=" => {
+                (false, Some(self.byte_range(parts[2].0 + 2, parts[2].1)))
+            }
+            [i, "-=", _, ..] if *i == index && cond[1] != "!=" => {
+                (true, Some(self.byte_range(parts[2].0 + 2, parts[2].1)))
+            }
+            _ => return None,
+        };
+        if descending != counts_down && cond[1] != "!=" {
+            return None;
+        }
         Some(ForHeader {
             index: index.to_string(),
             start: self.byte_range(parts[0].0 + eq + 1, parts[0].1),
             stop: self.byte_range(parts[1].0 + 2, parts[1].1),
             step: step_range,
+            descending,
+            inclusive,
         })
     }
 

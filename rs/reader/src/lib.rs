@@ -19,6 +19,10 @@ pub struct Signature {
     pub params: Vec<read::Param>,
     /// 1-based line of the opening brace of the body.
     pub line: usize,
+    /// Byte offsets of the body, braces included.
+    pub body: (usize, usize),
+    /// The declared return type is `void`.
+    pub returns_void: bool,
 }
 
 /// The named function definitions of `text`, in source order.
@@ -33,6 +37,8 @@ pub fn signatures(text: &str) -> Vec<Signature> {
             name: f.name,
             params: f.params,
             line: f.body.line,
+            body: (f.body.start, f.body.end),
+            returns_void: f.returns_void,
         })
         .collect()
 }

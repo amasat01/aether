@@ -50,6 +50,12 @@ impl Report {
             "group-nested" => {
                 "a group is declared at the top level of the body, not inside a branch, a loop or a block; declare it as the first statement"
             }
+            "for-range" => {
+                "a range-based `for` is left; write a counted `for (int i = a; i < b; ++i)` with constant limits"
+            }
+            "for-header" => {
+                "a `for` that is not `for (int i = a; i < b; ++i)` (or `<=`, `!=`, or `>` and `>=` counting down; a step by `+=` or `-=`) is left; a loop's trip count must be known when the kernel is read; bound it with a constant and leave early with a break"
+            }
             "while" => "a `while` without `aether::bounded(condition, bound)` is left; state its bound",
             "switch" | "switch-return-and-break" => {
                 "a switch the reader cannot write is left; end every case in `break`, or every case in `return` of a value, with `default` last"
@@ -1005,12 +1011,24 @@ impl Renderer<'_, '_> {
         let text = self.src.text;
         let body = &*f.ctl.body;
         let inner = self.loop_body(body, Level::Loop);
-        let step = h.step.map_or("1", |(a, b)| text[a..b].trim());
+        let step = match (h.step, h.descending) {
+            (None, false) => "1".to_string(),
+            (None, true) => "-1".to_string(),
+            (Some((a, b)), false) => text[a..b].trim().to_string(),
+            (Some((a, b)), true) => format!("-({})", text[a..b].trim()),
+        };
+        // the loop's stop is one past the last value: an inclusive bound moves it one step on
+        let stop = text[h.stop.0..h.stop.1].trim();
+        let stop = match (h.inclusive, h.descending) {
+            (false, _) => stop.to_string(),
+            (true, false) => format!("({stop}) + 1"),
+            (true, true) => format!("({stop}) - 1"),
+        };
         // A macro in the body may use the index by name, so the parameter is always named.
         format!(
             "aether::trace::detail::loop({}, {}, {step}, \"{index}\", {{{}}}, [&]([[maybe_unused]] auto {index}, [[maybe_unused]] auto& loopExit) {{ {inner} }});",
             text[h.start.0..h.start.1].trim(),
-            text[h.stop.0..h.stop.1].trim(),
+            stop,
             self.carried(body),
             index = h.index,
         )

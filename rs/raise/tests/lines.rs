@@ -95,13 +95,13 @@ fn a_kernel_name_that_matches_two_declarations_names_each_of_them() {
 }
 
 #[test]
-fn a_project_alias_that_hides_the_role_is_refused_by_name() {
+fn a_project_alias_of_a_plain_type_is_refused_by_name() {
     let dir = scratch("alias");
     let header = "\
 #pragma once
 #include \"aether/raise/real.h\"
 namespace m {
-using Speed = aether::PerSample<aether::Real>;
+using Speed = double;
 inline void k(Speed v, aether::Mutable<aether::Real> y) { y = v; }
 }
 ";

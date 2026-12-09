@@ -17,6 +17,8 @@ pub(super) enum Form {
     IndexView,
     /// A lookup plane read at a computed index.
     Table,
+    /// A lookup plane of integers read at a computed index.
+    IndexTable,
     /// A vector or matrix per sample, read or written: its shape and whether it is written.
     ElementView(Vec<i64>, bool),
     /// A value per sample, written: the scalar type.
@@ -36,6 +38,7 @@ impl Form {
             | Form::Uniform(_)
             | Form::IndexView
             | Form::Table
+            | Form::IndexTable
             | Form::ElementView(_, false) => 1,
             _ => 2,
         }
@@ -60,7 +63,7 @@ impl Param {
             Form::Axis(None) => format!("aether::Axis<aether::dyn> {name}"),
             Form::PerSample(t) => format!("aether::PerSample<{t}> {name}"),
             Form::Uniform(t) => format!("aether::Uniform<{t}> {name}"),
-            Form::IndexView => format!(
+            Form::IndexView | Form::IndexTable => format!(
                 "const aether::View<const std::int32_t, aether::extents<aether::dyn>> {name}"
             ),
             Form::Table => {
@@ -195,6 +198,7 @@ fn leaf_param(g: &Graph<'_>, node: u32) -> Result<Vec<Param>, Refusal> {
         }
         ("uniform", [], None) => Form::Uniform(scalar_type(g, &ty.dtype)?),
         ("table_read", [], None) if ty.dtype == "f64" => Form::Table,
+        ("table_read", [], Some("index")) if ty.dtype == "int32" => Form::IndexTable,
         // the earlier contents of a written plane are read only to store a component
         ("prior_read", ..) => return Ok(Vec::new()),
         _ => return Err(g.refuse(format!("the {kind} leaf {name} of type {}", ty.dtype))),

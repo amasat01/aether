@@ -35,14 +35,19 @@ def relative(got: np.ndarray, want: np.ndarray) -> float:
     )
 
 
+def gap(what: str, error: HawkError) -> None:
+    """Print the gap line of a construct the path refused, with the refusal sentence as the path states it."""
+    sentence = " ".join(str(error).split("tool_failed:")[-1].split())[:420]
+    print(f"NOT EXPRESSIBLE: {what}: {sentence}")
+    gaps.append(what)
+
+
 def refused(what: str, name: str, entry: str, define: list[str] | None = None):
     """The raised kernel, or ``None`` after printing the gap line with the refusal sentence."""
     try:
         return raise_pilot(name, entry, define)
     except HawkError as error:
-        sentence = " ".join(str(error).split("tool_failed:")[-1].split())[:420]
-        print(f"NOT EXPRESSIBLE: {what}: {sentence}")
-        gaps.append(what)
+        gap(what, error)
         return None
 
 
@@ -140,42 +145,76 @@ def step3() -> None:
 
 
 def step4() -> None:
-    """The loaded degree and order read from the table header, the loops running to the declared maximum."""
-    top = 8
-    count, p, q = SAMPLES // 2, mid_latitudes(SAMPLES // 2), quaternions(SAMPLES // 2)
-    c, s = ref.coefficient_table(top, RNG)
-    turn = ref.rotation_matrices(q)
-    kernel = refused(
-        "a degree known only at run time, masked loop to the declared maximum",
-        "harmonicGravityLoaded",
-        "entry.cpp",
-        [f"PILOT_MAX_DEGREE={top}"],
-    )
-    if kernel is None:
-        return
-    body = np.einsum("nji,nj->ni", turn, p)
-    for degree, order in ((8, 8), (5, 3), (2, 2), (0, 0)):
-        got = np.zeros((3, count))
-        kernel(
-            position=columns(p),
-            centre=np.zeros((3, count)),
-            attitude=columns(q),
-            header=np.array([degree, order], dtype=np.int32),
-            coefficients=ref.pack(c, s),
-            mu=MU,
-            radius=RADIUS,
-            acceleration=got,
+    """The loaded degree and order read from the table header, by the masked loops and by the early-exit loops."""
+    cases = ((8, 8), (5, 3), (2, 2), (0, 0))
+    for top in (8, 70):
+        count, p, q = (
+            SAMPLES // 2,
+            mid_latitudes(SAMPLES // 2),
+            quaternions(SAMPLES // 2),
         )
-        want = np.einsum(
-            "nij,nj->ni",
-            turn,
-            ref.harmonic_acceleration(body, c, s, MU, RADIUS, degree, order),
-        )
-        leg(
-            f"step 4 loaded degree {degree} order {order} (declared {top}) against the spherical sum in NumPy",
-            relative(got.T, want),
-            1e-12,
-        )
+        c, s = ref.coefficient_table(top, RNG)
+        turn = ref.rotation_matrices(q)
+        body = np.einsum("nji,nj->ni", turn, p)
+        kernels = {
+            form: refused(
+                f"a degree known only at run time, {what}, declared maximum {top}",
+                name,
+                "entry.cpp",
+                [f"PILOT_MAX_DEGREE={top}"],
+            )
+            for form, name, what in (
+                (
+                    "masked",
+                    "harmonicGravityLoaded",
+                    "masked loops to the declared maximum",
+                ),
+                ("bounded", "harmonicGravityBounded", "loops that leave early"),
+            )
+        }
+        for degree, order in cases + (((top, top),) if top > 8 else ()):
+            ran = {}
+            for form, kernel in kernels.items():
+                if kernel is None:
+                    continue
+                got = np.zeros((3, count))
+                try:
+                    kernel(
+                        position=columns(p),
+                        centre=np.zeros((3, count)),
+                        attitude=columns(q),
+                        header=np.array([degree, order], dtype=np.int32),
+                        coefficients=ref.pack(c, s),
+                        mu=MU,
+                        radius=RADIUS,
+                        acceleration=got,
+                    )
+                except HawkError as error:
+                    # The native build of the kernel is refused when its compile outgrows the build's memory cap.
+                    gap(
+                        f"the {form} kernel built and run, declared maximum {top}",
+                        error,
+                    )
+                    kernels[form] = None
+                    continue
+                ran[form] = got
+                want = np.einsum(
+                    "nij,nj->ni",
+                    turn,
+                    ref.harmonic_acceleration(body, c, s, MU, RADIUS, degree, order),
+                )
+                leg(
+                    f"step 4 {form} loaded degree {degree} order {order} (declared {top}) against the spherical sum in NumPy",
+                    relative(got.T, want),
+                    1e-12,
+                )
+            if len(ran) == 2:
+                # Each form is within 1e-12 of the reference, so the two are within the sum of the bounds.
+                leg(
+                    f"step 4 masked against bounded, loaded degree {degree} order {order} (declared {top})",
+                    relative(ran["bounded"].T, ran["masked"].T),
+                    2e-12,
+                )
 
 
 def zonal(name: str, what: str) -> None:
@@ -205,10 +244,6 @@ def step5() -> None:
     """The accumulation into a shared acceleration plane and the early-out of a finished sample."""
     for name, what in (
         (
-            "j2GravityAdded",
-            "an acceleration vector added to a plane other models write (`plane[i] += vector`)",
-        ),
-        (
             "j2GravityAddedByComponent",
             "an acceleration plane read and written by component (`plane[i].at(k) = plane[i].eval<k>() + x`)",
         ),
@@ -218,6 +253,23 @@ def step5() -> None:
         ),
     ):
         refused(what, name, f"probes/{name}.cpp")
+    added = raise_pilot("j2GravityAdded", "probes/j2GravityAdded.cpp")
+    p = positions(SAMPLES)
+    before = np.random.default_rng(7).normal(size=(3, SAMPLES))
+    got = before.copy()
+    added(
+        position=columns(p),
+        centre=np.zeros((3, SAMPLES)),
+        mu=MU,
+        radius=RADIUS,
+        j2=J2,
+        acceleration=got,
+    )
+    leg(
+        "step 5 the J2 acceleration added on top of a plane other models wrote, against the plane plus the closed form in NumPy",
+        relative(got.T, before.T + ref.j2_acceleration(p, MU, RADIUS, J2)),
+        2 * 64 * 2.0**-53,
+    )
     kernel = refused(
         "a finished sample skipping the model through a per-sample flag plane",
         "j2GravityUnlessFinished",
@@ -246,10 +298,13 @@ def step5() -> None:
             ),
             2 * 64 * 2.0**-53,
         )
-    refused(
-        "a traced integer times a plain integer, converted to a real",
-        "integerArithmetic",
-        "probes/integerArithmetic.cpp",
+    arithmetic = raise_pilot("integerArithmetic", "probes/integerArithmetic.cpp")
+    got = np.zeros(SAMPLES)
+    arithmetic(header=np.array([5, 3], dtype=np.int32), out=got)
+    leg(
+        "step 5 a traced integer times a plain integer, converted to a real, against the integer product in NumPy",
+        float(np.max(np.abs(got - 2 * 5))),
+        0.0,
     )
 
 
@@ -277,10 +332,9 @@ def main() -> int:
         "zonalByWhile",
         "a zonal series with its degree read at run time, a `while (aether::bounded(...))` on a traced integer",
     )
-    refused(
-        "a `for` whose bound is written `<=` (`for (int n = 1; n <= 8; ++n)`)",
+    zonal(
         "zonalByInclusiveFor",
-        "probes/zonalByInclusiveFor.cpp",
+        "a zonal series with its degree read at run time, a `for` written `<=` with a break on the traced degree",
     )
     refused(
         "a `for` whose trip count is the traced degree itself",

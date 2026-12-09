@@ -149,6 +149,9 @@ inline rx_node makeNew(const char* cls, const std::string& params,
     return out;
 }
 
+/** @brief The node of a value that has not been set. */
+constexpr rx_node kNone = 0xffffffffu;
+
 /** @brief An operation whose result type the IR infers; `literal` is the text
  * of its literal field.
  */
@@ -173,8 +176,6 @@ inline std::string literalText(double x)
         text += ".0";
     return text;
 }
-
-constexpr rx_node kNone = 0xffffffffu;
 
 /** @brief A traced boolean: the node of a comparison. */
 struct Bool {
@@ -237,6 +238,8 @@ inline rx_node Var::priorNode() const
     return kNone;
 }
 
+class Int;
+
 /** @brief A traced real value. */
 class Real : public Var {
 public:
@@ -255,6 +258,50 @@ public:
         : Var(node, "f64")
     {
     }
+    /** @brief The real value of an integer, as `Real(i)` converts in the
+     * normal arm. */
+    explicit Real(const Int& i);
+    Real(const Real&) = default;
+    /** @brief Assignment takes the value only: the plane a written parameter
+     * starts from stays with the variable. */
+    Real& operator=(const Real& other)
+    {
+        Var::operator=(other);
+        return *this;
+    }
+    /** @brief Names the plane this written parameter holds before the kernel
+     * runs, which `+=` and `-=` read when the kernel has stored nothing yet. */
+    void startsFrom(std::string plane) { plane_ = std::move(plane); }
+    /** @brief `plane += v`: the plane's value so far plus `v`. */
+    Real& operator+=(const Real& v)
+    {
+        rebind(makeOp("add", { soFar(), v.node() }));
+        return *this;
+    }
+    /** @brief `plane -= v`: the plane's value so far less `v`. */
+    Real& operator-=(const Real& v)
+    {
+        rebind(makeOp("sub", { soFar(), v.node() }));
+        return *this;
+    }
+
+private:
+    /** @brief The value stored so far, else the plane's value before the
+     * launch. */
+    rx_node soFar() const
+    {
+        if (node() != kNone)
+            return node();
+        if (plane_.empty()) {
+            std::fprintf(stderr,
+                "raise: a value is updated with += or -= before it was "
+                "assigned; assign it first\n");
+            std::exit(4);
+        }
+        return makeNode("Leaf", "f64", { },
+            leafFields("prior_read", "mutable", plane_));
+    }
+    std::string plane_;
 };
 
 /** @brief A traced integer value: a kernel integer that changes with the data.
@@ -280,6 +327,22 @@ public:
 inline Int operator+(const Int& a, const Int& b)
 {
     return Int(makeOp("add", { a.node(), b.node() }));
+}
+inline Int operator-(const Int& a, const Int& b)
+{
+    return Int(makeOp("sub", { a.node(), b.node() }));
+}
+inline Int operator*(const Int& a, const Int& b)
+{
+    return Int(makeOp("mul", { a.node(), b.node() }));
+}
+inline Int operator-(const Int& a)
+{
+    return Int(makeOp("neg", { a.node() }));
+}
+inline Real::Real(const Int& i)
+    : Var(makeOp("cast", { i.node() }, "'f64'"), "f64")
+{
 }
 
 /**
@@ -461,29 +524,52 @@ public:
     }
     void check(const char* where) const
     {
+        refuse(where, " assigns a plain variable (not a traced value) under a traced condition; make it a traced "
+                      "value (aether::Int, aether::Real)");
+    }
+    /** @brief Stops the raise when a plain byte of the enclosing frames has
+     * changed since the guard was made; `where` and `advice` make the message.
+     */
+    void refuse(const char* where, const char* advice) const
+    {
         if (bytes_.empty())
             return;
-        std::vector<char> exempt(bytes_.size(), 0);
+        const std::vector<char> exempt = tracedBytes();
+        for (std::size_t i = 0; i < bytes_.size(); ++i) {
+            if (exempt[i] || low_[i] == bytes_[i])
+                continue;
+            std::fprintf(stderr, "raise: %s%s\n", where, advice);
+            std::exit(3);
+        }
+    }
+    /** @brief Puts back every plain byte of the enclosing frames that has
+     * changed since the guard was made: a run that must leave no trace of
+     * itself (the discovery run of a loop) calls it. */
+    void undo() const
+    {
+        if (bytes_.empty())
+            return;
+        const std::vector<char> exempt = tracedBytes();
+        char* frames                   = const_cast<char*>(low_);
+        for (std::size_t i = 0; i < bytes_.size(); ++i)
+            if (!exempt[i])
+                frames[i] = bytes_[i];
+    }
+
+private:
+    /** @brief One flag per saved byte: the byte belongs to a traced variable,
+     * which the tape restores itself. */
+    std::vector<char> tracedBytes() const
+    {
+        std::vector<char> traced(bytes_.size(), 0);
         for (const Var* v : tape().live) {
             const char* at = reinterpret_cast<const char*>(v);
             if (at < low_ || at >= high_)
                 continue;
-            std::fill_n(exempt.begin() + (at - low_), sizeof(Var), 1);
+            std::fill_n(traced.begin() + (at - low_), sizeof(Var), 1);
         }
-        for (std::size_t i = 0; i < bytes_.size(); ++i) {
-            if (exempt[i] || low_[i] == bytes_[i])
-                continue;
-            std::fprintf(stderr,
-                "raise: %s assigns a plain variable (not a traced value) under "
-                "a "
-                "traced condition; make it a traced value (aether::Int, "
-                "aether::Real)\n",
-                where);
-            std::exit(3);
-        }
+        return traced;
     }
-
-private:
     const char* low_;
     const char* high_;
     std::vector<char> bytes_;
@@ -549,6 +635,18 @@ auto choose(C&& condition, Then&& then, Else&& otherwise)
     if (condition)
         return then();
     return otherwise();
+}
+
+/** @brief A choice between two plain real numbers on a traced condition: the
+ * select of the two constants. */
+template<class Then, class Else>
+    requires(std::is_floating_point_v<std::invoke_result_t<Then&>>
+        && std::is_floating_point_v<std::invoke_result_t<Else&>>)
+Real choose(Bool condition, Then&& then, Else&& otherwise)
+{
+    return Real(makeNode("Select", "f64", { },
+        { condition.node, Real(then()).node(), Real(otherwise()).node() },
+        "()"));
 }
 
 /**
@@ -659,7 +757,12 @@ __attribute__((noinline)) void loop(long start, long stop, long step,
 {
     auto& t                  = tape();
     const int depth          = t.loopDepth++;
-    const long trip          = (stop - start + step - 1) / step;
+    const long trip          = step > 0 ? (stop - start + step - 1) / step
+                                        : (start - stop - step - 1) / -step;
+    if (trip <= 0) { // a loop that never runs: its body is not even tried
+        --t.loopDepth;
+        return;
+    }
     const std::string bounds = "(" + std::to_string(start) + ", "
         + std::to_string(start + (trip - 1) * step) + ")";
     const rx_node index = makeNode("LoopIndex", "i32", { },
@@ -674,8 +777,15 @@ __attribute__((noinline)) void loop(long start, long stop, long step,
     const bool outerDiscovering = std::exchange(t.discovering, true);
     body(Index{ index, start, &readPlain, false }, discovery);
     t.discovering = outerDiscovering;
-    if (!readPlain)
-        guard.check("a loop body");
+    // A loop that runs once per turn (it read its index as a plain integer) is run afresh below, so the
+    // trial run must leave the plain variables of the enclosing frames as they were; one that is recorded
+    // runs its body once more and cannot carry a plain variable from turn to turn.
+    if (readPlain)
+        guard.undo();
+    else
+        guard.refuse("a recorded loop",
+            " cannot carry a plain variable from one turn to the next; make it a traced value (aether::Real, "
+            "aether::Int) or read the loop index in the body, which runs the loop once per turn");
     const auto after = snapshot();
     restore(before);
     const bool stores = t.sinks.size() > sinksBefore;
@@ -685,7 +795,7 @@ __attribute__((noinline)) void loop(long start, long stop, long step,
         Exit unrolled;
         unrolled.pass = Pass::Unroll;
         ++t.unrolledDepth;
-        for (long at = start; at < stop; at += step)
+        for (long at = start; step > 0 ? at < stop : at > stop; at += step)
             body(Index{ index, at, &readPlain, true }, unrolled);
         --t.unrolledDepth;
         --t.loopDepth;

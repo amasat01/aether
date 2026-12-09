@@ -28,6 +28,7 @@
 #include "aether/raise/item.h"
 #include "aether/raise/real.h"
 #include "aether/view/Edge.h"
+#include "aether/view/Filter.h"
 
 namespace aether {
 
@@ -193,7 +194,9 @@ struct ViewPlane {
             refuse(4,
                 "plane " + name
                     + " is written (not a const view) and the kernel " + what
-                    + " it");
+                    + " it; a written plane is read back only by `+=` and "
+                      "`-=`, so keep a value the kernel needs again in a "
+                      "local variable");
     }
 
     /** @brief The read leaf of the plane at the sample being traced. */
@@ -301,16 +304,11 @@ struct ViewPlane {
         value.rebind(node);
     }
 
-    /** @brief The value written so far, for `+=` and `-=`. */
-    rx_node written() const
+    /** @brief The value written so far, for `+=` and `-=`: the plane's value
+     * before the launch when the kernel has stored nothing yet. */
+    rx_node written()
     {
-        if (value.node() == kNone)
-            refuse(4,
-                "plane " + name
-                    + " is updated with += or -= before it was assigned in "
-                      "this kernel; assign "
-                      "it first");
-        return value.node();
+        return value.node() == kNone ? value.priorNode() : value.node();
     }
 
     /** @brief Component `index` of the vector element set to `node`. */
@@ -423,6 +421,18 @@ struct ViewPlane {
         return makeNode("At", dtype, { tableLeaf(), index },
             std::string("(('kind', 'at'), ('literal', None), ('edge', '") + edge
                 + "'))");
+    }
+
+    /** @brief The read at the real coordinate `x` under `filter` and `edge`:
+     * the node the IR core writes the sampled read as. */
+    rx_node sampled(rx_node x, const char* filter, const char* edge)
+    {
+        const rx_node read = makeNode("Sample", dtype, { tableLeaf(), x },
+            std::string("(('kind', 'sample'), ('literal', None), ('filter', '")
+                + filter + "'), ('edge', '" + edge + "'), ('hardware', False))");
+        rx_node written = 0;
+        check(rw_sample_expand(tape().ctx, read, &written), "sample");
+        return written;
     }
 
     /** @brief The extent of axis `axis` of the plane as a table. */
@@ -608,6 +618,30 @@ public:
         plane_.storeOwn(trace::makeOp("sub", { plane_.written(), v.node() }));
         return *this;
     }
+    /** @brief `view[i] += item`: the whole element of a vector view. */
+    template<class I>
+        requires(std::remove_const_t<V>::element_extents::Rank > 1)
+        && (std::is_same_v<I,
+            trace::planes::ElementItem<
+                typename std::remove_const_t<V>::element_extents>>)
+    SampleRef& operator+=(const I& item)
+    {
+        plane_.storeElement(
+            trace::makeOp("add", { plane_.written(), item.node() }));
+        return *this;
+    }
+    /** @brief `view[i] -= item`: the whole element of a vector view. */
+    template<class I>
+        requires(std::remove_const_t<V>::element_extents::Rank > 1)
+        && (std::is_same_v<I,
+            trace::planes::ElementItem<
+                typename std::remove_const_t<V>::element_extents>>)
+    SampleRef& operator-=(const I& item)
+    {
+        plane_.storeElement(
+            trace::makeOp("sub", { plane_.written(), item.node() }));
+        return *this;
+    }
 
 private:
     static constexpr rx_node kNoneNode() { return trace::kNone; }
@@ -650,6 +684,15 @@ public:
     {
         return Value(plane_->valueOf(
             plane_->gather(k.node(), trace::planes::edgeName(rule))));
+    }
+    /** @brief The element at the real coordinate `x` under the filter `how`
+     * and the edge rule `rule`, read as a table. */
+    Value sample(const Real& x, filter::Rule how,
+        std::size_t (*rule)(int, std::size_t)) const
+    {
+        return Value(plane_->valueOf(plane_->sampled(x.node(),
+            how == filter::nearest ? "nearest" : "linear",
+            trace::planes::edgeName(rule))));
     }
     /** @brief The extent of mode `i` of the plane as a table; a mode of the
      * element itself is not an axis and is refused. */
