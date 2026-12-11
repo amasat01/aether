@@ -14,6 +14,8 @@ pub struct LoopScope {
     saved_indent: String,
     /// The first slot the scope appended.
     pub base: usize,
+    /// The first line of the scope's body: the declarations from there on are local to it.
+    first_line: usize,
     /// The handles of the nodes the scope appended, removed on close.
     added: Vec<u32>,
 }
@@ -93,12 +95,15 @@ impl Frame<'_> {
         Ok(LoopScope {
             saved_indent,
             base,
+            first_line: self.buf.lines.len(),
             added,
         })
     }
 
-    /// Closes a loop's scope: what it named does not outlive it.
+    /// Closes a loop's scope: what it named does not outlive it, nor do the items it held, which the closing brace ends (a
+    /// later read of the same text declares its own).
     pub(crate) fn close_loop(&mut self, scope: LoopScope) {
+        self.buf.decls.retain(|d| d.line < scope.first_line);
         for h in &scope.added {
             self.slot.remove(h);
         }
