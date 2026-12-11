@@ -107,9 +107,15 @@ static inline void finish_lanes(const HostMask& m, const HAWK_LANE_T* lanes,
 
 }  // namespace hawk_abi
 "####;
-/// The statement that tells the compiler loop iterations are independent.
+/// The statement that asks the compiler to vectorize a loop whose iterations are independent.
+///
+/// Clang's `vectorize(enable)` asks for vectorization and leaves the legality check to the compiler. The stronger
+/// `vectorize(assume_safety)` is not used: it removes every memory dependence from the check, including the one through
+/// a stack object that a loop body declares and every iteration reuses at one address (an item written at an index only
+/// known at run time). The vectorizer then keeps one store and one load of that object for a whole vector of iterations
+/// and every lane reads the last lane's value.
 pub const INDEPENDENT_ITERATIONS: &str = r####"#if defined(__clang__)
-#pragma clang loop vectorize(assume_safety)
+#pragma clang loop vectorize(enable)
 #elif defined(__GNUC__)
 #pragma GCC ivdep
 #endif"####;
@@ -250,11 +256,12 @@ pub const LOOP_PRELUDE: &str = r####"#ifndef HAWK_HOST_INTERCHANGE
 pub const COPY_IN_NO_UNROLL: &str = r####"#if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC unroll 1
 #endif"####;
-/// The statement that sets the trip loop's iteration hint.
+/// The statement that sets the trip loop's iteration hint; it asks for vectorization the way
+/// [`INDEPENDENT_ITERATIONS`] does and for the same reason.
 pub const TRIP_ITERATIONS: &str = r####"#if defined(__clang__) && defined(__aarch64__)
-#pragma clang loop vectorize(assume_safety) interleave_count(4)
+#pragma clang loop vectorize(enable) interleave_count(4)
 #elif defined(__clang__)
-#pragma clang loop vectorize(assume_safety)
+#pragma clang loop vectorize(enable)
 #elif defined(__GNUC__)
 #pragma GCC ivdep
 #endif"####;

@@ -226,7 +226,8 @@ gate-lint: gate-venv gate-need-cxx
 	tests/c_core/check_c99.sh
 	$(gate_py) -m pytest -q -p no:cacheprovider tools/nvrtc/test_header_check.py $(PYTEST_ARGS)
 
-# The CPP_MODE suite, debug on and off, warnings as errors, through the manifest gate
+# The CPP_MODE suite, debug on and off, warnings as errors, through the manifest gate; an installed aether hands
+# a consumer none of its own build flags
 gate-cpp: gate-need-cxx gate-need-raptor
 	for dbg in $(gate_debug); do
 	  $(gate_sub) builddir=$(GATE_DIR)/cpp-$$dbg cpp=ON debug=$$dbg facts_dir=$(call gate_facts,cpu) build test
@@ -235,6 +236,7 @@ gate-cpp: gate-need-cxx gate-need-raptor
 	for s in bandchain_typing_rejected constview_no_assign device_umbrella_hostfree texture_write_rejected; do
 	  AETHER_FACTS_DIR=$(call gate_facts,cpu) tests/compile_fail/check_$$s.sh || exit 1
 	done
+	AETHER_FACTS_DIR=$(call gate_facts,cpu) tests/packaging/check_consumer_flags.sh
 
 # The same suite under ASan and UBSan, with the non-vacuity checks
 gate-sanitize: gate-need-cxx gate-need-raptor

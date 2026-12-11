@@ -267,6 +267,9 @@ fn check_unit(unit: &Unit) -> Result<(), Refusal> {
     if unit.scalar == Scalar::Banded {
         return Err(nib("the C target does not write the banded mode"));
     }
+    if matches!(unit.form, Form::Once) {
+        return Err(nib("a stage that stores a per-run value once: the C unit hands its rows to the caller to fold, so commit the value in the caller after the fold, or write it per sample"));
+    }
     if !matches!(unit.form, Form::Plain) {
         return Err(nib("the C target writes a plain loop over samples only"));
     }

@@ -6,7 +6,7 @@
 use super::prologue::{self, Geometry};
 use super::text::*;
 use crate::body::frame::needs::Need;
-use crate::contract::types::{SinkPolicy, Target, Unit};
+use crate::contract::types::{Form, SinkPolicy, Target, Unit};
 use crate::ir::analysis as an;
 use crate::ir::door::RxCtx;
 use crate::kind::ZEROED_PLANE;
@@ -49,6 +49,9 @@ fn arms_of(banded: bool) -> Arms {
 
 /// Refuses the forms of the call the device arm does not write yet, by name.
 fn refuse_unwritten(unit: &Unit) -> Result<(), Refusal> {
+    if matches!(unit.form, Form::Once) {
+        return Err(nib("a stage that stores a per-run value once: the device arm does not write its one-thread launch after the fold yet, so run the kernel on the host"));
+    }
     // a unit with a single step the entry does not write as two paths (a caller's body, a segment,
     // a compensated kind)
     let two_path = unit.one_step.is_some() && two_path::step_of(unit).is_none();

@@ -290,6 +290,7 @@ impl Wire for Form {
         match self {
             Form::Plain => Json::Str("Plain".into()),
             Form::WarpStage => Json::Str("WarpStage".into()),
+            Form::Once => Json::Str("Once".into()),
             Form::Fused(lanes) => tag("Fused", lanes.write()),
             Form::TeamStage(stage) => tag("TeamStage", stage.write()),
         }
@@ -298,6 +299,7 @@ impl Wire for Form {
         match j {
             Json::Str(s) if s == "Plain" => Ok(Form::Plain),
             Json::Str(s) if s == "WarpStage" => Ok(Form::WarpStage),
+            Json::Str(s) if s == "Once" => Ok(Form::Once),
             other => match tagged(other, "form")? {
                 ("TeamStage", body) => Ok(Form::TeamStage(Wire::read(body, "form")?)),
                 ("Fused", lanes) => Ok(Form::Fused(Wire::read(lanes, "form")?)),
@@ -636,6 +638,7 @@ mod tests {
             unit(Form::Plain, Some(walk)),
             unit(Form::TeamStage(stage), None),
             unit(fused, None),
+            unit(Form::Once, None),
         ] {
             assert_eq!(Unit::from_json(&u.to_json()), Ok(u));
         }

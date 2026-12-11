@@ -375,6 +375,8 @@ pub enum Form {
     Fused(Vec<FusedLane>),
     /// A warp stage: its body is always supplied by the caller.
     WarpStage,
+    /// A stage that runs once per run: the body of its sinks, over no samples.
+    Once,
 }
 
 /// The build's numbers for the shape of the written body.

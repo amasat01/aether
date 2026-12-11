@@ -139,12 +139,14 @@ endif()
 find_package(OpenMP REQUIRED)
 message(STATUS "> Found OpenMP")
 
-# Compile/link flags for CUDA/C++
+# Flags of aether's OWN build (its tests and benchmarks): warnings, optimisation, target ISA. They reach those targets
+# through $<BUILD_INTERFACE:> on the aether target below and never leave the build tree: the installed target carries only
+# what the headers require of a consumer, and the final consumer chooses its own CPU target.
 if(NOT DEFINED AETHER_MARCH)
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "(x86_64|AMD64)")
     # x86-64 target ISA: -DAETHER_MARCH wins, then $AETHER_MARCH, then x86-64-v3 when $CI is set (CI builds feed
     # wheels, artifacts and caches that must run elsewhere), else native (a build that stays on this machine).
-    # Other processors get no -march. The same rule is in eagle/python/CMakeLists.txt.
+    # Other processors get no -march. The same rule is in eagle/CMakeLists.txt.
     if(DEFINED ENV{AETHER_MARCH})
       set(AETHER_MARCH "$ENV{AETHER_MARCH}")
     elseif(DEFINED ENV{CI})
@@ -168,11 +170,11 @@ endif()
 list(APPEND AETHER_COMMON_FLAGS -Wall -Wextra -O3 ${AETHER_MARCH_FLAGS} -ftemplate-backtrace-limit=100)
 # CUDA only flags
 if(NOT AETHER_CPP_MODE)
-  list(APPEND AETHER_CUDA_FLAGS ${AETHER_COMMON_FLAGS} ${OpenMP_CXX_FLAGS} -Wno-deprecated-gpu-targets)
+  list(APPEND AETHER_CUDA_FLAGS ${AETHER_COMMON_FLAGS} -Wno-deprecated-gpu-targets)
 endif()
 
 # C++ >= 23 is required (host side; device TUs are capped at C++20, see above)
-list(APPEND AETHER_CXX_FLAGS ${AETHER_COMMON_FLAGS} ${OpenMP_CXX_FLAGS} -Wpedantic)
+list(APPEND AETHER_CXX_FLAGS ${AETHER_COMMON_FLAGS} -Wpedantic)
 
 # Treat warnings as errors - for CI pipeline
 if (AETHER_WARN_AS_ERR)
@@ -220,14 +222,14 @@ target_include_directories(${AETHER_LIB} INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
-target_link_libraries(${AETHER_LIB} INTERFACE ${OpenMP_CXX_LIBRARIES})
-# Common options
+# What the headers require of a consumer: OpenMP (the imported target brings the CXX compile and link flags; it does not
+# cover the CUDA language, so nvcc gets the flag itself), the language standard and the definitions.
+target_link_libraries(${AETHER_LIB} INTERFACE OpenMP::OpenMP_CXX)
 target_compile_features(${AETHER_LIB} INTERFACE cxx_std_23)
 target_compile_definitions(${AETHER_LIB} INTERFACE ${AETHER_DEFINES})
+# aether's own build flags: its tests and benchmarks only
 target_compile_options(${AETHER_LIB} INTERFACE
-  "$<$<COMPILE_LANGUAGE:CXX>:${AETHER_CXX_FLAGS}>")
-target_link_options(${AETHER_LIB} INTERFACE
-  "$<$<COMPILE_LANGUAGE:CXX>:${AETHER_CXX_FLAGS}>")
+  "$<BUILD_INTERFACE:$<$<COMPILE_LANGUAGE:CXX>:${AETHER_CXX_FLAGS}>>")
 # CUDA-only options
 if (NOT AETHER_CPP_MODE)
   # The CUDA headers aether includes (vector_types.h, cuda_runtime.h) must also
@@ -236,9 +238,10 @@ if (NOT AETHER_CPP_MODE)
   find_package(CUDAToolkit REQUIRED)
   target_link_libraries(${AETHER_LIB} INTERFACE CUDA::toolkit)
   target_compile_options(${AETHER_LIB} INTERFACE
-    "$<$<COMPILE_LANGUAGE:CUDA>:${AETHER_CUDA_FLAGS}>")
+    "$<$<COMPILE_LANGUAGE:CUDA>:${OpenMP_CXX_FLAGS}>"
+    "$<BUILD_INTERFACE:$<$<COMPILE_LANGUAGE:CUDA>:${AETHER_CUDA_FLAGS}>>")
   target_link_options(${AETHER_LIB} INTERFACE
-    "$<$<COMPILE_LANGUAGE:CUDA>:${AETHER_CUDA_FLAGS}>")
+    "$<$<COMPILE_LANGUAGE:CUDA>:${OpenMP_CXX_FLAGS}>")
 endif()
 ###########################
 

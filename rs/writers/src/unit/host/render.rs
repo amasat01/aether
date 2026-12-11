@@ -497,6 +497,12 @@ fn entry_lines(
     if crate::unit::group::of(ctx, walk, input.unit)?.is_some() {
         return Ok(vec![input.body.clone()]);
     }
+    if matches!(input.unit.form, Form::Once) {
+        // A run-wide value has no sample: the entry's range arguments go unused and the body is the whole entry. The expression
+        // library reads every value at a sample position, and a run-wide value is the same at each, so the first stands for all.
+        let frame = "    (void)nSamples;\n    (void)base;\n    (void)count;\n    const aether::SampleIndex i = aether::SampleIndex::make(0);\n    (void)i;";
+        return Ok(vec![frame.to_string(), input.body.clone()]);
+    }
     let runs = &input.needs.runs;
     let (prologue, epilogue) = loop_frame(&shape.lane, &shape.active, &shape.segment, shape.boxed)?;
     if shape.two_path {
