@@ -180,14 +180,6 @@ extern "C" {
         count: *mut usize,
         changed: *mut c_int,
     ) -> c_int;
-    /// The companion planes of the walk, as the door reports them.
-    pub fn rw_ir_companions(
-        ctx: *mut RxCtx,
-        walk: u32,
-        buf: *mut u32,
-        cap: usize,
-        n: *mut usize,
-    ) -> c_int;
 }
 
 /// The refusal a non-OK status stands for: the reason is the text the context holds.
@@ -486,19 +478,9 @@ pub fn param_plane(ctx: impl Into<CtxPtr>, walk: u32, name: &str) -> Result<bool
         rw_ir_param_plane(ctx, walk, n.as_ptr(), o)
     })
 }
-/// The companion pairs of the walk: (plane, its correction plane).
+/// The companion pairs of the walk: (the correction plane, the plane it corrects), as the IR states them.
 pub fn companions(ctx: impl Into<CtxPtr>, walk: u32) -> Result<Vec<(String, String)>, Refusal> {
-    let ctx = ctx.into().raw();
-    let sinks: Vec<u32> = list(ctx, "companions", |b, c, n| unsafe {
-        rw_ir_companions(ctx, walk, b, c, n)
-    })?;
-    sinks
-        .iter()
-        .map(|&sink| {
-            let name = name_of(ctx, sink)?;
-            Ok((runtime_names::companion_of(&name), name))
-        })
-        .collect()
+    crate::ir::door::walk_accum_companions(ctx, walk)
 }
 
 /// The key run of a sink: its form, or none when keys are not proven to run.

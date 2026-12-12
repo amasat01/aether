@@ -255,7 +255,7 @@ impl Plan {
                 }
             }
             for sink in door::field_refs(f.ctx(), lp, "body_sinks")?.unwrap_or_default() {
-                let Some(links) = accumulate_links(f, sink)? else {
+                let Some(links) = accumulate_links(f.ctx(), sink)? else {
                     continue;
                 };
                 let mut node = door::operands(f.ctx(), sink)?[0];
@@ -442,8 +442,10 @@ impl Plan {
 
 /// The (key, element) links of a loop-body sink that accumulates per iteration, or none for any
 /// other sink.
-pub(crate) fn accumulate_links(f: &Frame, sink: u32) -> Result<Option<Vec<(u32, u32)>>, Refusal> {
-    let ctx = f.ctx();
+pub(crate) fn accumulate_links(
+    ctx: *mut RxCtx,
+    sink: u32,
+) -> Result<Option<Vec<(u32, u32)>>, Refusal> {
     if !door::class_is(ctx, sink, "Assign")? || door::operands(ctx, sink)?.len() != 1 {
         return Ok(None);
     }
@@ -457,7 +459,7 @@ pub(crate) fn accumulate_links(f: &Frame, sink: u32) -> Result<Option<Vec<(u32, 
     if links.is_empty() || !door::class_is(ctx, node, "Op")? {
         return Ok(None);
     }
-    let slots = match OpKind::of(f.ctx(), node)? {
+    let slots = match OpKind::of(ctx, node)? {
         OpKind::Splat | OpKind::Vec => door::operands(ctx, node)?,
         _ => return Ok(None),
     };
@@ -489,7 +491,7 @@ pub(crate) fn body_sinks(f: &mut Frame, lp: u32) -> Result<(), Refusal> {
             crate::body::team::store_in_loop(f, sink)?;
             continue;
         }
-        let Some(links) = accumulate_links(f, sink)? else {
+        let Some(links) = accumulate_links(f.ctx(), sink)? else {
             return Err(nib(
                 "a loop body sink that is not a per-iteration accumulate",
             ));

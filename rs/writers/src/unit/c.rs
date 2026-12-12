@@ -539,15 +539,9 @@ impl Writer {
             "At" => self.at(ctx, h, &place, &shape, slots)?,
             "Assign" if within.is_none() => return self.assign(ctx, h, &shape, slots),
             "Finish" if within.is_none() => return self.finish(ctx, h),
-            "Update" if within.is_none() => return self.update(ctx, h, slots),
-            "Update" => return self.update_in_loop(ctx, h, slots),
-            "Assign" => {
-                return Err(nib(
-                    "the C target writes no store into a plane inside a loop body: that store commits the element a loop reads at a run-time \
-                     index (a vector read by the loop index), which needs element reads and adds at a run-time index; \
-                     carry the value in a loop variable and assign it after the loop",
-                ))
-            }
+            "Update" if within.is_none() => return self.update(ctx, walk, h, slots),
+            "Update" => return self.update_in_loop(ctx, walk, h, slots),
+            "Assign" => return self.assign_in_loop(ctx, h, slots),
             "SampleSum" if within.is_none() => return self.sample_sum(ctx, walk, h, slots),
             "Loop" => return self.lp(ctx, walk, unit, h, &place),
             "Dispatch" | "PredicatedDispatch" | "AutoDispatch" | "SegmentedDispatch" => {
@@ -777,6 +771,11 @@ impl Writer {
                 .get(at)
                 .cloned()
                 .ok_or_else(|| nib("a component past the vector's end"))?]
+        } else if matches!(
+            kind,
+            OpKind::ComponentAt | OpKind::SetComponentAt | OpKind::AddAt
+        ) {
+            self.element_at(ctx, h, kind, &refs, place)?
         } else {
             self.spell(kind, &refs, width(shape))?
         };
@@ -1447,6 +1446,86 @@ impl Writer {
         })
     }
 
+    /// One element of a value read, replaced or increased at an index known only at run time (`component_at`, `set_component_at`,
+    /// `add_at`). The value is held as one expression per component, so each component is selected by comparing the index with its
+    /// own position: a read picks the component whose position the index names (an index past the end reads the last one), and a
+    /// replacement or an increase rewrites that component and keeps the others. No array is declared and no access can leave the
+    /// value, which keeps the unit free of run-time bounds to check.
+    fn element_at(
+        &mut self,
+        ctx: *mut RxCtx,
+        h: u32,
+        kind: OpKind,
+        args: &[&Value],
+        place: &Place,
+    ) -> Result<Vec<String>, Refusal> {
+        let source = door::operands(ctx, h)?
+            .first()
+            .copied()
+            .ok_or_else(|| nib("an element access of no value"))?;
+        let shape = door::ttype_of(ctx, source)?.shape;
+        let extra = usize::from(kind != OpKind::ComponentAt);
+        let ([held, rest @ ..], true) = (args, args.len() == 1 + shape.len() + extra) else {
+            return Err(nib(
+                "an element access at a run-time index that does not give one index per axis of the value",
+            ));
+        };
+        if held.truth || rest.iter().any(|v| v.truth || v.parts.len() != 1) {
+            return Err(nib(
+                "an element access at a run-time index of a truth value or of an index that is not one number",
+            ));
+        }
+        let indices: Vec<String> = rest[..shape.len()]
+            .iter()
+            .enumerate()
+            .map(|(k, index)| self.local(format!("{}_i{k}", place.stem), &index.parts[0], false))
+            .collect();
+        let new = rest
+            .get(shape.len())
+            .map(|value| self.local(format!("{}_v", place.stem), &value.parts[0], false));
+        // the component at flat position `at` is the one the indices name when each index equals its coordinate there
+        let named = |at: usize| {
+            let mut left = at;
+            let mut tests = vec![];
+            for (index, &extent) in indices.iter().zip(&shape).rev() {
+                let extent = extent as usize;
+                tests.push(format!("({index} == (hawk_real_t){})", left % extent));
+                left /= extent;
+            }
+            tests.reverse();
+            tests.join(" && ")
+        };
+        let parts = &held.parts;
+        let Some(new) = new else {
+            self.counts[4] += 1;
+            let (last, others) = parts
+                .split_last()
+                .ok_or_else(|| nib("an element of no value"))?;
+            return Ok(vec![others
+                .iter()
+                .enumerate()
+                .rev()
+                .fold(last.clone(), |rest, (at, part)| {
+                    format!("({} ? {part} : {rest})", named(at))
+                })]);
+        };
+        if kind == OpKind::AddAt {
+            self.counts[2] += parts.len() as i64;
+        }
+        Ok(parts
+            .iter()
+            .enumerate()
+            .map(|(at, part)| {
+                let result = if kind == OpKind::AddAt {
+                    format!("({part} + {new})")
+                } else {
+                    new.clone()
+                };
+                format!("({} ? {result} : {part})", named(at))
+            })
+            .collect())
+    }
+
     /// An operation of integer elements. The integers are held as the reals of their values (exact while they stay below 2^53), so the
     /// sums, differences and products are the real ones; the quotients, remainders, bit operations and shifts are done in 64 bits, with
     /// the numerics contract's edges: a zero divisor or a shift of the full width or more gives zero, and an `int32` or `uint32`
@@ -2115,10 +2194,60 @@ impl Writer {
         Ok(())
     }
 
+    /// A store into a plane inside a loop body: the one form a body commits, an add of each trip's elements into the plane at the
+    /// element their key names (`plane[key] += element`, the reverse of a read at the loop's index). A key outside the plane adds
+    /// nothing. Any other store in a loop body is refused by name.
+    fn assign_in_loop(&mut self, ctx: *mut RxCtx, h: u32, slots: &[Slot]) -> Result<(), Refusal> {
+        let (name, role) = (
+            door::text_field(ctx, h, "name")?,
+            door::text_field(ctx, h, "role")?,
+        );
+        let slot = slots
+            .iter()
+            .find(|s| s.name == name && s.role.name() == role && !reads(s.role))
+            .filter(|s| matches!(s.dtype, Dtype::F64 | Dtype::F32))
+            .ok_or_else(|| {
+                nib(format!(
+                    "a store into {name} of role {role} the C target has no argument for"
+                ))
+            })?;
+        let links = crate::body::stores::storeplan::accumulate_links(ctx, h)?.ok_or_else(|| {
+            nib(format!(
+                "a store into {name} inside a loop body that does not add each trip's elements at their keys"
+            ))
+        })?;
+        let (field, extent) = (field_of(slot)?, width(&door::ttype_of(ctx, h)?.shape));
+        for (link, (key, element)) in links.into_iter().enumerate() {
+            let (key, element) = (self.operand(ctx, key)?, self.operand(ctx, element)?);
+            let ([key], [element], false) = (
+                key.parts.as_slice(),
+                element.parts.as_slice(),
+                key.truth || element.truth,
+            ) else {
+                return Err(nib(format!(
+                    "an add into {name} of a key or an element that is not one number"
+                )));
+            };
+            let key = self.local(format!("a{h}k{link}"), key, false);
+            let pad = self.pad();
+            self.body.push(format!(
+                "{pad}if (({key} >= (hawk_real_t)0.0) && ({key} < (hawk_real_t){extent}.0)) {{ args->{field}[(((hawk_int_t){key}) * n_samples) + i] += {element}; }}"
+            ));
+            self.counts[1] += 1;
+        }
+        Ok(())
+    }
+
     /// A scattered write: the sample's value stored at, or added in sample order to, the element of a plane its index names, under the
     /// node's edge rule. A store, an add, and the folds (minimum, maximum, bit-or) are written; the update that returns the old value and
     /// the add in lane order are refused by name.
-    fn update(&mut self, ctx: *mut RxCtx, h: u32, slots: &[Slot]) -> Result<(), Refusal> {
+    fn update(
+        &mut self,
+        ctx: *mut RxCtx,
+        walk: u32,
+        h: u32,
+        slots: &[Slot],
+    ) -> Result<(), Refusal> {
         let op = door::text_field(ctx, h, "op")?;
         let store = op == "store";
         let folds = fold::is_fold(&op);
@@ -2179,7 +2308,14 @@ impl Writer {
         let pad = self.pad();
         let place = format!("args->{field}[{position}]");
         let comp_name = if door::compensates(ctx, h)? {
-            Some(format!("{name}_c"))
+            // the walk states which plane keeps the correction of each compensated accumulate
+            let stated = door::walk_accum_companions(ctx, walk)?;
+            let (companion, _) = stated.into_iter().find(|(_, plane)| *plane == name).ok_or_else(|| {
+                nib(format!(
+                    "a compensated accumulate into {name} whose correction plane the walk does not state"
+                ))
+            })?;
+            Some(companion)
         } else {
             self.correction.clone().filter(|plane| *plane != name)
         };
@@ -2218,9 +2354,15 @@ impl Writer {
     }
 
     /// A scattered write made inside a loop body: written at its place in the trip, not collected for the end of the sample.
-    fn update_in_loop(&mut self, ctx: *mut RxCtx, h: u32, slots: &[Slot]) -> Result<(), Refusal> {
+    fn update_in_loop(
+        &mut self,
+        ctx: *mut RxCtx,
+        walk: u32,
+        h: u32,
+        slots: &[Slot],
+    ) -> Result<(), Refusal> {
         let before = self.stores.len();
-        self.update(ctx, h, slots)?;
+        self.update(ctx, walk, h, slots)?;
         let written = self.stores.split_off(before);
         self.body.extend(written);
         Ok(())

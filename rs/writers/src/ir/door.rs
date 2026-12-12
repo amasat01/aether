@@ -168,6 +168,15 @@ extern "C" {
         cap: usize,
         n: *mut usize,
     ) -> c_int;
+    /// The compensated keyed accumulates of a walk as pairs (the correction plane, the plane it corrects), in the walk's order (the
+    /// two-call protocol of `rx_field_pairs`).
+    fn rx_walk_accum_companions(
+        ctx: *mut RxCtx,
+        walk: u32,
+        buf: *mut std::ffi::c_void,
+        cap: usize,
+        n: *mut usize,
+    ) -> c_int;
     /// A field that holds a list of integers.
     pub fn rx_field_ints(
         ctx: *mut RxCtx,
@@ -686,14 +695,36 @@ pub fn walk_companions(
     walk: u32,
 ) -> Result<Vec<(String, String)>, Refusal> {
     let ctx = ctx.into().raw();
+    text_pairs(ctx, |buf, cap, n| unsafe {
+        rw_walk_companions(ctx, walk, buf, cap, n)
+    })
+}
+
+/// The compensated keyed accumulates of the walk as the pairs (the correction plane, the plane it corrects) the IR states, in the
+/// walk's order.
+pub fn walk_accum_companions(
+    ctx: impl Into<CtxPtr>,
+    walk: u32,
+) -> Result<Vec<(String, String)>, Refusal> {
+    let ctx = ctx.into().raw();
+    text_pairs(ctx, |buf, cap, n| unsafe {
+        rx_walk_accum_companions(ctx, walk, buf, cap, n)
+    })
+}
+
+/// The pairs of texts one door call answers in the two-call protocol of `rx_field_pairs`: `call` is given the buffer, its capacity
+/// and the count.
+fn text_pairs(
+    ctx: *mut RxCtx,
+    call: impl Fn(*mut std::ffi::c_void, usize, &mut usize) -> c_int,
+) -> Result<Vec<(String, String)>, Refusal> {
     let mut count = 0usize;
-    let status = unsafe { rw_walk_companions(ctx, walk, std::ptr::null_mut(), 0, &mut count) };
+    let status = call(std::ptr::null_mut(), 0, &mut count);
     if status != RX_TRUNC {
         check(ctx, status)?;
     }
     let mut pairs: Vec<Pair> = Vec::with_capacity(count);
-    let status =
-        unsafe { rw_walk_companions(ctx, walk, pairs.as_mut_ptr().cast(), count, &mut count) };
+    let status = call(pairs.as_mut_ptr().cast(), count, &mut count);
     check(ctx, status)?;
     // SAFETY: the call filled `count` pairs of the capacity it was given.
     unsafe { pairs.set_len(count) };

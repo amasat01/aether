@@ -619,7 +619,7 @@ pub(crate) fn body_fanout(
         .copied()
         .collect();
     for &sink in &head.body_sinks {
-        match super::stores::storeplan::accumulate_links(f, sink)? {
+        match super::stores::storeplan::accumulate_links(f.ctx(), sink)? {
             Some(links) => {
                 for (key, element) in links {
                     roots.extend([key, element])
