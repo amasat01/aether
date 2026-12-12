@@ -1,8 +1,9 @@
 //! Writes the author-form text of the kernels in dump files, for the round trip script: each
 //! argument is a dump file, written as `<name>` and its text to the output folder.
 //!
-//! Usage: `author_text <out-folder> <kernel-name> <dump-file>`; a refusal is printed as
-//! `refused: <reason>` and the exit code is 3.
+//! Usage: `author_text <out-folder> <kernel-name> <dump-file> [<correction>=<plane> ...]`: each pair after the dump file
+//! declares the correction plane of a compensated accumulate. A refusal is printed as `refused: <reason>` and the exit code
+//! is 3.
 use aether_writers::author::kernel_text;
 use aether_writers::door::RxCtx;
 use std::ffi::c_char;
@@ -23,10 +24,17 @@ extern "C" {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let [_, out, name, file] = args.as_slice() else {
-        eprintln!("usage: author_text <out-folder> <kernel-name> <dump-file>");
+    let [_, out, name, file, pairs @ ..] = args.as_slice() else {
+        eprintln!(
+            "usage: author_text <out-folder> <kernel-name> <dump-file> [<correction>=<plane> ...]"
+        );
         std::process::exit(2);
     };
+    let companions: Vec<(String, String)> = pairs
+        .iter()
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(correction, plane)| (correction.to_string(), plane.to_string()))
+        .collect();
     let dump = std::fs::read_to_string(file).expect("the dump file is readable");
     // SAFETY: the context is made here, used only through the calls below and freed at the end.
     let ctx = unsafe { rx_ctx_new() };
@@ -50,7 +58,7 @@ fn main() {
         )
     };
     assert_eq!(status, 0, "{}", aether_writers::door::last_error(ctx));
-    let result = kernel_text(ctx, &roots[..count], name);
+    let result = kernel_text(ctx, &roots[..count], name, &companions);
     // SAFETY: the context is live and nothing reads it afterwards.
     unsafe { rx_ctx_free(ctx) };
     match result {

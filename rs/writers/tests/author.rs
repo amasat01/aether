@@ -123,7 +123,7 @@ fn squares_of_sums(names: (&str, &str)) -> (Graph, u32) {
 #[test]
 fn a_value_read_twice_is_one_local_and_the_names_count_up_in_order() {
     let (g, root) = squares_of_sums(("a", "b"));
-    let text = kernel_text(g.0, &[root], "k").unwrap();
+    let text = kernel_text(g.0, &[root], "k", &[]).unwrap();
     let body = [
         "    aether::Real value0 = a * b;",
         "    aether::Real value1 = value0 + value0;",
@@ -132,13 +132,13 @@ fn a_value_read_twice_is_one_local_and_the_names_count_up_in_order() {
     for line in body {
         assert!(text.contains(line), "{line}\n{text}");
     }
-    assert_eq!(text, kernel_text(g.0, &[root], "k").unwrap());
+    assert_eq!(text, kernel_text(g.0, &[root], "k", &[]).unwrap());
 }
 
 #[test]
 fn a_local_never_takes_the_name_of_a_parameter() {
     let (g, root) = squares_of_sums(("value0", "b"));
-    let text = kernel_text(g.0, &[root], "k").unwrap();
+    let text = kernel_text(g.0, &[root], "k", &[]).unwrap();
     assert!(text.contains("aether::Real value1 = value0 * b;"), "{text}");
 }
 
@@ -146,7 +146,7 @@ fn a_local_never_takes_the_name_of_a_parameter() {
 fn a_construct_without_an_author_spelling_is_refused_by_the_kernel_and_the_construct() {
     let g = Graph::new();
     let root = g.store(g.op("sign", &[g.plane("a")]));
-    let why = kernel_text(g.0, &[root], "k").unwrap_err();
+    let why = kernel_text(g.0, &[root], "k", &[]).unwrap_err();
     assert_eq!(why.kind, RefusalKind::NotWritten);
     assert!(
         why.reason.contains("kernel k") && why.reason.contains("sign"),
@@ -159,7 +159,7 @@ fn a_construct_without_an_author_spelling_is_refused_by_the_kernel_and_the_const
 fn a_barrier_outside_a_group_is_refused_without_partial_text() {
     let g = Graph::new();
     let root = g.make("Barrier", "bool", &[], "()");
-    let why = kernel_text(g.0, &[root], "k").unwrap_err();
+    let why = kernel_text(g.0, &[root], "k", &[]).unwrap_err();
     assert!(why.reason.contains("kernel k"), "{}", why.reason);
 }
 
@@ -181,7 +181,7 @@ fn a_vector_computed_by_an_operation_is_one_local_of_the_library_vector_type() {
         "(('kind', 'sub'), ('literal', None))",
     );
     let root = g.store(g.op("norm", &[gap]));
-    let text = kernel_text(g.0, &[root], "k").unwrap();
+    let text = kernel_text(g.0, &[root], "k", &[]).unwrap();
     for line in [
         "    aether::Item<aether::Real, 3> value0 = v[i].get() - v[i].get();",
         "    y = value0.norm();",
@@ -202,7 +202,7 @@ fn refusal_of(kind: &str, shape: &[i64], operands: usize) -> aether_writers::Ref
         &planes,
         &format!("(('kind', '{kind}'), ('literal', None))"),
     );
-    kernel_text(g.0, &[g.store(value)], "k").unwrap_err()
+    kernel_text(g.0, &[g.store(value)], "k", &[]).unwrap_err()
 }
 
 #[test]
@@ -299,7 +299,7 @@ fn a_choice_between_a_vector_and_a_splat_is_written_with_the_items_factory_and_a
     );
     let chosen = g.make_shaped("Select", "f64", &[3], &[above, read, flat], "()");
     let root = g.store(g.op("norm", &[chosen]));
-    let text = kernel_text(g.0, &[root], "k").unwrap();
+    let text = kernel_text(g.0, &[root], "k", &[]).unwrap();
     for line in [
         "    aether::Item<aether::Real, 3> value0 = aether::Item<aether::Real, 3>::filled(a);",
         "    aether::Item<aether::Real, 3> value1 = a > a ? v[i].get() : value0;",
@@ -322,7 +322,7 @@ fn keyed_sum_text(value_of: impl Fn(&Graph, u32) -> u32, contract: &str) -> Stri
         &[value],
         &format!("(('op', 'sum'), ('key', #{key}), ('count', #{count}), ('contract', '{contract}'), ('kept', (('row', None),)), ('grid', (('row', None), ('col', 4))))"),
     );
-    kernel_text(g.0, &[g.store(sum)], "k").unwrap()
+    kernel_text(g.0, &[g.store(sum)], "k", &[]).unwrap()
 }
 
 #[test]
@@ -364,7 +364,7 @@ fn fold_text(op: &str, order: &str) -> Result<String, aether_writers::Refusal> {
     let key = g.make("Const", "i32", &[], "(('literal', 3),)");
     let fields = format!("(('kind', 'update'), ('role', 'plane_out'), ('name', 'bins'), ('op', '{op}'), ('conflict', 'unique'), ('summation', 'auto'), ('order', '{order}'), ('returns_old', False), ('reduced', None), ('edge', 'unchecked'), ('axes', ()))");
     let fold = g.make("Update", "f64", &[g.plane("a"), key], &fields);
-    kernel_text(g.0, &[fold], "k")
+    kernel_text(g.0, &[fold], "k", &[])
 }
 
 #[test]
@@ -443,7 +443,7 @@ impl Graph {
 fn the_reads_and_weights_of_a_linear_sample_are_written_as_the_sample_member() {
     let g = Graph::new();
     let root = g.store(g.linear_expansion("wrap", false));
-    let text = kernel_text(g.0, &[root], "k").unwrap();
+    let text = kernel_text(g.0, &[root], "k", &[]).unwrap();
     assert!(
         text.contains("y = table.sample(x, aether::filter::linear, aether::edge::wrap);"),
         "{text}"
@@ -455,7 +455,7 @@ fn a_weighting_that_is_not_the_expansion_is_not_taken_for_a_sample() {
     let g = Graph::new();
     let root = g.store(g.linear_expansion("clamp", true));
     // not the expansion: it is written as the reads and the arithmetic it is, the whole index included
-    let text = kernel_text(g.0, &[root], "k").unwrap();
+    let text = kernel_text(g.0, &[root], "k", &[]).unwrap();
     assert!(!text.contains(".sample("), "{text}");
     assert!(
         text.contains("aether::Int(value0)") && text.contains("table.at(value2 + 1,"),
@@ -470,9 +470,47 @@ fn the_element_at_the_rounded_coordinate_is_written_as_the_nearest_sample() {
     let shifted = g.op("add", &[x, g.number("f64", "0.5")]);
     let whole = g.typed_op(("cast", "i32"), &[g.op("floor", &[shifted])], "'i32'");
     let root = g.store(g.table_read(table, whole, "zero"));
-    let text = kernel_text(g.0, &[root], "k").unwrap();
+    let text = kernel_text(g.0, &[root], "k", &[]).unwrap();
     assert!(
         text.contains("y = table.sample(x, aether::filter::nearest, aether::edge::zero);"),
         "{text}"
     );
+}
+
+/// The text of a kernel that adds `a` into `total` under the compensated summation, commits a zero into `correction`, and writes
+/// the plane `total_c` by a plain add; `stated` are the correction planes it declares.
+fn compensated_text(
+    correction: &str,
+    stated: &[(String, String)],
+) -> Result<String, aether_writers::Refusal> {
+    let g = Graph::new();
+    let key = g.make("Const", "i32", &[], "(('literal', 3),)");
+    let zero = g.make("Const", "f64", &[], "(('literal', 0.0),)");
+    let add = |plane: &str, value: u32, summation: &str| {
+        let fields = format!("(('kind', 'update'), ('role', 'plane_out'), ('name', '{plane}'), ('op', 'add'), ('conflict', 'unique'), ('summation', '{summation}'), ('order', 'any'), ('returns_old', False), ('reduced', None), ('edge', 'unchecked'), ('axes', ()))");
+        g.make("Update", "f64", &[value, key], &fields)
+    };
+    let roots = [
+        add("total", g.plane("a"), "compensated"),
+        add(correction, zero, "auto"),
+        add("total_c", g.plane("a"), "auto"),
+    ];
+    kernel_text(g.0, &roots, "k", stated)
+}
+
+#[test]
+fn the_commit_to_a_declared_correction_plane_is_left_out_whatever_the_plane_is_called() {
+    let stated = [("rounding".to_string(), "total".to_string())];
+    let text = compensated_text("rounding", &stated).unwrap();
+    assert!(text.contains("aether::scatter(total)[3] += a;"), "{text}");
+    assert!(!text.contains("rounding"), "{text}");
+    // a plane that ends like the old correction names is written like any other plane
+    assert!(text.contains("total_c"), "{text}");
+}
+
+#[test]
+fn a_compensated_add_whose_correction_plane_is_not_declared_is_refused_by_name() {
+    let why = compensated_text("total_c", &[]).unwrap_err();
+    assert!(why.reason.contains("total"), "{}", why.reason);
+    assert!(why.reason.contains("correction plane"), "{}", why.reason);
 }

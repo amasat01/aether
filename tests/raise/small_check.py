@@ -11,6 +11,7 @@ from hawk import Mutable, Terminated, _ir
 from hawk.trace import decl
 from hawk.trace.kernel import Kernel
 from hawk.trace.value import n_samples, sample_index, sample_position
+from plane_report import with_corrections
 
 here = pathlib.Path(__file__).parent
 SAMPLES = 10
@@ -92,7 +93,7 @@ def raised(directory: str, name: str) -> Kernel:
     for line in (out / f"physics_{name}.planes").read_text().splitlines():
         role, plane, dtype, *_ = line.split()
         planes[plane] = declaration(role, plane, dtype)
-    return Kernel(f"{name}_raised", tuple(roots), planes)
+    return Kernel(f"{name}_raised", tuple(roots), with_corrections((out / f"physics_{name}.planes"), planes))
 
 
 def sample_values() -> list[str]:

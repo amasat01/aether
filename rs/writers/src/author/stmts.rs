@@ -243,7 +243,13 @@ impl Emitter<'_> {
                 "the update of {name} with a conflict, edge or reduction rule"
             )));
         }
-        let plane_type = door::ttype_of(self.g.ctx, node)?.dtype;
+        let stored = door::ttype_of(self.g.ctx, node)?;
+        if !stored.shape.is_empty() {
+            return Err(self.g.refuse(format!(
+                "the update of {name} stores a value of rank above zero, which the author text has no spelling for"
+            )));
+        }
+        let plane_type = stored.dtype;
         let operands = self.g.operands(node)?;
         let (place, values) = operands
             .split_last()

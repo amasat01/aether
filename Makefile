@@ -279,6 +279,7 @@ gate-docs: gate-venv
 gate-gpu-build: gate-need-cxx gate-need-cuda gate-need-raptor
 	$(gate_sub) builddir=$(GATE_DIR)/cuda cpp=OFF nvcc=$(CUDA_PATH)/bin/nvcc cuda_host="$$CXX" debug=ON facts_dir=$(call gate_facts,cuda) build
 	NVCC=$(CUDA_PATH)/bin/nvcc AETHER_FACTS_DIR=$(call gate_facts,cuda) tests/headers/check_header_diet.sh
+	NVCC=$(CUDA_PATH)/bin/nvcc CUDAHOSTCXX="$$CXX" AETHER_FACTS_DIR=$(call gate_facts,cuda) tests/packaging/check_consumer_flags_cuda.sh
 
 gate-gpu: gate-gpu-build
 	$(gate_sub) builddir=$(GATE_DIR)/cuda cpp=OFF nvcc=$(CUDA_PATH)/bin/nvcc cuda_host="$$CXX" debug=ON facts_dir=$(call gate_facts,cuda) test

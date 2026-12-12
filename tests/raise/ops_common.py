@@ -10,6 +10,7 @@ from hawk.trace import decl
 from hawk.trace.kernel import Kernel
 
 import ulp
+from plane_report import with_corrections
 
 EPS = np.finfo(np.float64).eps
 SCALARS = {"f64": Scalar, "i32": decl.Int32, "index": Index}
@@ -43,7 +44,7 @@ def raised(directory: pathlib.Path, name: str) -> Kernel:
     for line in (directory / f"physics_{name}.planes").read_text().splitlines():
         role, plane, dtype, *rest = line.split()
         planes[plane] = declaration(role, plane, dtype, rest[0] if rest else "-")
-    return Kernel(f"{name}_raised", tuple(roots), planes)
+    return Kernel(f"{name}_raised", tuple(roots), with_corrections((directory / f"physics_{name}.planes"), planes))
 
 
 def digest_line(directory: pathlib.Path, name: str, twin) -> str:

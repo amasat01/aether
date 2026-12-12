@@ -113,11 +113,15 @@ fn direct_target(f: &Frame, p: usize) -> Result<Option<String>, Refusal> {
             read_planes.push(text_field(f.ctx(), n.h, "name")?)
         }
     }
+    let stated = crate::ir::analysis::companions(f.ctx(), f.walk())?;
     let mut companions = vec![];
     for &s in f.sinks() {
         let sink = &f.node(f.at(s)?);
         if sink.class == Class::AccumUpdate {
-            companions.push(format!("{}_c", text_field(f.ctx(), sink.h, "name")?))
+            companions.push(crate::ir::analysis::correction_plane(
+                &stated,
+                &text_field(f.ctx(), sink.h, "name")?,
+            )?)
         }
     }
     for &s in f.sinks() {

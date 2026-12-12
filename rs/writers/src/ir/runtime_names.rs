@@ -1,18 +1,10 @@
 //! What the host runtime and the emitted text fix, which the wing analyses must not know: the C++
-//! type names of an argument slot, the spelling of derived plane names, and the most trips of a
+//! type names of an argument slot, the spelling of the branch-mix plane's name, and the most trips of a
 //! loop the host compiler unrolls.
 use crate::refuse::{bad, Refusal};
 
 /// The most trips of a loop the host compiler fully unrolls.
 pub const UNROLL_LIMIT: i64 = 16;
-
-/// The suffix of the plane that holds the correction of a compensated accumulate.
-pub const COMPANION_SUFFIX: &str = "_c";
-
-/// The name of the plane that holds the correction of the accumulate `name`.
-pub fn companion_of(name: &str) -> String {
-    format!("{name}{COMPANION_SUFFIX}")
-}
 
 /// The name of the branch-mix plane of the dispatch of that name.
 pub fn mix_plane(dispatch_name: &str) -> String {

@@ -26,12 +26,20 @@ const SIGNATURE_HEAD: &str = "AETHER_DEVICEHOST() inline void ";
 const INDENT: usize = 4;
 
 /// The author-form function `name` for the kernel whose statements are `roots`: the includes it
-/// needs and one annotated `inline void` function.
+/// needs and one annotated `inline void` function. `companions` are the correction planes the
+/// kernel declares, each with the plane it corrects; the text leaves their commits out, as the
+/// contract of the accumulate they belong to states them.
 ///
 /// # Errors
-/// A refusal naming the kernel and the construct that has no author spelling.
-pub fn kernel_text(ctx: impl Into<CtxPtr>, roots: &[u32], name: &str) -> Result<String, Refusal> {
-    let graph = Graph::scan(ctx.into(), roots, name)?;
+/// A refusal naming the kernel and the construct that has no author spelling, or the compensated
+/// accumulate whose correction plane is not declared.
+pub fn kernel_text(
+    ctx: impl Into<CtxPtr>,
+    roots: &[u32],
+    name: &str,
+    companions: &[(String, String)],
+) -> Result<String, Refusal> {
+    let graph = Graph::scan(ctx.into(), roots, name, companions)?;
     let params = Params::collect(&graph)?;
     let mut emitter = Emitter::new(&graph, &params);
     emitter.roots(roots)?;

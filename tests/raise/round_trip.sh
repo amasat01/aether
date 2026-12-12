@@ -28,7 +28,9 @@ for name in $kernels; do
     first=$(ls out/*/physics_$name.ir 2>/dev/null | head -1)
     if [ -z "$first" ]; then echo "$name: different (no first IR: run run.sh first)"; refused=$((refused + 1)); continue; fi
     mkdir -p "$trips/$name"
-    if ! "$writer" "$trips/$name" "$name" "$first" > "$trips/$name/write.log" 2>&1; then
+    # the correction planes the raise states in its plane report, as <correction>=<plane> words
+    corrections=$(sed -n 's/^plane_out \([^ ]*\) .* corrects \(.*\)$/\1=\2/p' "${first%.ir}.planes")
+    if ! "$writer" "$trips/$name" "$name" "$first" $corrections > "$trips/$name/write.log" 2>&1; then
         reason=$(sed -n 's/^refused: //p' "$trips/$name/write.log")
         echo "$name: refused: ${reason:-the writer failed, see $trips/$name/write.log}"
         echo "$name $reason" >> "$trips/refused.txt"; refused=$((refused + 1)); continue

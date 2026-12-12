@@ -232,12 +232,12 @@ def report(label: str, found: dict) -> None:
     )
 
 
-def run_cost() -> None:
+def run_cost() -> list[float]:
     """The run time of a degree known at run time at a declared maximum of 70: masked loops against loops that leave early.
 
     One program alternates three calls over 1e5 samples, seven rounds: the masked kernel and the early-exit kernel
     with a loaded degree and order of 8, and the early-exit kernel with a loaded degree and order of 70. Prints the
-    median nanoseconds per sample of each and the load on the machine the numbers were taken under.
+    median nanoseconds per sample of each, in that order, and the load on the machine the numbers were taken under.
     """
     define = "#define PILOT_MAX_DEGREE 70\n"
     text = (HERE / "gravity.h").read_text()
@@ -275,6 +275,32 @@ def run_cost() -> None:
         f"early exit at loaded degree 70 {ns[2]:.0f} ns; one-minute load average on the machine {load:.1f} "
         f"({os.cpu_count()} cores)"
     )
+    return ns
+
+
+def harmonic_terms(degree: int) -> int:
+    """The (degree, order) pairs of a spherical sum to ``degree``: the work of one sample, in terms."""
+    return (degree + 1) * (degree + 2) // 2
+
+
+def check_cost_follows_loaded_degree(ns: list[float]) -> bool:
+    """Whether the early-exit kernel's cost follows the loaded degree and the masked kernel's does not.
+
+    The reference is the term count of the sum: a kernel that stops at the loaded degree 8 does ``harmonic_terms(8)`` terms
+    and one that runs to the declared 70 does ``harmonic_terms(70)``, about 57 times more. The floor is a quarter of that
+    ratio, so the load of a machine that is not idle cannot turn the row red while a kernel that ignored the loaded degree
+    (a ratio of 1) cannot pass. Prints one ``COST LEG`` line per comparison.
+    """
+    floor = harmonic_terms(70) / harmonic_terms(8) / 4
+    ok = True
+    for what, ratio in (
+        ("early exit at loaded degree 70 against 8", ns[2] / ns[1]),
+        ("masked against early exit, both at loaded degree 8", ns[0] / ns[1]),
+    ):
+        state = "PASS" if ratio >= floor else "RED"
+        ok &= ratio >= floor
+        print(f"COST LEG step 4 {what}: {state} (ratio {ratio:.1f}, floor {floor:.1f} from the term counts)")
+    return ok
 
 
 def main() -> None:
@@ -301,7 +327,8 @@ def main() -> None:
         except AssertionError as error:
             # The compiler itself fails on a translation unit this large; the line says which one.
             print(f"NOT EXPRESSIBLE: the build of {label}: {error}")
-    run_cost()
+    if not check_cost_follows_loaded_degree(run_cost()):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

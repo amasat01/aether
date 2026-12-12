@@ -3,7 +3,7 @@
 //! when the final binary is linked; the arm ports none of them. Handles are those of the walk's
 //! context.
 use crate::ir::door::{CtxPtr, RxCtx, RX_OK, RX_TRUNC};
-use crate::refuse::{fault, Refusal, RefusalKind};
+use crate::refuse::{fault, nib, Refusal, RefusalKind};
 use std::ffi::{c_char, c_int, CString};
 
 pub use super::runtime_names;
@@ -481,6 +481,20 @@ pub fn param_plane(ctx: impl Into<CtxPtr>, walk: u32, name: &str) -> Result<bool
 /// The companion pairs of the walk: (the correction plane, the plane it corrects), as the IR states them.
 pub fn companions(ctx: impl Into<CtxPtr>, walk: u32) -> Result<Vec<(String, String)>, Refusal> {
     crate::ir::door::walk_accum_companions(ctx, walk)
+}
+
+/// The correction plane of the compensated accumulate into `plane`, among the `pairs` the walk states: the plane the declaration
+/// names, whatever it is called. A plane the pairs do not hold is refused by name.
+pub fn correction_plane(pairs: &[(String, String)], plane: &str) -> Result<String, Refusal> {
+    pairs
+        .iter()
+        .find(|(_, corrected)| corrected == plane)
+        .map(|(correction, _)| correction.clone())
+        .ok_or_else(|| {
+            nib(format!(
+                "a compensated accumulate into {plane} whose correction plane the walk does not state"
+            ))
+        })
 }
 
 /// The key run of a sink: its form, or none when keys are not proven to run.

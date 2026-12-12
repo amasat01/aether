@@ -304,11 +304,15 @@ fn companion_planes(
     nodes: &[Node],
     sinks: &[u32],
 ) -> Result<Vec<String>, Refusal> {
+    let stated = crate::ir::analysis::companions(ctx, walk)?;
     let mut companions: Vec<String> = vec![];
     for &q in sinks {
         let n = &nodes[at(ctx, walk, q)?];
         if n.class == Class::AccumUpdate && door::compensates(ctx, n.h)? {
-            companions.push(format!("{}_c", field_text(ctx, n.h, "name")?))
+            companions.push(crate::ir::analysis::correction_plane(
+                &stated,
+                &field_text(ctx, n.h, "name")?,
+            )?)
         }
     }
     Ok(companions)

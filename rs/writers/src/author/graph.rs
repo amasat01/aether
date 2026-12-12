@@ -1,8 +1,8 @@
 //! The shape of the kernel the author writer reads: every node reachable from the roots with its
 //! class, the nodes it reads, how many nodes read it, and the loop it varies with. The facts are
 //! read once from the IR core so the emitter asks plain data.
+use crate::ir::analysis::correction_plane;
 use crate::ir::door::{self, CtxPtr};
-use crate::ir::runtime_names::companion_of;
 use crate::refuse::{fault, not_written, Refusal};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
@@ -28,7 +28,14 @@ pub(super) struct Graph<'a> {
 
 impl<'a> Graph<'a> {
     /// Reads every node reachable from `roots`.
-    pub fn scan(ctx: CtxPtr, roots: &[u32], name: &'a str) -> Result<Self, Refusal> {
+    ///
+    /// `stated` are the correction planes the kernel declares, each with the plane it corrects.
+    pub fn scan(
+        ctx: CtxPtr,
+        roots: &[u32],
+        name: &'a str,
+        stated: &[(String, String)],
+    ) -> Result<Self, Refusal> {
         let mut graph = Graph {
             ctx,
             name,
@@ -41,12 +48,17 @@ impl<'a> Graph<'a> {
         for &root in roots {
             graph.visit(root)?;
         }
-        graph.companions = graph.companion_roots(roots)?;
+        graph.companions = graph.companion_roots(roots, stated)?;
         Ok(graph)
     }
 
-    /// The roots that are the correction planes of the compensated accumulates among the roots.
-    fn companion_roots(&self, roots: &[u32]) -> Result<HashSet<u32>, Refusal> {
+    /// The roots that commit to the correction planes the declaration states for the compensated accumulates among the roots; a
+    /// compensated accumulate whose plane has no stated correction plane is refused.
+    fn companion_roots(
+        &self,
+        roots: &[u32],
+        stated: &[(String, String)],
+    ) -> Result<HashSet<u32>, Refusal> {
         let updates: Vec<u32> = roots
             .iter()
             .copied()
@@ -55,7 +67,7 @@ impl<'a> Graph<'a> {
         let mut corrected = HashSet::new();
         for &update in &updates {
             if self.text(update, "summation")? == "compensated" {
-                corrected.insert(companion_of(&self.text(update, "name")?));
+                corrected.insert(correction_plane(stated, &self.text(update, "name")?)?);
             }
         }
         let mut found = HashSet::new();

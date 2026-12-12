@@ -12,6 +12,7 @@ from hawk.trace.kernel import Kernel
 import hawk.math as m
 
 import ulp
+from plane_report import with_corrections
 
 here = pathlib.Path(__file__).parent
 out = here / "out" / "groups_driver"
@@ -102,7 +103,7 @@ def raised(name: str) -> Kernel:
             planes[plane] = declaration(role, plane, rest[0])
     if axes:
         planes = {"lane": grid(axes), **planes}
-    return Kernel(f"{name}_raised", tuple(roots), planes)
+    return Kernel(f"{name}_raised", tuple(roots), with_corrections((out / f"physics_{name}.planes"), planes))
 
 
 def summed(name: str, got, want, magnitude) -> str:

@@ -167,8 +167,9 @@ struct ViewPlane {
      * companion plane. */
     bool compensated     = false;
     rx_node companionKey = kNone;
-    /** @brief The end of the name of the companion plane that holds the
-     * correction of a compensated add. */
+    /** @brief The end of the name this tracer gives the companion plane that
+     * holds the correction of a compensated add; the report states which plane
+     * it corrects, and no reader takes it from the name. */
     static constexpr const char* companionSuffix = "_c";
 
     ViewPlane(std::string n, const char* d, const char* t, Shape s, bool ro)
@@ -262,9 +263,9 @@ struct ViewPlane {
             + " " + (computedRead ? "dyn" : "-");
         if (!compensated)
             return line;
-        // The companion plane is declared like the plane it corrects.
+        // The companion plane is declared like the plane it corrects, and states which plane that is.
         return line + "\n" + role() + " " + name + companionSuffix + " " + type
-            + " " + dims + " -";
+            + " " + dims + " - corrects " + name;
     }
 
     /** @brief The assign of a written sample element that the kernel set, or

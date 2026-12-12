@@ -257,6 +257,16 @@ fn field_of(slot: &Slot) -> Result<String, Refusal> {
     binding_name(slot.role.name(), slot.shape.len(), &slot.name)
 }
 
+/// The cast a real takes on its way into a plane of element `dtype`: an integer plane takes the value the real holds, already in the
+/// element's range.
+fn element_cast(dtype: Dtype) -> &'static str {
+    match dtype {
+        Dtype::Int32 => "(int32_t)",
+        Dtype::Uint32 => "(uint32_t)",
+        _ => "",
+    }
+}
+
 /// Whether a slot is read by the unit (an input) rather than written.
 fn reads(role: Role) -> bool {
     matches!(role, Role::PlaneIn | Role::Uniform)
@@ -267,10 +277,7 @@ fn check_unit(unit: &Unit) -> Result<(), Refusal> {
     if unit.scalar == Scalar::Banded {
         return Err(nib("the C target does not write the banded mode"));
     }
-    if matches!(unit.form, Form::Once) {
-        return Err(nib("a stage that stores a per-run value once: the C unit hands its rows to the caller to fold, so commit the value in the caller after the fold, or write it per sample"));
-    }
-    if !matches!(unit.form, Form::Plain) {
+    if !matches!(unit.form, Form::Plain | Form::Once) {
         return Err(nib("the C target writes a plain loop over samples only"));
     }
     if unit.thread_box.is_some()
@@ -320,7 +327,7 @@ impl Writer {
         if let Some(written) = self.values.get(&node) {
             return Ok(written.clone());
         }
-        if door::class_is(ctx, node, "Const")? {
+        if door::class_is(ctx, node, "Const")? || door::class_is(ctx, node, "RoleConst")? {
             return self.constant(ctx, node);
         }
         // a duplicate of a node the walk wrote answers the value of its representative
@@ -337,7 +344,8 @@ impl Writer {
         )))
     }
 
-    /// The value of a constant node: its literal, as a real or a truth value.
+    /// The value of a constant node (a constant, or a role constant such as the index of a cell read): its literal, as a real or a
+    /// truth value.
     fn constant(&self, ctx: *mut RxCtx, h: u32) -> Result<Value, Refusal> {
         let value =
             door::field_real(ctx, h, "literal")?.ok_or_else(|| nib("a constant of no value"))?;
@@ -533,7 +541,12 @@ impl Writer {
             .unwrap_or_default();
         let value = match class.as_str() {
             "Leaf" => self.leaf(ctx, h, &place, &shape, slots)?,
-            "Const" => self.constant(ctx, h)?,
+            "Const" | "RoleConst" => self.constant(ctx, h)?,
+            // the position the loop of the unit is at: the sample, or the key for a unit that ranges over keys
+            "SampleIndex" => Value {
+                parts: vec!["((hawk_real_t)i)".into()],
+                truth: false,
+            },
             "Op" => self.op(ctx, h, &place, &shape)?,
             "Select" => self.select(ctx, h, &place, &shape)?,
             "At" => self.at(ctx, h, &place, &shape, slots)?,
@@ -1699,9 +1712,10 @@ impl Writer {
         let mut slots = vec![];
         for (j, (&carry, &init)) in carries.iter().zip(&inits).enumerate() {
             let ty = door::ttype_of(ctx, carry)?;
-            if !matches!(ty.dtype.as_str(), "f64" | "f32") {
+            // an integer carry is held as the real of its value, as every integer value of this text is
+            if !matches!(ty.dtype.as_str(), "f64" | "f32") && !is_whole(&ty.dtype) {
                 return Err(nib(format!(
-                    "the C target carries reals through a loop, not {}",
+                    "the C target carries reals and integers through a loop, not {}",
                     ty.dtype
                 )));
             }
@@ -2175,12 +2189,7 @@ impl Writer {
             )));
         }
         let pad = self.pad();
-        // an integer plane takes the value the real holds, already in the element's range
-        let element = match slot.dtype {
-            Dtype::Int32 => "(int32_t)",
-            Dtype::Uint32 => "(uint32_t)",
-            _ => "",
-        };
+        let element = element_cast(slot.dtype);
         let lines: Vec<String> = value
             .parts
             .iter()
@@ -2251,9 +2260,11 @@ impl Writer {
         let op = door::text_field(ctx, h, "op")?;
         let store = op == "store";
         let folds = fold::is_fold(&op);
-        if !(store || folds || op == "add") || door::text_field(ctx, h, "order")? == "lane" {
+        // A C unit runs its samples one after another in sample order, which is the lane order of the ordered contract: an
+        // accumulate in lane order is written as the plain one, a left fold in sample order.
+        if !(store || folds || op == "add") {
             return Err(nib(format!(
-                "the C target writes a store, an add and the folds min, max and or only, not {op} under its order"
+                "the C target writes a store, an add and the folds min, max and or only, not {op}"
             )));
         }
         let (name, role) = (
@@ -2269,7 +2280,7 @@ impl Writer {
             })
             .filter(|s| {
                 matches!(s.dtype, Dtype::F64 | Dtype::F32)
-                    || (folds && matches!(s.dtype, Dtype::Int32 | Dtype::Uint32))
+                    || ((folds || store) && matches!(s.dtype, Dtype::Int32 | Dtype::Uint32))
             })
             .ok_or_else(|| {
                 nib(format!(
@@ -2289,7 +2300,8 @@ impl Writer {
                 )))
             };
         }
-        if value.truth || value.parts.len() != 1 {
+        // only a store takes the components of a value of rank above zero, each one run of the plane's axes apart
+        if value.truth || (value.parts.len() != 1 && !store) {
             return Err(nib(format!(
                 "an accumulate into {name} of a value that is not one real"
             )));
@@ -2297,7 +2309,7 @@ impl Writer {
         let field = field_of(slot)?;
         let indices: Vec<String> = keys.iter().map(|k| k.parts[0].clone()).collect();
         let edge = door::text_field(ctx, h, "edge")?;
-        let (position, inside, _) = element_place(
+        let (position, inside, stride) = element_place(
             slot,
             has_length(slot, &self.counters),
             &name,
@@ -2310,17 +2322,26 @@ impl Writer {
         let comp_name = if door::compensates(ctx, h)? {
             // the walk states which plane keeps the correction of each compensated accumulate
             let stated = door::walk_accum_companions(ctx, walk)?;
-            let (companion, _) = stated.into_iter().find(|(_, plane)| *plane == name).ok_or_else(|| {
-                nib(format!(
-                    "a compensated accumulate into {name} whose correction plane the walk does not state"
-                ))
-            })?;
-            Some(companion)
+            Some(crate::ir::analysis::correction_plane(&stated, &name)?)
         } else {
             self.correction.clone().filter(|plane| *plane != name)
         };
         let add = if store {
-            format!("{place} = {};", value.parts[0])
+            let cast = element_cast(slot.dtype);
+            value
+                .parts
+                .iter()
+                .enumerate()
+                .map(|(c, part)| {
+                    let at = if c == 0 {
+                        position.clone()
+                    } else {
+                        format!("({c} * {stride}) + {position}")
+                    };
+                    format!("args->{field}[{at}] = {cast}{part};")
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
         } else if folds {
             fold::statement(&op, &place, &value.parts[0], slot.dtype)?
         } else if let Some(comp_name) = comp_name {
@@ -2349,7 +2370,7 @@ impl Writer {
             format!("{pad}if ({}) {{ {add} }}", inside.join(" && "))
         };
         self.stores.push(line);
-        self.counts[1] += 1;
+        self.counts[1] += value.parts.len() as i64;
         Ok(())
     }
 
@@ -2376,9 +2397,10 @@ impl Writer {
         }
         let field = field_of(slot)?;
         let pad = self.pad();
+        let element = element_cast(slot.dtype);
         for (c, part) in value.parts.iter().enumerate() {
             self.stores.push(format!(
-                "{pad}args->{field}[({c} * n_samples) + i] = {part};"
+                "{pad}args->{field}[({c} * n_samples) + i] = {element}{part};"
             ));
         }
         self.counts[1] += value.parts.len() as i64;
@@ -2957,6 +2979,52 @@ fn args_struct(
     Ok((fields, notes))
 }
 
+/// The declaration of a unit's entry. A unit that runs once per run has no samples: it takes the arguments alone.
+fn entry_signature(name: &str, once: bool) -> String {
+    if once {
+        format!("hawk_status_t {name}_c(const {name}_args_t* args)")
+    } else {
+        format!("hawk_status_t {name}_c(const {name}_args_t* args, int64_t base, int64_t count, int64_t n_samples)")
+    }
+}
+
+/// The header's lines on what the entry validates. The planes of a unit that runs once per run hold one cell each.
+fn entry_contract(name: &str, once: bool) -> String {
+    if once {
+        format!(" *   {name}_c() runs once per run, after the cells of the unit before it are folded into cell 0 of their planes;\n *   every plane it reads or writes holds one cell. It validates args and every plane pointer, and returns HAWK_E_NULL touching nothing.")
+    } else {
+        format!(" *   {name}_c() validates args, every plane pointer, 0 <= base <= n_samples and\n *   0 <= count <= n_samples - base, and returns HAWK_E_NULL or HAWK_E_RANGE touching nothing.")
+    }
+}
+
+/// The locals of the entry: the sample index of a loop, or, for a unit that runs once, the one sample and the one-cell pitch its
+/// body reads and writes with.
+fn entry_locals(once: bool) -> String {
+    if once {
+        "    const int64_t i = 0;\n    const int64_t n_samples = 1;".to_string()
+    } else {
+        "    int64_t i;".to_string()
+    }
+}
+
+/// The range branch of the entry's validation: a unit that runs once has no range, so it has none.
+fn entry_range_check(once: bool) -> String {
+    if once {
+        "        /* no range: the unit runs once */".to_string()
+    } else {
+        "    } else if ((base < 0) || (base > n_samples) || (count < 0) || (count > (n_samples - base))) {\n        status = HAWK_E_RANGE;".to_string()
+    }
+}
+
+/// The frame of a unit that runs once: its body in a block, run once with the sample index and pitch of a one-cell plane.
+fn once_frame() -> (String, String, String) {
+    (
+        "        (void)i;\n        (void)n_samples;\n        {".into(),
+        "        }".into(),
+        String::new(),
+    )
+}
+
 /// The unit `unit` over the walk `walk`, written as C source, header and report.
 ///
 /// # Errors
@@ -3033,6 +3101,7 @@ pub fn write(ctx: *mut RxCtx, walk: u32, unit: &Unit) -> Result<CUnit, Refusal> 
         (64, "double")
     };
     let name = &unit.name;
+    let once = matches!(unit.form, Form::Once);
     let guard = guard(name);
     let (fields, notes) = args_struct(slots, finish, &counters)?;
     let checks: Vec<String> = slots
@@ -3059,8 +3128,7 @@ pub fn write(ctx: *mut RxCtx, walk: u32, unit: &Unit) -> Result<CUnit, Refusal> 
         " *   partition [base, base + count).".to_string(),
         " *   field  role  shape".to_string(),
         notes.join("\n"),
-        format!(" *   {name}_c() validates args, every plane pointer, 0 <= base <= n_samples and"),
-        " *   0 <= count <= n_samples - base, and returns HAWK_E_NULL or HAWK_E_RANGE touching nothing.".to_string(),
+        entry_contract(name, once),
         " *   Re-entrant, allocation-free. */".to_string(),
         format!("#ifndef {guard}"),
         format!("#define {guard}"),
@@ -3077,12 +3145,16 @@ pub fn write(ctx: *mut RxCtx, walk: u32, unit: &Unit) -> Result<CUnit, Refusal> 
         "typedef struct {".to_string(),
         fields.join("\n"),
         format!("}} {name}_args_t;"),
-        format!("hawk_status_t {name}_c(const {name}_args_t* args, int64_t base, int64_t count, int64_t n_samples);"),
+        format!("{};", entry_signature(name, once)),
         "#endif".to_string(),
     ]
     .join("\n")
         + "\n";
-    let (loop_open, loop_close, mut helpers) = sample_loop(&writer.sums)?;
+    let (loop_open, loop_close, mut helpers) = if once {
+        once_frame()
+    } else {
+        sample_loop(&writer.sums)?
+    };
     if writer.draws != [false; 2] {
         helpers = format!("{}\n{helpers}", generator(writer.single, writer.draws));
     }
@@ -3094,14 +3166,13 @@ pub fn write(ctx: *mut RxCtx, walk: u32, unit: &Unit) -> Result<CUnit, Refusal> 
         format!("#include \"{name}.h\""),
         String::new(),
         helpers,
-        format!("hawk_status_t {name}_c(const {name}_args_t* args, int64_t base, int64_t count, int64_t n_samples)"),
+        entry_signature(name, once),
         "{".to_string(),
         "    hawk_status_t status = HAWK_OK;".to_string(),
-        "    int64_t i;".to_string(),
+        entry_locals(once),
         format!("    if ((args == NULL) || {missing}) {{"),
         "        status = HAWK_E_NULL;".to_string(),
-        "    } else if ((base < 0) || (base > n_samples) || (count < 0) || (count > (n_samples - base))) {".to_string(),
-        "        status = HAWK_E_RANGE;".to_string(),
+        entry_range_check(once),
         "    } else {".to_string(),
         loop_open,
         writer.body.join("\n"),

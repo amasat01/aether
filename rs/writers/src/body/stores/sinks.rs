@@ -94,23 +94,21 @@ pub(crate) fn indexed_store(f: &mut Frame, p: usize) -> Result<(), Refusal> {
         return element_update(f, h, "exchangeAt");
     }
     let shape = f.node(f.opp(p)[0]).ty.shape.clone();
-    if !shape.is_empty() {
+    let h = f.node(p).h;
+    let axes = door::axes_declared(f.ctx(), h)? > 0;
+    // a plane with axes states the elements of its components; a plane without (one runtime axis) takes the whole value at the
+    // sample index, as an own-column store does
+    if !shape.is_empty() && axes {
         return component_store(f, p, &shape);
     }
     let value = f.text(f.opp(p)[0]).clone();
     let indices: Vec<String> = f.opp(p)[1..].iter().map(|&q| f.text(q).clone()).collect();
-    let h = f.node(p).h;
     let target = binding_name(
         &text_field(f.ctx(), h, "role")?,
         0,
         &text_field(f.ctx(), h, "name")?,
     )?;
-    let (element, test) = element_at(
-        &target,
-        &indices,
-        &text_field(f.ctx(), h, "edge")?,
-        door::axes_declared(f.ctx(), h)? > 0,
-    )?;
+    let (element, test) = element_at(&target, &indices, &text_field(f.ctx(), h, "edge")?, axes)?;
     if element.contains("aether::edge::") {
         f.need(Need::Edge);
     }
@@ -460,10 +458,12 @@ pub(super) fn accum_of(f: &mut Frame, sink: u32) -> Result<(), Refusal> {
     )?;
     let value = f.arg(operands[0])?;
     let mut comp = if crate::ir::door::compensates(f.ctx(), h)? {
+        let stated = crate::ir::analysis::companions(f.ctx(), f.walk())?;
+        let plane = text_field(f.ctx(), h, "name")?;
         Some(binding_name(
             ZEROED_PLANE,
             0,
-            &format!("{}_c", text_field(f.ctx(), h, "name")?),
+            &crate::ir::analysis::correction_plane(&stated, &plane)?,
         )?)
     } else {
         None

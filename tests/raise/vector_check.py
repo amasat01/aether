@@ -13,6 +13,7 @@ from hawk.trace.kernel import Kernel
 import hawk.math as m
 
 import ulp
+from plane_report import with_corrections
 
 out = pathlib.Path(__file__).parent / "out" / "vectors_driver"
 RNG = np.random.default_rng(20261207)
@@ -84,7 +85,7 @@ def raised(name: str) -> Kernel:
     for line in (out / f"physics_{name}.planes").read_text().splitlines():
         role, plane, _, *rest = line.split()
         planes[plane] = declaration(role, rest[0] if rest else "-")
-    return Kernel(f"{name}_raised", tuple(roots), planes)
+    return Kernel(f"{name}_raised", tuple(roots), with_corrections((out / f"physics_{name}.planes"), planes))
 
 
 def bound(name: str) -> float:

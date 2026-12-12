@@ -7,6 +7,7 @@ from hawk import Grid, Terminated, _ir
 from hawk.trace.kernel import Kernel
 
 import ops_common
+from plane_report import with_corrections
 
 
 def digest_of(document: pathlib.Path) -> str:
@@ -23,7 +24,7 @@ def digest_of(document: pathlib.Path) -> str:
             planes[plane] = ops_common.declaration(role, plane, dtype)
     if axes:
         planes = {"lane": Grid[tuple(axes)], **planes}
-    return _ir.digest(Kernel("round_trip", tuple(roots), planes).walk)
+    return _ir.digest(Kernel("round_trip", tuple(roots), with_corrections(document.with_suffix(".planes"), planes)).walk)
 
 
 for line in pathlib.Path(sys.argv[1]).read_text().splitlines():

@@ -3,7 +3,8 @@
 #
 # needs   PYTHON  an interpreter that imports hawk with a cpu backend (raising needs the library's raise door)
 #         AERIE_AETHER_SRC  the folder holding the library's aether/ headers, for the native builds of the costs
-# option  COSTS=1 also measures the cost of the written derivatives (a few minutes)
+# option  COSTS=1 also measures the cost of the written derivatives and checks the cost row: the early-exit harmonics cost
+#         follows the loaded degree (a few minutes; a red row fails the run)
 # Prints one LEG line per value check and one NOT EXPRESSIBLE line per construct the path does not express; the
 # NOT EXPRESSIBLE lines are counted and do not fail the run.
 #
