@@ -2,12 +2,13 @@
 
 Releases after 0.2.7 are on [GitHub](https://github.com/amasat01/aether/releases): the notes are the pull request body.
 
-## Unreleased
+## 0.8.0 (unreleased)
 
-This section covers what changes from 0.7.3. The banded mode (double precision on GPUs with weak or no FP64) grows.
+This section covers what changes from 0.7.3. aether is no longer a Python package: its headers ship inside the backend libraries. The banded mode (double precision on GPUs with weak or no FP64) grows.
 
 ### Breaking
 
+- **`pip install aether-dsc` and `import aether` are gone.** No wheel is published for this release; Python users use hawk. The removed parts are listed under Removed.
 - **The host Fourier transforms take their loop from the caller.** `aether::fft::c2c`, `r2c` and `c2r` no longer take a thread count and no longer use OpenMP: the last argument is a loop that runs the independent chunks (`aether::fft::SerialLoop`, the default, runs them in order on the calling thread). Results are bit-identical for any loop. A caller that wants threads passes its own pool.
 
 ### Added
