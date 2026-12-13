@@ -44,6 +44,27 @@ pub(super) struct Emitter<'g> {
     pub loops: HashMap<u32, Vec<String>>,
 }
 
+/// The deepest nesting of parentheses an expression may have before it is held by a local. A compiler
+/// reads brackets by recursion and refuses (clang: 2048 levels) or runs out of stack well before a long
+/// chain of single-use sums, such as a series of many terms, is written on one line.
+const MAX_NESTING: usize = 64;
+
+/// The deepest nesting of parentheses in `text`.
+fn nesting(text: &str) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0usize);
+    for c in text.chars() {
+        match c {
+            '(' => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
+}
+
 /// Whether a type tag marks a factor of the library's own factor types.
 fn is_factor(tag: Option<&str>) -> bool {
     matches!(tag, Some("lu_factor" | "chol_factor" | "eigh_factor"))
@@ -195,7 +216,8 @@ impl<'g> Emitter<'g> {
         self.expr(node)
     }
 
-    /// Names a value that is read more than once, so that the text raises to one node, not one per read.
+    /// Names a value that is read more than once, so that the text raises to one node, not one per read,
+    /// and a value whose text nests parentheses deeper than `MAX_NESTING`.
     /// A boolean has no type an author declares: it is held by `auto`, which is a `bool` in a normal
     /// build and the traced condition in a raise.
     fn local_if_shared(&mut self, node: u32, text: String) -> Result<String, Refusal> {
@@ -236,7 +258,7 @@ impl<'g> Emitter<'g> {
                 | "SampleIndex"
                 | "SamplePosition"
         );
-        if !vector && (cheap || self.g.uses(node) < 2) {
+        if !vector && (cheap || (self.g.uses(node) < 2 && nesting(&text) < MAX_NESTING)) {
             return Ok(text);
         }
         let declared = if vector && ty.dtype == "bool" {

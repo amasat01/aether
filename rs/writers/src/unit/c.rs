@@ -257,14 +257,22 @@ fn field_of(slot: &Slot) -> Result<String, Refusal> {
     binding_name(slot.role.name(), slot.shape.len(), &slot.name)
 }
 
+/// The C element type of an integer plane, which every use of one takes: its declaration in the args struct, the cast a store makes,
+/// and whether the plane is read as the real of its value. A plane of the unit's `Int` (`i32`, `i64`) is the 64-bit plane the wire
+/// binds for it; a plane of `int32` or `uint32` is the narrow one. A plane of `bool` is the terminated mask, not an integer plane.
+pub(crate) fn integer_element(dtype: Dtype) -> Option<&'static str> {
+    match dtype {
+        Dtype::Int32 => Some("int32_t"),
+        Dtype::Uint32 => Some("uint32_t"),
+        Dtype::I32 | Dtype::I64 => Some("int64_t"),
+        Dtype::F64 | Dtype::F32 | Dtype::Bool => None,
+    }
+}
+
 /// The cast a real takes on its way into a plane of element `dtype`: an integer plane takes the value the real holds, already in the
 /// element's range.
-fn element_cast(dtype: Dtype) -> &'static str {
-    match dtype {
-        Dtype::Int32 => "(int32_t)",
-        Dtype::Uint32 => "(uint32_t)",
-        _ => "",
-    }
+fn element_cast(dtype: Dtype) -> String {
+    integer_element(dtype).map_or_else(String::new, |element| format!("({element})"))
 }
 
 /// Whether a slot is read by the unit (an input) rather than written.
@@ -296,15 +304,11 @@ fn check_unit(unit: &Unit) -> Result<(), Refusal> {
             Role::PlaneIn | Role::Uniform | Role::Mutable | Role::PlaneOut | Role::Out
                 if matches!(slot.dtype, Dtype::F64 | Dtype::F32) => {}
             Role::Terminated if slot.dtype == Dtype::Bool && slot.shape.is_empty() => {}
-            Role::Lookup
-                if matches!(
-                    slot.dtype,
-                    Dtype::F64 | Dtype::F32 | Dtype::Int32 | Dtype::Uint32
-                ) => {}
             // an integer plane is read as its value: exact to 2^53 in the float64 mode and to 2^24 in the float32 mode, whose
             // integer arithmetic is refused
-            Role::PlaneIn | Role::Mutable | Role::PlaneOut
-                if matches!(slot.dtype, Dtype::Int32 | Dtype::Uint32) => {}
+            Role::Lookup | Role::PlaneIn | Role::Mutable | Role::PlaneOut | Role::Uniform
+                if integer_element(slot.dtype).is_some() => {}
+            Role::Lookup if matches!(slot.dtype, Dtype::F64 | Dtype::F32) => {}
             role => {
                 return Err(nib(format!(
                     "the C target has no argument of role {} and element {}",
@@ -555,6 +559,7 @@ impl Writer {
             "Update" if within.is_none() => return self.update(ctx, walk, h, slots),
             "Update" => return self.update_in_loop(ctx, walk, h, slots),
             "Assign" => return self.assign_in_loop(ctx, h, slots),
+            "TapeWrite" if within.is_none() => return self.tape_write(ctx, h, slots),
             "SampleSum" if within.is_none() => return self.sample_sum(ctx, walk, h, slots),
             "Loop" => return self.lp(ctx, walk, unit, h, &place),
             "Dispatch" | "PredicatedDispatch" | "AutoDispatch" | "SegmentedDispatch" => {
@@ -614,10 +619,12 @@ impl Writer {
         if slot.role == Role::Mutable {
             self.prior.insert(field.clone());
         }
-        let whole = matches!(slot.dtype, Dtype::Int32 | Dtype::Uint32);
+        let whole = integer_element(slot.dtype).is_some();
         let mut parts = vec![];
         for c in 0..width(shape) {
-            let expr = if slot.role == Role::Uniform {
+            let expr = if slot.role == Role::Uniform && whole {
+                format!("((hawk_real_t)args->{field})")
+            } else if slot.role == Role::Uniform {
                 format!("args->{field}")
             } else if whole {
                 self.counts[0] += 1;
@@ -2098,7 +2105,7 @@ impl Writer {
             _ => false,
         };
         self.indexed.push((place.site, proven));
-        let whole_plane = matches!(slot.dtype, Dtype::Int32 | Dtype::Uint32);
+        let whole_plane = integer_element(slot.dtype).is_some();
         let components = width(shape);
         let mut parts = vec![];
         for c in 0..components {
@@ -2203,6 +2210,49 @@ impl Writer {
         Ok(())
     }
 
+    /// A row of a tape: the values, flattened component by component, stored at the row's place in the sample's tape plane when the
+    /// switch is not zero. The tape plane holds `rows * width` components per sample, so component `row * width + k` of sample `i` is at
+    /// `(row * width + k) * n_samples + i`, the place every plane component has.
+    fn tape_write(&mut self, ctx: *mut RxCtx, h: u32, slots: &[Slot]) -> Result<(), Refusal> {
+        let name = door::text_field(ctx, h, "name")?;
+        let slot = slots
+            .iter()
+            .find(|s| s.name == name && !reads(s.role))
+            .filter(|s| matches!(s.dtype, Dtype::F64 | Dtype::F32))
+            .ok_or_else(|| {
+                nib(format!(
+                    "a tape write into {name} the C target has no argument for"
+                ))
+            })?;
+        let width =
+            door::field_int(ctx, h, "width")?.ok_or_else(|| nib("a tape write holds no width"))?;
+        let field = field_of(slot)?;
+        let operands = self.operands(ctx, h)?;
+        let [row, on, values @ ..] = operands.as_slice() else {
+            return Err(nib("a tape write of no row and switch"));
+        };
+        let ([row], [on], false) = (
+            row.parts.as_slice(),
+            on.parts.as_slice(),
+            row.truth || on.truth,
+        ) else {
+            return Err(nib("a tape write whose row or switch is not one number"));
+        };
+        let pad = self.pad();
+        let mut lines = vec![format!("{pad}if ({on} != (hawk_real_t)0.0) {{")];
+        let mut offset = 0;
+        for part in values.iter().flat_map(|value| &value.parts) {
+            lines.push(format!(
+                "{pad}    args->{field}[((((hawk_int_t){row}) * {width} + {offset}) * n_samples) + i] = {part};"
+            ));
+            offset += 1;
+        }
+        lines.push(format!("{pad}}}"));
+        self.counts[1] += offset;
+        self.stores.extend(lines);
+        Ok(())
+    }
+
     /// A store into a plane inside a loop body: the one form a body commits, an add of each trip's elements into the plane at the
     /// element their key names (`plane[key] += element`, the reverse of a read at the loop's index). A key outside the plane adds
     /// nothing. Any other store in a loop body is refused by name.
@@ -2280,7 +2330,7 @@ impl Writer {
             })
             .filter(|s| {
                 matches!(s.dtype, Dtype::F64 | Dtype::F32)
-                    || ((folds || store) && matches!(s.dtype, Dtype::Int32 | Dtype::Uint32))
+                    || ((folds || store) && integer_element(s.dtype).is_some())
             })
             .ok_or_else(|| {
                 nib(format!(
@@ -2913,7 +2963,19 @@ fn args_struct(
         } else {
             format!("{:?}", slot.shape)
         };
+        // the pointer type of a plane: one declaration for every element, an integer plane by its own element type
+        let declared = |constant: bool| {
+            let element = integer_element(slot.dtype).unwrap_or("hawk_real_t");
+            format!(
+                "{:<19}",
+                format!("{}{element}*", if constant { "const " } else { "" })
+            )
+        };
         let (decl, how) = match slot.role {
+            // a by-value integer is the 64-bit `Int` whatever its width, as the wire binds it
+            Role::Uniform if integer_element(slot.dtype).is_some() => {
+                (format!("int64_t            {field};"), "by value")
+            }
             Role::Uniform => (format!("hawk_real_t        {field};"), "by value"),
             Role::Terminated if finish == Some(slot.name.as_str()) => (
                 format!("uint8_t*           {field};"),
@@ -2927,36 +2989,16 @@ fn args_struct(
                 format!("uint32_t*          {field};"),
                 "counter, the caller zeroes it",
             ),
-            Role::Lookup if slot.dtype == Dtype::Int32 => (
-                format!("const int32_t*     {field};"),
-                "table, read at an index",
-            ),
-            Role::Lookup if slot.dtype == Dtype::Uint32 => (
-                format!("const uint32_t*    {field};"),
-                "table, read at an index",
-            ),
             Role::Lookup => (
-                format!("const hawk_real_t* {field};"),
+                format!("{}{field};", declared(true)),
                 "table, read at an index",
             ),
-            Role::Mutable | Role::PlaneOut if slot.dtype == Dtype::Int32 => (
-                format!("int32_t*           {field};"),
-                "SoA, pitch n_samples",
-            ),
-            Role::Mutable | Role::PlaneOut if slot.dtype == Dtype::Uint32 => (
-                format!("uint32_t*          {field};"),
-                "SoA, pitch n_samples",
-            ),
-            Role::PlaneIn if slot.dtype == Dtype::Int32 => (
-                format!("const int32_t*     {field};"),
-                "SoA, pitch n_samples",
-            ),
-            Role::PlaneIn if slot.dtype == Dtype::Uint32 => (
-                format!("const uint32_t*    {field};"),
+            Role::Mutable | Role::PlaneOut => (
+                format!("{}{field};", declared(false)),
                 "SoA, pitch n_samples",
             ),
             Role::PlaneIn => (
-                format!("const hawk_real_t* {field};"),
+                format!("{}{field};", declared(true)),
                 "SoA, pitch n_samples",
             ),
             _ => (
@@ -3240,4 +3282,73 @@ pub fn write(ctx: *mut RxCtx, walk: u32, unit: &Unit) -> Result<CUnit, Refusal> 
         header,
         report,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A slot of the role and element, named `name`.
+    fn slot(role: Role, name: &str, dtype: Dtype) -> Slot {
+        Slot {
+            role,
+            name: name.to_string(),
+            dtype,
+            shape: vec![],
+            index: 0,
+            axes: None,
+            zeroed: false,
+        }
+    }
+
+    /// The fields of the args struct of `slots`, with the interface comments dropped.
+    fn declared(slots: &[Slot]) -> Vec<String> {
+        let (fields, _) = args_struct(slots, None, &Counters(vec![])).unwrap();
+        fields
+            .iter()
+            .map(|f| {
+                f.split("/*")
+                    .next()
+                    .unwrap()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_written_integer_plane_is_declared_beside_the_float_planes_by_the_one_description() {
+        let slots = [
+            slot(Role::Mutable, "x", Dtype::F64),
+            slot(Role::Mutable, "count", Dtype::I32),
+            slot(Role::PlaneOut, "narrow", Dtype::Int32),
+            slot(Role::PlaneOut, "unsigned", Dtype::Uint32),
+            slot(Role::PlaneIn, "seen", Dtype::I64),
+            slot(Role::Uniform, "on", Dtype::I32),
+            slot(Role::Uniform, "dt", Dtype::F64),
+        ];
+        assert_eq!(
+            declared(&slots),
+            [
+                "hawk_real_t* mut_x;",
+                "int64_t* mut_count;",
+                "int32_t* wout_narrow;",
+                "uint32_t* wout_unsigned;",
+                "const int64_t* psc_seen;",
+                "int64_t uni_on;",
+                "hawk_real_t uni_dt;",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_integer_planes_are_the_ones_the_wire_binds_and_a_truth_plane_is_not_one() {
+        assert_eq!(integer_element(Dtype::I32), Some("int64_t"));
+        assert_eq!(integer_element(Dtype::I64), Some("int64_t"));
+        assert_eq!(integer_element(Dtype::Int32), Some("int32_t"));
+        assert_eq!(integer_element(Dtype::Uint32), Some("uint32_t"));
+        assert_eq!(integer_element(Dtype::Bool), None);
+        assert_eq!(integer_element(Dtype::F32), None);
+    }
 }

@@ -135,6 +135,45 @@ fn a_value_read_twice_is_one_local_and_the_names_count_up_in_order() {
     assert_eq!(text, kernel_text(g.0, &[root], "k", &[]).unwrap());
 }
 
+/// The deepest nesting of parentheses on any line of `text`.
+fn deepest_nesting(text: &str) -> usize {
+    text.lines()
+        .map(|line| {
+            let mut depth = 0usize;
+            let mut deepest = 0usize;
+            for c in line.chars() {
+                match c {
+                    '(' => {
+                        depth += 1;
+                        deepest = deepest.max(depth);
+                    }
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+            }
+            deepest
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+#[test]
+fn a_long_chain_of_single_use_terms_is_cut_into_locals_so_that_no_line_nests_deeply() {
+    // y = (((a + b) * b + b) * b + b) ... 400 terms, every node read once: written whole it nests 800 deep, past what
+    // a compiler's parser accepts.
+    let g = Graph::new();
+    let (a, b) = (g.plane("a"), g.plane("b"));
+    let mut chain = a;
+    for _ in 0..400 {
+        let scaled = g.op("mul", &[chain, b]);
+        chain = g.op("add", &[scaled, b]);
+    }
+    let root = g.store(chain);
+    let text = kernel_text(g.0, &[root], "k", &[]).unwrap();
+    assert!(deepest_nesting(&text) <= 66, "{}", deepest_nesting(&text));
+    assert!(text.contains("aether::Real value1 ="), "{text}");
+}
+
 #[test]
 fn a_local_never_takes_the_name_of_a_parameter() {
     let (g, root) = squares_of_sums(("value0", "b"));

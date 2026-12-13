@@ -314,19 +314,15 @@ def main() -> None:
         report(label, cost("entry.cpp", name, ("position",), define))
     for top in (8, 20, 70):
         label = f"step 4 loaded harmonics, declared degree {top}"
-        try:
-            report(
-                label,
-                cost(
-                    "entry.cpp",
-                    "harmonicGravityLoaded",
-                    ("position",),
-                    [f"PILOT_MAX_DEGREE={top}"],
-                ),
-            )
-        except AssertionError as error:
-            # The compiler itself fails on a translation unit this large; the line says which one.
-            print(f"NOT EXPRESSIBLE: the build of {label}: {error}")
+        report(
+            label,
+            cost(
+                "entry.cpp",
+                "harmonicGravityLoaded",
+                ("position",),
+                [f"PILOT_MAX_DEGREE={top}"],
+            ),
+        )
     if not check_cost_follows_loaded_degree(run_cost()):
         raise SystemExit(1)
 
