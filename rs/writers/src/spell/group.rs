@@ -1,6 +1,7 @@
 //! The spelling of what only a group has: the lane's place and size, and the scratch arrays with their elements. A scratch
 //! plane is local to one group; a value of rank above zero is held one array per component (structure of arrays), so the
 //! loop over the lanes of a phase reads and writes unit-stride arrays.
+use super::integers::{index_type, Text};
 use super::{binding_name, edged, element, ext, guarded, vocabulary};
 use crate::kind::OpKind;
 use crate::refuse::{nib, Refusal};
@@ -104,10 +105,9 @@ pub fn scratch_array(name: &str, component: Option<usize>) -> String {
 pub(crate) fn scratch_type(dtype: &str) -> Result<&'static str, Refusal> {
     match dtype {
         "f64" | "f32" => Ok("Real"),
-        "i32" => Ok("std::int32_t"),
-        "i64" => Ok("std::int64_t"),
         "bool" => Ok("bool"),
-        other => Err(nib(format!("a scratch of element type {other}"))),
+        other => index_type(Text::Unit, other)
+            .ok_or_else(|| nib(format!("a scratch of element type {other}"))),
     }
 }
 
@@ -451,12 +451,21 @@ mod tests {
         );
         assert_eq!(
             scratch_declare("v", "i32", &[3], 8).unwrap(),
-            vec![
-                "std::int32_t scr_v_0[8];",
-                "std::int32_t scr_v_1[8];",
-                "std::int32_t scr_v_2[8];"
-            ]
+            vec!["Int scr_v_0[8];", "Int scr_v_1[8];", "Int scr_v_2[8];"]
         );
+    }
+
+    /// Oracle: the view the runtime binds a scratch plane through. A scratch the runtime holds is read through a pointer into a
+    /// view of the plane, so its element type is the view's element type, of whatever width the unit's `Int` is.
+    #[test]
+    fn a_scratch_element_is_the_element_of_the_view_that_holds_it() {
+        for dtype in ["f64", "f32", "i32", "i64", "bool"] {
+            assert_eq!(
+                scratch_type(dtype).unwrap(),
+                element(dtype).unwrap(),
+                "{dtype}"
+            );
+        }
     }
 
     /// Oracle: the declarations by hand. A work array of 8 lanes is `hawk_work_5` in both realisations: a local array, or the slice
@@ -486,7 +495,7 @@ mod tests {
         assert_eq!(planed.len(), 3);
         assert_eq!(
             planed[2],
-            "std::int32_t* __restrict scr_v_2 = reinterpret_cast<std::int32_t*>(lut_group_scratch_v.data()) + (hawk_base / 8) * 24 + 16;"
+            "Int* __restrict scr_v_2 = reinterpret_cast<Int*>(lut_group_scratch_v.data()) + (hawk_base / 8) * 24 + 16;"
         );
     }
 

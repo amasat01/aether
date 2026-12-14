@@ -191,6 +191,7 @@ fn sample_sum_sinks(
     mode: &unit::Mode,
 ) -> Result<Vec<sums::SumSink>, Refusal> {
     let sum_nodes = sums::sample_sum_nodes(ctx, &unit.sinks)?;
+    sums::refuse_unwritten_contract(ctx, &unit.name, &sum_nodes, "the device text")?;
     let mut sum_sinks = sums::sum_sinks(ctx, walk, &sum_nodes, w)?;
     if !sum_sinks.is_empty() {
         sums::refuse_grouped_sum(&unit.name, unit.active.as_ref())?;

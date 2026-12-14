@@ -17,6 +17,7 @@ use crate::ir::door::RxCtx;
 use crate::lanes::cut::Carry;
 use crate::lanes::split::LaneSplit;
 use crate::refuse::{nib, Refusal};
+use crate::spell::integers::integer_bytes;
 
 /// The share of a cache level a tile's lane arrays may fill.
 const CACHE_SHARE: f64 = 0.5;
@@ -101,9 +102,8 @@ impl TileRule {
 pub fn bytes_of(dtype: &str, real_bytes: i64) -> i64 {
     match dtype {
         "f64" | "f32" => real_bytes,
-        "i32" | "i64" => 8,
         "bool" => 1,
-        _ => 4,
+        d => integer_bytes(d).unwrap_or(4),
     }
 }
 

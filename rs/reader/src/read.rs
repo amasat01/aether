@@ -501,6 +501,14 @@ const QUALIFIERS: [&str; 9] = [
     "constexpr",
 ];
 
+/// The operators that bind no tighter than a comparison (the relational ones, `<=>`, equality, the logical ones, `?:`
+/// and every assignment): none may stand at the top level of a loop's stop.
+const LOOSE_OPERATORS: [&str; 30] = [
+    "<", ">", "<=", ">=", "<=>", "==", "!=", "&&", "||", "?", ":", "=", "+=", "-=", "*=", "/=",
+    "%=", "&=", "|=", "^=", "<<=", ">>=", "and", "or", "not_eq", "and_eq", "or_eq", "xor_eq",
+    "throw", ",",
+];
+
 /// The integer types a convertible loop index may be declared with.
 const INDEX_TYPES: [&str; 20] = [
     "int",
@@ -1304,6 +1312,11 @@ impl Parser<'_, '_> {
         if cond.len() < 3 || cond[0] != index {
             return None;
         }
+        // The stop is lifted out of `i < STOP` into an argument of its own: an operator that binds no tighter than the
+        // comparison would change meaning (`i < n && ok` is `(i < n) && ok`, not a stop of `n && ok`).
+        if self.loose_operator(parts[1].0 + 2, parts[1].1) {
+            return None;
+        }
         // `!=` leaves by equality: it is read only for a step of one, in the direction the step goes.
         let (counts_down, inclusive) = match cond[1] {
             "<" | "!=" => (false, false),
@@ -1334,6 +1347,54 @@ impl Parser<'_, '_> {
             descending,
             inclusive,
         })
+    }
+
+    /// Whether the tokens `[from, to)` hold, outside brackets, an operator that binds no tighter than a comparison:
+    /// another comparison, equality, `&&`, `||`, `?:` or an assignment. Such an operand cannot stand for the whole bound
+    /// of `i < bound`. A `<` that opens a template argument list (a name, `<`, the matching `>`, then `(`, `::` or the
+    /// end) is not an operator.
+    fn loose_operator(&self, from: usize, to: usize) -> bool {
+        let mut depth = 0usize;
+        let mut j = from;
+        while j < to {
+            let w = self.s.word(j);
+            match w {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" => depth = depth.saturating_sub(1),
+                "<" if depth == 0 && j > from && is_name(self.s.word(j - 1)) => {
+                    if let Some(close) = self.template_close(j, to) {
+                        j = close;
+                    } else {
+                        return true;
+                    }
+                }
+                _ if depth == 0 && LOOSE_OPERATORS.contains(&w) => return true,
+                _ => {}
+            }
+            j += 1;
+        }
+        false
+    }
+
+    /// The `>` closing the template argument list that opens at `open`, when the list is followed by `(`, `::` or the
+    /// end of `[open, to)` and holds no logical or conditional operator.
+    fn template_close(&self, open: usize, to: usize) -> Option<usize> {
+        let mut nest = 0usize;
+        for j in open..to {
+            match self.s.word(j) {
+                "<" => nest += 1,
+                ">" => {
+                    nest -= 1;
+                    if nest == 0 {
+                        let after = if j + 1 < to { self.s.word(j + 1) } else { "" };
+                        return matches!(after, "" | "(" | "::").then_some(j);
+                    }
+                }
+                "&&" | "||" | "?" | ";" => return None,
+                _ => {}
+            }
+        }
+        None
     }
 
     /// `aether::bounded(C, N)` filling the header `[from, to)` exactly.

@@ -4,7 +4,7 @@
 use super::{element, Walk};
 use crate::contract::types::Active;
 use crate::ir::door::{self, RxCtx};
-use crate::refuse::{fault, Refusal};
+use crate::refuse::{fault, not_written, Refusal};
 use crate::spell::binding_name;
 
 /// One sample-sum sink: its operation (`sum`, `max` or `min`), the plane it stores to and that
@@ -135,6 +135,35 @@ pub fn refuse_grouped_sum(name: &str, active: Option<&Active>) -> Result<(), Ref
         return Err(fault(format!(
             "{name}: a sum over samples with a lane group above 1 is not written yet"
         )));
+    }
+    Ok(())
+}
+
+/// The contract a sample-sum sink states: `auto`, `compensated` or `ordered`; a record that holds none is `auto`.
+pub fn sample_sum_contract(ctx: *mut RxCtx, node: u32) -> Result<String, Refusal> {
+    Ok(door::field_text(ctx, node, "contract")?.unwrap_or_else(|| "auto".into()))
+}
+
+/// The refusal of a sum of every sample stored to a cell whose stated contract the text of `target` does not give.
+///
+/// The row sums of a unit fold the samples of a row pairwise with the rounding error of each addition carried along, and the
+/// runtime folds the rows' cells in a fixed tree: that gives `auto` (the target chooses) and `compensated`, with the same bits
+/// on every launch. It does not add the samples one after another, which is what `ordered` states (`aether/accum/Contract.h`),
+/// so `ordered` is refused by name instead of written as another order. A minimum, a maximum and a position are exact whatever
+/// the order, so every contract holds for them.
+pub fn refuse_unwritten_contract(
+    ctx: *mut RxCtx,
+    kernel: &str,
+    sums: &[u32],
+    target: &str,
+) -> Result<(), Refusal> {
+    for &node in sums {
+        let contract = sample_sum_contract(ctx, node)?;
+        if contract == "ordered" && door::text_field(ctx, node, "op")? == "sum" {
+            return Err(not_written(format!(
+                "{kernel}: a sum of every sample stored to a cell with contract '{contract}' is not written for {target}"
+            )));
+        }
     }
     Ok(())
 }

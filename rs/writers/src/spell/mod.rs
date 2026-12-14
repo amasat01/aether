@@ -3,10 +3,13 @@
 //! it does not spell yet is a refusal "not in this build: <construct>".
 mod band;
 pub mod group;
+pub mod integers;
+pub mod nesting;
 pub mod vocabulary;
 use crate::kind::{OpKind, KEPT_PLANE, ZEROED_PLANE};
 use crate::refuse::{nib, Refusal};
 pub use band::{band_literal, literal_op};
+use integers::{index_type, plane_type, Text};
 
 /// The prefix of the names a role's slots are bound under, none for a role that has no binding. A plane read per sample is
 /// named by the rank of its value: scalar, vector, matrix, or a general plane.
@@ -434,9 +437,8 @@ pub fn scalar_op(
 fn element(dtype: &str) -> Result<&'static str, Refusal> {
     match dtype {
         "f64" | "f32" => Ok("Real"),
-        "i32" | "i64" => Ok("Int"),
         "bool" => Ok("bool"),
-        d => Err(nib(format!("element type {d}"))),
+        d => index_type(Text::Unit, d).ok_or_else(|| nib(format!("element type {d}"))),
     }
 }
 /// INT_PLANE_DTYPES (raptor ir core.json consts): the integer plane dtypes, spelled std::<dtype>_t.
@@ -450,7 +452,9 @@ pub fn element_type(dtype: &str) -> Result<String, Refusal> {
 /// The C++ element type of `dtype`, as the spelling helpers take it.
 fn elem(dtype: &str) -> Result<String, Refusal> {
     if int_plane(dtype) {
-        Ok(format!("std::{dtype}_t"))
+        plane_type(Text::Unit, dtype)
+            .map(String::from)
+            .ok_or_else(|| nib(format!("element type {dtype}")))
     } else {
         element(dtype).map(String::from)
     }

@@ -10,6 +10,7 @@ use crate::ir::door::RxCtx;
 use crate::kind::{written_role, KEPT_PLANE, ZEROED_PLANE};
 use crate::refuse::{fault, not_written, Refusal};
 use crate::spell::binding_name;
+use crate::spell::integers::{integer_type, Text};
 use text::*;
 
 pub mod boxed;
@@ -246,14 +247,10 @@ pub struct Walk {
 pub fn element(dtype: &str) -> Result<String, Refusal> {
     Ok(match dtype {
         "f64" | "f32" => "Real".into(),
-        "i32" | "i64" => "Int".into(),
-        d if INT_PLANE.contains(&d) => format!("std::{d}_t"),
         "bool" => "bool".into(),
-        d => {
-            return Err(not_written(format!(
-                "no C++ element spelling for dtype {d:?}"
-            )))
-        }
+        d => integer_type(Text::Unit, d)
+            .ok_or_else(|| not_written(format!("no C++ element spelling for dtype {d:?}")))?
+            .into(),
     })
 }
 

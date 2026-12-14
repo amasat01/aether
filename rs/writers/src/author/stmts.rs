@@ -77,19 +77,36 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// A reduction over all the samples written straight to a plane. The sink holds the operation
-    /// and no contract, so the text is the plain `aether::sum`, `min`, `max`, `argmin` or `argmax`; the plane is
-    /// a cell holding the one value.
+    /// A reduction over all the samples written straight to a plane: `aether::sum`, `min`, `max`, `argmin` or `argmax`
+    /// of the value, the plane being a cell holding the one value. A sum states its contract as the spelling
+    /// `aether::sum(x, aether::contract::ordered)` or `compensated`, as the reduction read back in an expression does; the
+    /// `auto` contract is the bare call. The other operations take no contract word, so they are refused under one.
     fn sample_sum(&mut self, node: u32) -> Result<Vec<String>, Refusal> {
         let (name, op) = (self.g.text(node, "name")?, self.g.text(node, "op")?);
-        if !matches!(op.as_str(), "sum" | "min" | "max" | "argmin" | "argmax") {
-            return Err(self
-                .g
-                .refuse(format!("the sample sum with the operation {op}")));
-        }
+        let contract =
+            door::field_text(self.g.ctx, node, "contract")?.unwrap_or_else(|| "auto".into());
         self.includes.insert("aether/accum/SampleReduce.h");
         let value = self.expr(self.g.operands(node)?[0])?;
-        Ok(vec![format!("{name} = aether::{op}({});", unparen(&value))])
+        let value = unparen(&value);
+        let call = match (op.as_str(), contract.as_str()) {
+            ("sum" | "min" | "max" | "argmin" | "argmax", "auto") => {
+                format!("aether::{op}({value})")
+            }
+            ("sum", "ordered" | "compensated") => {
+                format!("aether::sum({value}, aether::contract::{contract})")
+            }
+            ("sum" | "min" | "max" | "argmin" | "argmax", _) => {
+                return Err(self.g.refuse(format!(
+                    "the sample sum with the operation {op} under {contract}"
+                )))
+            }
+            _ => {
+                return Err(self
+                    .g
+                    .refuse(format!("the sample sum with the operation {op}")))
+            }
+        };
+        Ok(vec![format!("{name} = {call};")])
     }
 
     /// A store of a value into a written plane at the sample.

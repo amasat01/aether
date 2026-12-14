@@ -9,8 +9,10 @@ use crate::ir::door::{self, RxCtx};
 use crate::ir::runtime_names::mix_plane;
 use crate::kind::OpKind;
 use crate::refuse::{nib, Refusal};
+use crate::spell::integers::{integer_type, Text};
+use crate::spell::nesting::{nesting, MAX_NESTING_C};
 use crate::spell::{binding_name, real_literal};
-use crate::unit::sums::is_position;
+use crate::unit::sums::{is_position, refuse_unwritten_contract};
 use std::collections::{BTreeSet, HashMap};
 
 mod eigh;
@@ -163,6 +165,7 @@ struct Place {
 }
 
 /// The state of one write.
+#[derive(Default)]
 struct Writer {
     /// The statements of the sample loop's body.
     body: Vec<String>,
@@ -218,6 +221,12 @@ struct Writer {
     stores: Vec<String>,
     /// The finish statements: they are the last text of the guarded scope, after every store.
     epilogue: Vec<String>,
+    /// The integer a real-valued part was made from, by the part's text: the sample index and the integer planes. An index that
+    /// came from one is read as that integer, never back through `hawk_real_t`, which in the float32 mode holds integers exactly
+    /// only up to 2^24.
+    exact: HashMap<String, String>,
+    /// How many partial values of long chains have been written to locals, which names the next.
+    spills: usize,
 }
 
 /// The C text of a real constant: the writer's one literal spelling, cast to the unit's real type.
@@ -238,17 +247,25 @@ fn mentions(line: &str, name: &str) -> bool {
     })
 }
 
-/// The product of the extents of a shape: how many components a value has.
+/// The most components one value of the walk may have: the C text writes a statement for each, so a value past this is refused before
+/// any text is made.
+const MAX_COMPONENTS: i64 = 1 << 16;
+
+/// The product of the extents of a shape: how many components a value has. A shape `check_shape` accepts has a product that fits.
 fn width(shape: &[i64]) -> usize {
     shape.iter().product::<i64>().max(1) as usize
 }
 
-/// Right-nested sum of `terms`, highest index outermost and no seed: `e2 + (e1 + e0)`.
-fn fold(terms: &[String]) -> String {
-    match terms {
-        [one] => one.clone(),
-        [rest @ .., last] => format!("({last} + {})", fold(rest)),
-        [] => "0.0".into(),
+/// Refuses a shape with a negative extent or more than `MAX_COMPONENTS` components, the product taken with overflow checked.
+fn check_shape(shape: &[i64]) -> Result<(), Refusal> {
+    let count = shape.iter().try_fold(1i64, |count, &extent| {
+        (extent >= 0).then(|| count.checked_mul(extent)).flatten()
+    });
+    match count {
+        Some(count) if count <= MAX_COMPONENTS => Ok(()),
+        _ => Err(nib(format!(
+            "the C target writes a value of up to {MAX_COMPONENTS} components, not one of shape {shape:?}"
+        ))),
     }
 }
 
@@ -261,12 +278,12 @@ fn field_of(slot: &Slot) -> Result<String, Refusal> {
 /// and whether the plane is read as the real of its value. A plane of the unit's `Int` (`i32`, `i64`) is the 64-bit plane the wire
 /// binds for it; a plane of `int32` or `uint32` is the narrow one. A plane of `bool` is the terminated mask, not an integer plane.
 pub(crate) fn integer_element(dtype: Dtype) -> Option<&'static str> {
-    match dtype {
-        Dtype::Int32 => Some("int32_t"),
-        Dtype::Uint32 => Some("uint32_t"),
-        Dtype::I32 | Dtype::I64 => Some("int64_t"),
-        Dtype::F64 | Dtype::F32 | Dtype::Bool => None,
-    }
+    integer_type(Text::C, dtype.name())
+}
+
+/// The C spelling of the integer dtype `dtype`, for the text that names one dtype outright.
+fn c_integer(dtype: &str) -> &'static str {
+    integer_type(Text::C, dtype).expect("the C text holds every integer dtype of the IR")
 }
 
 /// The cast a real takes on its way into a plane of element `dtype`: an integer plane takes the value the real holds, already in the
@@ -483,6 +500,44 @@ impl Writer {
         full
     }
 
+    /// `expr` as it stands, or written to a fresh local and replaced by its name when its parentheses nest to the limit of a C text.
+    /// The local holds the value the expression had, so a chain extended step by step is evaluated in the order it states.
+    fn bounded(&mut self, expr: String, truth: bool) -> String {
+        if nesting(&expr) < MAX_NESTING_C {
+            return expr;
+        }
+        self.spills += 1;
+        self.local(format!("hawk_chain{}", self.spills), &expr, truth)
+    }
+
+    /// Right-nested sum of `terms`, highest index outermost and no seed: `e2 + (e1 + e0)`; cut into locals where it nests too deep.
+    fn fold(&mut self, terms: &[String]) -> String {
+        let Some((first, rest)) = terms.split_first() else {
+            return "0.0".into();
+        };
+        let mut sum = first.clone();
+        for term in rest {
+            sum = self.bounded(format!("({term} + {sum})"), false);
+        }
+        sum
+    }
+
+    /// The position the loop of the unit is at, as a real, remembered as the integer `i` it is.
+    fn sample_index(&mut self) -> Value {
+        let real = "((hawk_real_t)i)".to_string();
+        self.exact.insert(real.clone(), "i".into());
+        Value {
+            parts: vec![real],
+            truth: false,
+        }
+    }
+
+    /// The integer expression of the index whose real-valued text is `real`: the integer it was made from when it has one, else
+    /// the real converted.
+    fn whole_of(&self, real: &str) -> String {
+        self.exact.get(real).cloned().unwrap_or_else(|| whole(real))
+    }
+
     /// The indent of the line being written.
     fn pad(&self) -> String {
         " ".repeat(12 + 4 * self.depth)
@@ -523,6 +578,7 @@ impl Writer {
             )));
         }
         let shape = ty.shape;
+        check_shape(&shape)?;
         let place = match within {
             // a node of a loop body has no place in the walk: it is named by its handle, and reports the loop's place
             Some(outer) => Place {
@@ -547,10 +603,7 @@ impl Writer {
             "Leaf" => self.leaf(ctx, h, &place, &shape, slots)?,
             "Const" | "RoleConst" => self.constant(ctx, h)?,
             // the position the loop of the unit is at: the sample, or the key for a unit that ranges over keys
-            "SampleIndex" => Value {
-                parts: vec!["((hawk_real_t)i)".into()],
-                truth: false,
-            },
+            "SampleIndex" => self.sample_index(),
             "Op" => self.op(ctx, h, &place, &shape)?,
             "Select" => self.select(ctx, h, &place, &shape)?,
             "At" => self.at(ctx, h, &place, &shape, slots)?,
@@ -560,7 +613,9 @@ impl Writer {
             "Update" => return self.update_in_loop(ctx, walk, h, slots),
             "Assign" => return self.assign_in_loop(ctx, h, slots),
             "TapeWrite" if within.is_none() => return self.tape_write(ctx, h, slots),
-            "SampleSum" if within.is_none() => return self.sample_sum(ctx, walk, h, slots),
+            "SampleSum" if within.is_none() => {
+                return self.sample_sum(ctx, walk, &unit.name, h, slots)
+            }
             "Loop" => return self.lp(ctx, walk, unit, h, &place),
             "Dispatch" | "PredicatedDispatch" | "AutoDispatch" | "SegmentedDispatch" => {
                 self.dispatch(ctx, walk, h, &place, &shape)?
@@ -622,19 +677,22 @@ impl Writer {
         let whole = integer_element(slot.dtype).is_some();
         let mut parts = vec![];
         for c in 0..width(shape) {
-            let expr = if slot.role == Role::Uniform && whole {
-                format!("((hawk_real_t)args->{field})")
-            } else if slot.role == Role::Uniform {
+            let load = if slot.role == Role::Uniform {
                 format!("args->{field}")
-            } else if whole {
-                self.counts[0] += 1;
-                // an integer plane is read as the real of its value: every use is an arithmetic one, never an integer operation
-                format!("((hawk_real_t)args->{field}[({c} * n_samples) + i])")
             } else {
                 self.counts[0] += 1;
                 format!("args->{field}[({c} * n_samples) + i]")
             };
+            // an integer plane is read as the real of its value: every use is an arithmetic one, never an integer operation
+            let expr = if whole {
+                format!("((hawk_real_t){load})")
+            } else {
+                load.clone()
+            };
             let part = self.local(format!("{}_{c}", place.stem), &expr, false);
+            if whole {
+                self.exact.insert(part.clone(), load);
+            }
             // a load inside a loop body (its stem is the node's handle, not a walk position) is counted once per trip, which the
             // count taken back below does not know
             if slot.role != Role::Uniform && place.stem.starts_with('v') {
@@ -890,6 +948,7 @@ impl Writer {
         }
         let stem = place.stem.clone();
         let real = "hawk_real_t";
+        let narrow = c_integer("int32");
         let (zero, one, half) = (
             "((hawk_real_t)0.0)",
             "((hawk_real_t)1.0)",
@@ -977,11 +1036,11 @@ impl Writer {
                 let cells = n * n;
                 if kind == OpKind::Lu {
                     code.push(format!("{real} {stem}_a[{cells}];"));
-                    code.push(format!("int32_t {stem}_piv[{n}];"));
+                    code.push(format!("{narrow} {stem}_piv[{n}];"));
                     for (t, part) in matrix.parts.iter().enumerate() {
                         code.push(format!("{stem}_a[{t}] = {part};"));
                     }
-                    code.push(format!("int32_t {stem}_info = 0;"));
+                    code.push(format!("{narrow} {stem}_info = 0;"));
                     let fabs = self.call("fabs");
                     code.push(format!(
                         "for (int64_t {stem}_j = 0; {stem}_j < {n}; {stem}_j++) {{"
@@ -1010,7 +1069,7 @@ impl Writer {
                     code.push(format!("        const {real} {stem}_v = {fabs}({stem}_a[{stem}_i * {n} + {stem}_j]);"));
                     code.push(format!("        if ({stem}_v > {stem}_big) {{ {stem}_big = {stem}_v; {stem}_p = {stem}_i; }}"));
                     code.push("    }".into());
-                    code.push(format!("    {stem}_piv[{stem}_j] = (int32_t){stem}_p;"));
+                    code.push(format!("    {stem}_piv[{stem}_j] = ({narrow}){stem}_p;"));
                     code.push(format!(
                         "    if ({stem}_a[{stem}_p * {n} + {stem}_j] != {zero}) {{"
                     ));
@@ -1031,7 +1090,7 @@ impl Writer {
                         "            {stem}_a[{stem}_i * {n} + {stem}_j] *= {stem}_r;"
                     ));
                     code.push("        }".into());
-                    code.push(format!("    }} else if ({stem}_info == 0) {{ {stem}_info = (int32_t)({stem}_j + 1); }}"));
+                    code.push(format!("    }} else if ({stem}_info == 0) {{ {stem}_info = ({narrow})({stem}_j + 1); }}"));
                     code.push("}".into());
                     self.equality.push(place.site);
                     self.domain.push((place.site, "div", false, format!("{} is defined on part of the reals; its operand is not proven in the domain", "div")));
@@ -1048,7 +1107,7 @@ impl Writer {
                     ));
                     code.push(format!("    {stem}_l[{stem}_t] = {zero};"));
                     code.push("}".into());
-                    code.push(format!("int32_t {stem}_info = 0;"));
+                    code.push(format!("{narrow} {stem}_info = 0;"));
                     code.push(format!(
                         "for (int64_t {stem}_j = 0; {stem}_j < {n}; {stem}_j++) {{"
                     ));
@@ -1074,7 +1133,7 @@ impl Writer {
                     code.push(format!("                {stem}_l[{stem}_i * {n} + {stem}_j] = {stem}_s / {stem}_ljj;"));
                     code.push("            }".into());
                     code.push(format!(
-                        "        }} else {{ {stem}_info = (int32_t)({stem}_j + 1); }}"
+                        "        }} else {{ {stem}_info = ({narrow})({stem}_j + 1); }}"
                     ));
                     code.push("    }".into());
                     code.push("}".into());
@@ -1287,18 +1346,19 @@ impl Writer {
                     .map(|c| format!("({} * {})", a.parts[c], b.parts[c]))
                     .collect();
                 self.counts[2] += 2 * a.parts.len() as i64 - 1;
-                vec![fold(&terms)]
+                vec![self.fold(&terms)]
             }
             (OpKind::Norm, [a]) => {
                 let terms: Vec<String> = a.parts.iter().map(|p| format!("({p} * {p})")).collect();
                 self.counts[2] += 2 * a.parts.len() as i64 - 1;
                 self.counts[3] += 1;
                 let sqrt = self.call("sqrt");
-                vec![format!("{sqrt}({})", fold(&terms))]
+                let sum = self.fold(&terms);
+                vec![format!("{sqrt}({sum})")]
             }
             (OpKind::Sum, [a]) => {
                 self.counts[2] += a.parts.len() as i64 - 1;
-                vec![fold(&a.parts)]
+                vec![self.fold(&a.parts)]
             }
             (OpKind::Vec, parts) => parts.iter().map(|p| p.parts[0].clone()).collect(),
             (OpKind::Splat, [a]) if a.parts.len() == 1 => vec![a.parts[0].clone(); width],
@@ -1360,7 +1420,8 @@ impl Writer {
             (OpKind::QuatRecip, [q]) if q.parts.len() == 4 => {
                 self.counts[2] += 12;
                 let squares: Vec<String> = q.parts.iter().map(|p| format!("({p} * {p})")).collect();
-                let r = format!("({ONE} / {})", fold(&squares));
+                let sum = self.fold(&squares);
+                let r = format!("({ONE} / {sum})");
                 let flip = |k: usize| format!("({} * (hawk_real_t)-1.0)", q.parts[k]);
                 vec![
                     format!("({r} * {})", q.parts[0]),
@@ -1521,13 +1582,11 @@ impl Writer {
             let (last, others) = parts
                 .split_last()
                 .ok_or_else(|| nib("an element of no value"))?;
-            return Ok(vec![others
-                .iter()
-                .enumerate()
-                .rev()
-                .fold(last.clone(), |rest, (at, part)| {
-                    format!("({} ? {part} : {rest})", named(at))
-                })]);
+            let mut chain = last.clone();
+            for (at, part) in others.iter().enumerate().rev() {
+                chain = self.bounded(format!("({} ? {part} : {chain})", named(at)), false);
+            }
+            return Ok(vec![chain]);
         };
         if kind == OpKind::AddAt {
             self.counts[2] += parts.len() as i64;
@@ -1935,31 +1994,31 @@ impl Writer {
         let parts = match (kind, args, shapes) {
             (OpKind::Mv, [m, v], [ms, _]) => {
                 let (rows, cols) = (dims(ms, 2)?[0], dims(ms, 2)?[1]);
-                (0..rows)
-                    .map(|r| {
-                        *arith += 2 * cols as i64 - 1;
-                        let terms: Vec<String> = (0..cols)
-                            .map(|c| format!("({} * {})", m.parts[r * cols + c], v.parts[c]))
-                            .collect();
-                        fold(&terms)
-                    })
-                    .collect()
+                let mut parts = vec![];
+                for r in 0..rows {
+                    *arith += 2 * cols as i64 - 1;
+                    let terms: Vec<String> = (0..cols)
+                        .map(|c| format!("({} * {})", m.parts[r * cols + c], v.parts[c]))
+                        .collect();
+                    parts.push(self.fold(&terms));
+                }
+                parts
             }
             (OpKind::Mm, [l, r], [ls, rs]) => {
                 let (rows, inner) = (dims(ls, 2)?[0], dims(ls, 2)?[1]);
                 let cols = dims(rs, 2)?[1];
-                (0..rows * cols)
-                    .map(|at| {
-                        let (i, j) = (at / cols, at % cols);
-                        *arith += 2 * inner as i64 - 1;
-                        let terms: Vec<String> = (0..inner)
-                            .map(|k| {
-                                format!("({} * {})", l.parts[i * inner + k], r.parts[k * cols + j])
-                            })
-                            .collect();
-                        fold(&terms)
-                    })
-                    .collect()
+                let mut parts = vec![];
+                for at in 0..rows * cols {
+                    let (i, j) = (at / cols, at % cols);
+                    *arith += 2 * inner as i64 - 1;
+                    let terms: Vec<String> = (0..inner)
+                        .map(|k| {
+                            format!("({} * {})", l.parts[i * inner + k], r.parts[k * cols + j])
+                        })
+                        .collect();
+                    parts.push(self.fold(&terms));
+                }
+                parts
             }
             (OpKind::Transpose, [m], [ms]) => {
                 let (rows, cols) = (dims(ms, 2)?[0], dims(ms, 2)?[1]);
@@ -2028,12 +2087,14 @@ impl Writer {
         let truth = first.truth;
         let parts: Vec<String> = (0..width(shape))
             .map(|c| {
-                let chain = (0..k - 1).rev().fold(pick(&branches[k - 1], c), |tail, j| {
-                    format!(
-                        "(({chosen} == (hawk_real_t){j}.0) ? {} : {tail})",
+                let mut chain = pick(&branches[k - 1], c);
+                for j in (0..k - 1).rev() {
+                    let link = format!(
+                        "(({chosen} == (hawk_real_t){j}.0) ? {} : {chain})",
                         pick(&branches[j], c)
-                    )
-                });
+                    );
+                    chain = self.bounded(link, truth);
+                }
                 self.local(format!("{}_{c}", place.stem), &chain, truth)
             })
             .collect();
@@ -2076,7 +2137,7 @@ impl Writer {
             .operands(ctx, h)?
             .iter()
             .skip(1)
-            .map(|v| v.parts[0].clone())
+            .map(|v| self.whole_of(&v.parts[0]))
             .collect();
         let (position, inside, stride) = element_place(
             slot,
@@ -2126,7 +2187,12 @@ impl Writer {
                 format!("(({}) ? {element} : (hawk_real_t)0.0)", inside.join(" && "))
             };
             self.counts[4] += 1;
-            parts.push(self.local(format!("{}_{c}", place.stem), &read, false));
+            let part = self.local(format!("{}_{c}", place.stem), &read, false);
+            if whole_plane && inside.is_empty() {
+                self.exact
+                    .insert(part.clone(), format!("args->{field}[{at}]"));
+            }
+            parts.push(part);
         }
         Ok(Value {
             parts,
@@ -2357,7 +2423,7 @@ impl Writer {
             )));
         }
         let field = field_of(slot)?;
-        let indices: Vec<String> = keys.iter().map(|k| k.parts[0].clone()).collect();
+        let indices: Vec<String> = keys.iter().map(|k| self.whole_of(&k.parts[0])).collect();
         let edge = door::text_field(ctx, h, "edge")?;
         let (position, inside, stride) = element_place(
             slot,
@@ -2459,13 +2525,16 @@ impl Writer {
 
     /// A sum, maximum or minimum over samples: the sample's value goes to its column of the row of 32 samples, which the sample loop
     /// folds pairwise and stores as one cell of the sink's plane (and of its compensation plane for a sum), for the caller to fold.
+    /// A sum that states the `ordered` contract is refused: the rows are not added one after another.
     fn sample_sum(
         &mut self,
         ctx: *mut RxCtx,
         walk: u32,
+        kernel: &str,
         h: u32,
         slots: &[Slot],
     ) -> Result<(), Refusal> {
+        refuse_unwritten_contract(ctx, kernel, &[h], "the embedded C text")?;
         let (op, name) = (
             door::text_field(ctx, h, "op")?,
             door::text_field(ctx, h, "name")?,
@@ -2547,7 +2616,7 @@ impl Writer {
 
 /// The flat element a list of indices names in a plane, under an edge rule, and the range tests a `zero` edge adds. A plane with
 /// stated axes is row-major with those extents; a plane without axes has one run-time axis, whose extent is the `_len` field of a
-/// table or an accumulate target and the sample count for a plane of samples.
+/// table or an accumulate target and the sample count for a plane of samples. `indices` are integer expressions.
 fn element_place(
     slot: &Slot,
     runtime_length: bool,
@@ -2580,7 +2649,7 @@ fn element_place(
     let mut position = String::new();
     let mut inside = vec![];
     for (k, (index, extent)) in indices.iter().zip(&extents).enumerate() {
-        let at = whole(index);
+        let at = index.clone();
         let one = match edge {
             "clamp" => {
                 format!("(({at} < 0) ? 0 : (({at} > ({extent} - 1)) ? ({extent} - 1) : {at}))")
@@ -2823,14 +2892,18 @@ fn is_whole(dtype: &str) -> bool {
 
 /// An integer expression of the real `x` that holds an integer value.
 fn whole(x: &str) -> String {
-    format!("((int64_t){x})")
+    format!("((hawk_int_t){x})")
 }
 
 /// `expr` (an integer expression of 64 bits) back as the real of its value, wrapped to the 32 bits of an `int32` or `uint32` element.
 fn as_value(dtype: &str, expr: &str) -> String {
     match dtype {
-        "int32" => format!("((hawk_real_t)((int32_t)((uint32_t)({expr}))))"),
-        "uint32" => format!("((hawk_real_t)((uint32_t)({expr})))"),
+        "int32" => format!(
+            "((hawk_real_t)(({})(({})({expr}))))",
+            c_integer("int32"),
+            c_integer("uint32")
+        ),
+        "uint32" => format!("((hawk_real_t)(({})({expr})))", c_integer("uint32")),
         _ => format!("((hawk_real_t)({expr}))"),
     }
 }
@@ -2893,6 +2966,7 @@ fn row(
 
 /// The planes the unit counts into and the caller zeroes, by name with their cells: the finished count is one cell, the branch mix of
 /// an auto dispatch has one cell per branch.
+#[derive(Default)]
 struct Counters(Vec<(String, i64)>);
 
 impl Counters {
@@ -3108,6 +3182,8 @@ pub fn write(ctx: *mut RxCtx, walk: u32, unit: &Unit) -> Result<CUnit, Refusal> 
         prior: BTreeSet::new(),
         stores: vec![],
         epilogue: vec![],
+        exact: HashMap::new(),
+        spills: 0,
     };
     let guards = guard_masks(unit, slots)?;
     if !guards.is_empty() {
@@ -3179,7 +3255,7 @@ pub fn write(ctx: *mut RxCtx, walk: u32, unit: &Unit) -> Result<CUnit, Refusal> 
         "#ifndef HAWK_EMBEDDED_TYPES".to_string(),
         format!("#define HAWK_EMBEDDED_TYPES {bits}"),
         format!("typedef {ctype} hawk_real_t;"),
-        "typedef int64_t hawk_int_t;".to_string(),
+        format!("typedef {} hawk_int_t;", c_integer("i32")),
         "typedef enum { HAWK_OK = 0, HAWK_E_NULL = 1, HAWK_E_RANGE = 2 } hawk_status_t;".to_string(),
         format!("#elif HAWK_EMBEDDED_TYPES != {bits}"),
         format!("#error \"{name}.h: float{bits} unit; another header of this build defined hawk_real_t at a different width\""),
@@ -3340,6 +3416,86 @@ mod tests {
                 "hawk_real_t uni_dt;",
             ]
         );
+    }
+
+    /// Compiles the C program `source` with the C compiler of the environment (`CC`, else `cc`), runs it and returns what it printed.
+    fn run_c(name: &str, source: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("aether_c_{name}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, exe) = (dir.join("fold.c"), dir.join("fold"));
+        std::fs::write(&file, source).unwrap();
+        let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+        let built = std::process::Command::new(cc)
+            .args(["-std=c99", "-pedantic", "-O0", "-ffp-contract=off", "-o"])
+            .arg(&exe)
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let ran = std::process::Command::new(&exe).output().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        String::from_utf8(ran.stdout).unwrap()
+    }
+
+    /// Oracle: the sequential sum `((x0 + x1) ...)` is the right-nested fold `x4999 + (... + (x1 + x0))` term by term: the same adds in
+    /// the same order. A fold of 5,000 terms stays inside the nesting of C99 (63 levels), compiles as strict C99 and equals the loop.
+    #[test]
+    fn a_fold_of_five_thousand_terms_nests_within_c99_and_adds_in_the_order_it_states() {
+        const TERMS: usize = 5000;
+        let value = |k: usize| (k as f64 * 0.7).sin() * 10f64.powi((k % 9) as i32 - 4);
+        let terms: Vec<String> = (0..TERMS).map(|k| format!("x[{k}]")).collect();
+        let mut writer = Writer::default();
+        let sum = writer.fold(&terms);
+        assert!(nesting(&sum) < MAX_NESTING_C, "{}", nesting(&sum));
+        assert!(writer.body.iter().all(|line| nesting(line) < 63));
+        let mut reference = value(0);
+        for k in 1..TERMS {
+            reference += value(k);
+        }
+        let table: Vec<String> = (0..TERMS).map(|k| format!("{:e}", value(k))).collect();
+        let source = format!(
+            "#include <stdio.h>\ntypedef double hawk_real_t;\nint main(void) {{\n    static const double x[{TERMS}] = {{{}}};\n{}\n    printf(\"%.17e\\n\", {sum});\n    return 0;\n}}\n",
+            table.join(", "),
+            writer.body.join("\n")
+        );
+        let printed: f64 = run_c("fold", &source).trim().parse().unwrap();
+        assert_eq!(printed, reference);
+    }
+
+    /// Oracle: the integer 16,777,217 (2^24 + 1), which a 32-bit float cannot hold. A sample index used as the index of a read of a
+    /// plane is the position `i` itself in the float32 mode, not the index rounded through `hawk_real_t`.
+    #[test]
+    fn a_sample_index_past_two_to_the_24_names_its_own_element_in_the_float32_mode() {
+        let mut writer = Writer::default();
+        let index = writer.sample_index().parts[0].clone();
+        let slot = slot(Role::PlaneIn, "x", Dtype::F32);
+        let indices = [writer.whole_of(&index)];
+        let (position, _, _) =
+            element_place(&slot, false, "x", "psc_x", &indices, "unchecked").unwrap();
+        let source = format!(
+            "#include <stdint.h>\n#include <stdio.h>\ntypedef float hawk_real_t;\nint main(void) {{\n    const int64_t i = 16777217;\n    printf(\"%lld\\n\", (long long)({position}));\n    return 0;\n}}\n"
+        );
+        assert_eq!(run_c("index", &source).trim(), "16777217");
+    }
+
+    /// Oracle: by hand, 2^20 * 2^20 components is 2^40, past the cap; 2^32 * 2^32 * 2 wraps an `i64` to zero in a release build and must
+    /// be refused all the same; a negative extent is no shape.
+    #[test]
+    fn a_shape_with_too_many_components_or_a_product_that_wraps_is_refused() {
+        for shape in [
+            vec![1 << 20, 1 << 20],
+            vec![1 << 32, 1 << 32, 2],
+            vec![-1, 4],
+        ] {
+            assert!(check_shape(&shape).is_err(), "{shape:?}");
+        }
+        for shape in [vec![], vec![3], vec![50, 50], vec![256, 256]] {
+            assert!(check_shape(&shape).is_ok(), "{shape:?}");
+        }
     }
 
     #[test]

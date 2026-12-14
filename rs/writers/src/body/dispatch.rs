@@ -12,6 +12,8 @@ use crate::ir::analysis::switch_form;
 use crate::ir::door::Scalar;
 use crate::ir::door::{self, RxCtx};
 use crate::refuse::{nib, Refusal};
+use crate::spell::integers::{index_type, Text};
+use crate::spell::nesting::{nesting, MAX_NESTING};
 use crate::spell::{self};
 
 /// The positions some path from a sink reaches without following the branches of a switch
@@ -161,6 +163,10 @@ pub fn stmt(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
             ));
             format!("aether::select({cond}, {}, {expr})", texts[j])
         };
+        // a long chain is cut into locals where it nests too deep, in the order it states
+        if nesting(&expr) >= MAX_NESTING {
+            expr = f.hoist(expr);
+        }
     }
     Ok(Out::Value(expr, None))
 }
@@ -169,9 +175,8 @@ pub fn stmt(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
 fn element(dtype: &str) -> Result<&'static str, Refusal> {
     match dtype {
         "f64" | "f32" => Ok("Real"),
-        "i32" | "i64" => Ok("Int"),
         "bool" => Ok("bool"),
-        d => Err(nib(format!("element type {d}"))),
+        d => index_type(Text::Unit, d).ok_or_else(|| nib(format!("element type {d}"))),
     }
 }
 

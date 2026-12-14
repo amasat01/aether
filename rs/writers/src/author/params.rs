@@ -3,6 +3,7 @@
 use super::graph::Graph;
 use crate::ir::door;
 use crate::refuse::Refusal;
+use crate::spell::integers::{integer_type, Text};
 
 /// How a parameter is declared.
 #[derive(Clone, Debug, PartialEq)]
@@ -128,9 +129,8 @@ impl Params {
 pub(super) fn scalar_type(g: &Graph<'_>, dtype: &str) -> Result<&'static str, Refusal> {
     match dtype {
         "f64" => Ok("aether::Real"),
-        "i32" => Ok("aether::Int"),
-        "int32" => Ok("aether::Int32"),
-        other => Err(g.refuse(format!("a value of type {other}"))),
+        other => integer_type(Text::Author, other)
+            .ok_or_else(|| g.refuse(format!("a value of type {other}"))),
     }
 }
 

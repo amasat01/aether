@@ -7,6 +7,7 @@ use super::sample;
 use crate::ir::door;
 use crate::kind::OpKind;
 use crate::refuse::{fault, Refusal};
+use crate::spell::nesting::{nesting, MAX_NESTING};
 use crate::spell::real_literal;
 use crate::spell::vocabulary::{row, Spelling, ValueClass};
 use crate::spell::Helper;
@@ -42,27 +43,6 @@ pub(super) struct Emitter<'g> {
     pub scratches: HashMap<u32, String>,
     /// The variables a loop's carried values live in, by loop node.
     pub loops: HashMap<u32, Vec<String>>,
-}
-
-/// The deepest nesting of parentheses an expression may have before it is held by a local. A compiler
-/// reads brackets by recursion and refuses (clang: 2048 levels) or runs out of stack well before a long
-/// chain of single-use sums, such as a series of many terms, is written on one line.
-const MAX_NESTING: usize = 64;
-
-/// The deepest nesting of parentheses in `text`.
-fn nesting(text: &str) -> usize {
-    let (mut depth, mut deepest) = (0usize, 0usize);
-    for c in text.chars() {
-        match c {
-            '(' => {
-                depth += 1;
-                deepest = deepest.max(depth);
-            }
-            ')' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    deepest
 }
 
 /// Whether a type tag marks a factor of the library's own factor types.

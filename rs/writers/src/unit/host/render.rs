@@ -577,6 +577,7 @@ pub fn render(ctx: *mut RxCtx, walk: u32, input: &Render) -> Result<HostSource, 
     refuse_unwritten(unit, &m, two_path)?;
     let companions = an::companions(ctx, walk)?;
     let sums = sample_sum_nodes(ctx, &unit.sinks)?;
+    refuse_unwritten_contract(ctx, &unit.name, &sums, "the host text")?;
     let team = unit.team.is_some();
     let active = unit.active.clone();
     let lane = lane_shape(ctx, walk, &w, team, &active)?;

@@ -4,7 +4,7 @@
 //! Runs only when RAPTOR_IR_LIB names the IR core's static library (see build.rs).
 #![cfg(raptor_ir_lib)]
 use aether_writers::author::kernel_text;
-use aether_writers::door::RxCtx;
+use aether_writers::door::{self, RxCtx};
 use aether_writers::RefusalKind;
 use std::ffi::{c_char, CString};
 
@@ -68,7 +68,7 @@ impl Graph {
                 &mut out,
             )
         };
-        assert_eq!(status, 0);
+        assert_eq!(status, 0, "{}", door::last_error(self.0));
         out
     }
 
@@ -552,4 +552,49 @@ fn a_compensated_add_whose_correction_plane_is_not_declared_is_refused_by_name()
     let why = compensated_text("total_c", &[]).unwrap_err();
     assert!(why.reason.contains("total"), "{}", why.reason);
     assert!(why.reason.contains("correction plane"), "{}", why.reason);
+}
+
+/// The text of a kernel whose one sink is the `op` over every sample of `a` stored to the cell `y`, under `contract`.
+fn sample_sum_text(op: &str, contract: &str) -> Result<String, aether_writers::Refusal> {
+    let g = Graph::new();
+    let fields = format!("(('kind', 'sample_sum'), ('role', 'plane_out'), ('name', 'y'), ('op', '{op}'), ('cell', 'y'), ('columns', 1), ('contract', '{contract}'))");
+    let sink = g.make("SampleSum", "f64", &[g.plane("a")], &fields);
+    kernel_text(g.0, &[sink], "k", &[])
+}
+
+#[test]
+fn a_sum_of_every_sample_stored_to_a_cell_is_written_with_the_contract_it_states() {
+    let wanted = [
+        ("auto", "    y = aether::sum(a);"),
+        (
+            "ordered",
+            "    y = aether::sum(a, aether::contract::ordered);",
+        ),
+        (
+            "compensated",
+            "    y = aether::sum(a, aether::contract::compensated);",
+        ),
+    ];
+    for (contract, line) in wanted {
+        let text = sample_sum_text("sum", contract).unwrap();
+        assert!(text.contains(line), "{contract}: {line}\n{text}");
+    }
+}
+
+#[test]
+fn a_minimum_or_maximum_of_every_sample_stating_a_contract_has_no_spelling_and_is_refused() {
+    for op in ["min", "max"] {
+        let text = sample_sum_text(op, "auto").unwrap();
+        assert!(
+            text.contains(&format!("    y = aether::{op}(a);")),
+            "{text}"
+        );
+        let refused = sample_sum_text(op, "ordered").unwrap_err();
+        assert!(
+            refused.reason.contains(&format!(
+                "the sample sum with the operation {op} under ordered"
+            )),
+            "{refused:?}"
+        );
+    }
 }

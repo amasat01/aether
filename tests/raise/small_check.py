@@ -85,15 +85,29 @@ def declaration(role: str, name: str, dtype: str):
     raise SystemExit(f"{name}: no declaration for role {role}")
 
 
-def raised(directory: str, name: str) -> Kernel:
-    """The kernel hawk makes of a raised IR document and its plane report."""
+def raised(directory: str, name: str, without: tuple = ()) -> Kernel:
+    """The kernel hawk makes of a raised IR document and its plane report; `without` names planes left out, with the sinks
+    that write them."""
     out = here / "out" / directory
     roots = _ir.new_context().load((out / f"physics_{name}.ir").read_text())
     planes = {}
     for line in (out / f"physics_{name}.planes").read_text().splitlines():
         role, plane, dtype, *_ = line.split()
-        planes[plane] = declaration(role, plane, dtype)
+        if plane not in without:
+            planes[plane] = declaration(role, plane, dtype)
+    roots = [root for root in roots if root.field_text("name") not in without]
     return Kernel(f"{name}_raised", tuple(roots), with_corrections((out / f"physics_{name}.planes"), planes))
+
+
+def ordered_refusal(directory: str, name: str, arguments: dict) -> str:
+    """The line of a kernel that stores a sum of every sample under the ordered contract: a left fold in sample order, which the
+    host text does not write, so building the kernel is refused by name."""
+    try:
+        raised(directory, name)(**arguments)
+    except Exception as refusal:  # the refusal is hawk's error; its type is not what is checked
+        wanted = f"{name}_raised: a sum of every sample stored to a cell with contract 'ordered' is not written for the host text"
+        return f"{name} ordered sum: {'refused by name' if wanted in str(refusal) else 'refused with ANOTHER message'}"
+    return f"{name} ordered sum: BUILT"
 
 
 def sample_values() -> list[str]:
@@ -136,10 +150,11 @@ def sum_values() -> list[str]:
     magnitudes, and the final addition is one more."""
     x = RNG.normal(size=SAMPLES)
     outputs = {name: np.zeros(SAMPLES) for name in ("total", "ordered", "compensated", "least", "greatest", "average")}
-    raised("sums_driver", "sampleSums")(x=x, **outputs)
+    lines = [ordered_refusal("sums_driver", "sampleSums", {"x": x, **outputs})]
+    outputs.pop("ordered")
+    raised("sums_driver", "sampleSums", without=("ordered",))(x=x, **outputs)
     magnitude = np.abs(x).sum()
-    lines = []
-    for name in ("total", "ordered", "compensated"):
+    for name in ("total", "compensated"):
         lines.append(summed(f"sampleSums {name}", outputs[name], x + x.sum(), (SAMPLES + 2) * magnitude))
     lines.append(summed("sampleSums average", outputs["average"], x + x.mean(), 3.0 * magnitude))
     for name, want in (("least", x + x.min()), ("greatest", x + x.max())):
@@ -149,14 +164,16 @@ def sum_values() -> list[str]:
 
 def total_values() -> list[str]:
     """sampleTotals on random inputs: each plane is a cell of one value, the reduction over all the samples;
-    the sink states no contract, so the three sums are equal in kind. The oracle is NumPy's sum; the bound is
+    the ordered sum is refused by name on the host and the other two are equal in kind. The oracle is NumPy's sum; the bound is
     that of `sum_values` for the sum alone; the minimum and the maximum are exact."""
     x = RNG.normal(size=SAMPLES)
     outputs = {name: np.zeros(1) for name in ("total", "ordered", "compensated", "least", "greatest")}
-    raised("totals_driver", "sampleTotals")(x=x, **outputs)
+    lines = [ordered_refusal("totals_driver", "sampleTotals", {"x": x, **outputs})]
+    outputs.pop("ordered")
+    raised("totals_driver", "sampleTotals", without=("ordered",))(x=x, **outputs)
     magnitude = np.abs(x).sum()
-    lines = [summed(f"sampleTotals {name}", outputs[name], np.full(1, x.sum()), (SAMPLES + 1) * magnitude)
-             for name in ("total", "ordered", "compensated")]
+    lines += [summed(f"sampleTotals {name}", outputs[name], np.full(1, x.sum()), (SAMPLES + 1) * magnitude)
+              for name in ("total", "compensated")]
     for name, want in (("least", x.min()), ("greatest", x.max())):
         lines.append(f"sampleTotals {name}: {'equal' if np.array_equal(outputs[name], np.full(1, want)) else 'DIFFER from'} the reference")
     return lines

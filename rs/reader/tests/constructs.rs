@@ -151,6 +151,12 @@ fn a_for_whose_header_is_not_the_known_form_is_left_and_reported() {
         "int i = 8; i > 0; ++i",
         "Real x = 0; x < 1; ++x",
         ";;",
+        "int i = 0; i < n && ok; ++i",
+        "int i = 0; i < n || ok; ++i",
+        "int i = 0; i < n == m; ++i",
+        "int i = 0; i != n < m; ++i",
+        "int i = 0; i < n = 3; ++i",
+        "int i = 0; i <= n && ok; ++i",
         "int i = 0, j = 5; i < 4; ++i, --j",
     ] {
         let a = run(&format!("for ({header}) {{ s += 1; }}"));
@@ -160,12 +166,23 @@ fn a_for_whose_header_is_not_the_known_form_is_left_and_reported() {
 }
 
 #[test]
+fn a_conditional_in_the_stop_of_a_for_is_left_and_reported() {
+    let a = run("for (int i = 0; i < n ? 4 : 2; ++i) { s += 1; }");
+    assert_eq!(a.rewritten_count("for"), 0);
+    assert!(kinds(&a).contains(&"for-header"));
+}
+
+#[test]
 fn a_for_counted_up_or_down_with_any_comparison_is_rewritten() {
     for header in [
         "int i = 0; i <= 8; ++i",
         "int i = 0; i != 8; ++i",
         "int i = 8; i > 0; --i",
         "int i = 8; i >= 1; i -= 2",
+        "int i = 0; i < (n && ok); ++i",
+        "int i = 0; i < std::min<int>(n, 4); ++i",
+        "int i = 0; i < n << 2; ++i",
+        "int i = 0; i < a[n < 2]; i += 2 * n",
     ] {
         let a = run(&format!("for ({header}) {{ s += 1; }}"));
         assert_eq!(a.rewritten_count("for"), 1, "{header}");

@@ -266,9 +266,11 @@ if [ -n "${PYTHON:-}" ]; then
     "$PYTHON" small_check.py > out/small_values.log 2>&1 && [ "$(grep -c '^digest .* equal True$' out/small_values.log)" = 6 ] \
         && grep -q "^samplePlace: index, position and count equal the reference$" out/small_values.log \
         && grep -q "^finishAbove: result and mask equal the reference$" out/small_values.log \
-        && [ "$(grep -c '^sampleSums .*within the bound$' out/small_values.log)" = 4 ] \
+        && grep -q "^sampleSums ordered sum: refused by name$" out/small_values.log \
+        && [ "$(grep -c '^sampleSums .*within the bound$' out/small_values.log)" = 3 ] \
         && [ "$(grep -c '^sampleSums .*: equal the reference$' out/small_values.log)" = 2 ] \
-        && [ "$(grep -c '^sampleTotals .*within the bound$' out/small_values.log)" = 3 ] \
+        && grep -q "^sampleTotals ordered sum: refused by name$" out/small_values.log \
+        && [ "$(grep -c '^sampleTotals .*within the bound$' out/small_values.log)" = 2 ] \
         && [ "$(grep -c '^sampleTotals .*: equal the reference$' out/small_values.log)" = 2 ] \
         && [ "$(grep -c '^sampleWinners .*: equal the reference$' out/small_values.log)" = 2 ] \
         && [ "$(grep -c '^scatterTotals .*within the bound$' out/small_values.log)" = 2 ]
