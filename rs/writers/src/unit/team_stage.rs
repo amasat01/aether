@@ -3,12 +3,13 @@
 //! A team stage's walk only names those planes, so its body does not come from the walk: it comes
 //! from the stage record.
 use crate::body::frame::needs::{Need, Needs, Rendered};
-use crate::contract::types::{KeyAxis, MapBits, Scalar, Target, TeamStage, Unit};
+use crate::contract::types::{KeyAxis, MapBits, MapFault, Scalar, Target, TeamStage, Unit};
 use crate::ir::door::{self, RxCtx};
 use crate::kind::KEPT_PLANE;
 use crate::refuse::{nib, unknown, Refusal};
 use crate::spell::binding_name;
 use crate::unit::team_banded as band;
+use crate::unit::word_check;
 
 /// The namespace of the collective calls.
 const TEAM: &str = "aether::linalg::team::";
@@ -164,13 +165,24 @@ fn groups_of(step: &Step, per_lane: &[(String, i64)]) -> Result<usize, Refusal> 
     }
 }
 
+/// The index map a stage reads: the bindings of the map and its live count, and for a caller's
+/// map its fault binding with the target's claim text.
+struct StageMap {
+    /// The binding of the map.
+    map: String,
+    /// The binding of the live count.
+    count: String,
+    /// The fault binding and the target's claim text, for a caller's map.
+    check: Option<(MapFault, &'static str)>,
+}
+
 /// The call of a block sum (no index map): the team of key `hawk_lane` sums that key's rows into
 /// its block, then copies the
 /// block to the output plane when the sum is stored.
 fn block_sum(
     step: &Step,
     per_lane: &[(String, i64)],
-    active: Option<&(String, String)>,
+    active: Option<&StageMap>,
     device: bool,
     banded: bool,
 ) -> Result<Vec<String>, Refusal> {
@@ -185,8 +197,8 @@ fn block_sum(
         "const std::size_t hawk_keys = static_cast<std::size_t>(count);",
         "const std::size_t hawk_rows = static_cast<std::size_t>(nSamples) / hawk_keys;",
     ]);
-    if let Some((map, count)) = active {
-        lines.extend(live_row_edges(map, count));
+    if let Some(set) = active {
+        lines.extend(live_row_edges(set));
     }
     let stride_v = factor_pointers(step, q, banded, &mut lines)?;
     // the rows of a key that are not one contiguous range are named by their lanes
@@ -230,7 +242,9 @@ fn block_sum(
             } else {
                 ("hawk_key * hawk_rows, hawk_rows", "nullptr")
             };
-            format!("{call_head}hawk_out + hawk_key, hawk_u, hawk_v, {range}, {p}, {stride_v}, {map}, {out_strides}, {per});")
+            // a team whose rows hold a word outside the samples has claimed the fault: it sums nothing
+            let guard = if active.is_some_and(|set| set.check.is_some()) { "if (!hawk_faulted) " } else { "" };
+            format!("{guard}{call_head}hawk_out + hawk_key, hawk_u, hawk_v, {range}, {p}, {stride_v}, {map}, {out_strides}, {per});")
         });
         return Ok(lines);
     }
@@ -259,7 +273,8 @@ fn block_sum(
 
 /// The first live row at or after each of a key's two row boundaries, found by bisection over the
 /// live samples' sorted map.
-fn live_row_edges(map: &str, count: &str) -> Vec<String> {
+fn live_row_edges(set: &StageMap) -> Vec<String> {
+    let (map, count) = (&set.map, &set.count);
     let mut lines = vec![];
     // the keys' row ranges come from the live samples' sorted map
     lines.extend(strs(&[&format!("const std::int32_t* const hawk_map = reinterpret_cast<const std::int32_t*>({map}.data());"),
@@ -274,6 +289,29 @@ fn live_row_edges(map: &str, count: &str) -> Vec<String> {
         "    }",
         "    hawk_edge[hawk_s] = hawk_lo;",
         "}"]));
+    // a caller's map: each team reads the words of its rows range-checked before the sum reads
+    // through them, and the first word outside the samples claims the fault and stops the scan;
+    // every thread of a team scans the same words, so the team decides as one. The keys' ranges
+    // tile the map from its start; the words past the last key's rows (a negative word reads as
+    // a large row) are the last team's to scan.
+    if let Some((fault_at, claim)) = &set.check {
+        lines.push("bool hawk_faulted = false;".into());
+        lines.push("const std::size_t hawk_scan_end = hawk_key + 1 == hawk_keys ? hawk_live : hawk_edge[1];".into());
+        lines.push(
+            "for (std::size_t hawk_r = hawk_edge[0]; hawk_r < hawk_scan_end; ++hawk_r) {".into(),
+        );
+        let bound = "static_cast<long long>(nSamples)";
+        let check = word_check(
+            "hawk_map[hawk_r]",
+            bound,
+            fault_at,
+            claim,
+            "hawk_faulted = true;\n        break",
+            "    ",
+        );
+        lines.extend(check.lines().map(str::to_string));
+        lines.push("}".into());
+    }
     lines
 }
 
@@ -661,7 +699,7 @@ fn step_lines(
     step: &Step,
     per_lane: &[(String, i64)],
     reads: &[String],
-    active: Option<&(String, String)>,
+    active: Option<&StageMap>,
     device: bool,
     banded: bool,
 ) -> Result<Vec<String>, Refusal> {
@@ -736,8 +774,16 @@ pub fn stage_body(ctx: *mut RxCtx, unit: &Unit, stage: &TeamStage) -> Result<Ren
             if a.map_bits != MapBits::B32 {
                 return Err(nib("an index map that is not 32 bits wide"));
             }
+            let claim = match unit.target {
+                Target::Device => crate::unit::device::text::FAULT_CLAIM,
+                _ => crate::unit::host::text::FAULT_CLAIM,
+            };
             match &a.map_binding {
-                Some(map) => Some((map.clone(), a.count_binding.clone())),
+                Some(map) => Some(StageMap {
+                    map: map.clone(),
+                    count: a.count_binding.clone(),
+                    check: a.fault.clone().map(|f| (f, claim)),
+                }),
                 None => return Err(unknown("an index map record")),
             }
         }
@@ -1025,5 +1071,72 @@ mod tests {
         let leading = text(&leading_axis_sum());
         assert!(leading.contains(".data() + (hawk_key) * 1;"), "{leading}");
         assert!(leading.contains("hawk_u[(hawk_r) * 4]"), "{leading}");
+    }
+
+    /// A block sum over a caller's map, on each target: every team reads the words of its rows (the
+    /// last team also those past the last key's rows) range-checked, the first word outside the
+    /// samples claims the fault for the map's slot and stops the scan, and a team that saw one
+    /// sums nothing; the sum reads through no word unchecked.
+    #[test]
+    fn a_block_sum_over_a_caller_map_reads_its_words_checked_before_it_sums_through_them() {
+        let sum = Step {
+            op: "block_sum".into(),
+            n: 2,
+            k: 3,
+            planes: vec![
+                ("u".into(), "x".into()),
+                ("v".into(), "y".into()),
+                ("out".into(), "o".into()),
+            ],
+            ..step()
+        };
+        for (device, claim, claimed) in [
+            (
+                false,
+                crate::unit::host::text::FAULT_CLAIM,
+                "compare_exchange_strong(hawk_unclaimed, 7))",
+            ),
+            (
+                true,
+                crate::unit::device::text::FAULT_CLAIM,
+                "if (atomicCAS(hawk_cells, ~0ull, 7ull) == ~0ull)",
+            ),
+        ] {
+            let set = StageMap {
+                map: "lk_map".into(),
+                count: "lk_count".into(),
+                check: Some((
+                    MapFault {
+                        binding: "lk_fault".into(),
+                        map_slot: 7,
+                    },
+                    claim,
+                )),
+            };
+            let text = step_lines(&sum, &[], &[], Some(&set), device, false)
+                .unwrap()
+                .join("\n");
+            let order = [
+                "hawk_edge[hawk_s] = hawk_lo;",
+                "bool hawk_faulted = false;",
+                "const std::size_t hawk_scan_end = hawk_key + 1 == hawk_keys ? hawk_live : hawk_edge[1];",
+                "for (std::size_t hawk_r = hawk_edge[0]; hawk_r < hawk_scan_end; ++hawk_r) {",
+                "    const long long hawk_w = static_cast<long long>(hawk_map[hawk_r]);",
+                "    if (hawk_w < 0 || hawk_w >= static_cast<long long>(nSamples)) {",
+                claimed,
+                "        hawk_faulted = true;\n        break;\n    }\n}",
+                "if (!hawk_faulted) aether::linalg::team::blockSum<2, 3>(hawk_tm, hawk_out + hawk_key, hawk_u, hawk_v, hawk_edge[0], hawk_edge[1] - hawk_edge[0], 2, 3, hawk_map,",
+            ];
+            let places: Vec<usize> = order
+                .iter()
+                .map(|line| text.find(line).unwrap_or_else(|| panic!("{line}\n{text}")))
+                .collect();
+            assert!(places.windows(2).all(|p| p[0] < p[1]), "{text}");
+            let unchecked = StageMap { check: None, ..set };
+            let plain = step_lines(&sum, &[], &[], Some(&unchecked), device, false)
+                .unwrap()
+                .join("\n");
+            assert!(!plain.contains("hawk_faulted"), "{plain}");
+        }
     }
 }

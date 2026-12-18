@@ -314,6 +314,7 @@ struct SplitExtra {
 /// Refuses the unit shapes the host text does not write: a two-path entry the unit does not
 /// support, staged rows and the banded mode.
 fn refuse_unwritten(unit: &Unit, m: &Mode, two_path: bool) -> Result<(), Refusal> {
+    refuse_bad_fault(unit.active.as_ref())?;
     for (set, what) in [
         (unit.one_step.is_some() && !two_path, "two-path entry"),
         (
@@ -717,11 +718,16 @@ fn loop_frame(
     let prologue = match (&segment, simd) {
         _ if active.is_some() => {
             let a = active.as_ref().unwrap();
-            let (count_expr, sample_expr) = active_reads(a, "hawk_t");
+            let (count_expr, unchecked) = active_reads(a, "hawk_t");
             let bound = format!("    const std::int64_t hawk_live = static_cast<std::int64_t>({count_expr});\n    const std::int64_t hawk_end = base + count;\n    const std::int64_t hawk_stop = hawk_end < hawk_live ? hawk_end : hawk_live;\n");
             if !simd {
+                // a caller's map word is range-checked before it names a sample
+                let (check, sample_expr) = match checked_read(a, "hawk_t", FAULT_CLAIM, "continue") {
+                    Some((lines, sample)) => (format!("{lines}\n"), sample),
+                    None => (String::new(), unchecked),
+                };
                 let past = if a.group > 1 { "        if (hawk_i >= nSamples) continue;\n" } else { "" };
-                format!("{bound}    for (std::int64_t hawk_t = base; hawk_t < hawk_stop; ++hawk_t) {{\n        const std::int64_t hawk_i = static_cast<std::int64_t>({sample_expr});\n{past}        const aether::SampleIndex i =\n            aether::SampleIndex::make(static_cast<std::size_t>(hawk_i));\n        (void)hawk_i;\n        (void)nSamples;")
+                format!("{bound}    for (std::int64_t hawk_t = base; hawk_t < hawk_stop; ++hawk_t) {{\n{check}        const std::int64_t hawk_i = static_cast<std::int64_t>({sample_expr});\n{past}        const aether::SampleIndex i =\n            aether::SampleIndex::make(static_cast<std::size_t>(hawk_i));\n        (void)hawk_i;\n        (void)nSamples;")
             } else {
                 let mut params: String = guards.iter().map(|g| format!(", const auto& {g}")).collect();
                 if let [t, k] = fin_args.as_slice() { params += &format!(", auto&& {t}, const auto& {k}") }
@@ -751,7 +757,24 @@ fn loop_frame(
             .chain(fin_args.iter())
             .map(|g| format!(", {g}"))
             .collect();
-        format!("    }};\n    bool hawk_identity = base >= hawk_stop\n        || ({} == base && {} == hawk_stop - 1);\n    if (hawk_identity) {{\n        std::int64_t hawk_strays = 0;\n        for (std::int64_t hawk_t = base; hawk_t < hawk_stop; ++hawk_t)\n            hawk_strays |= {} ^ hawk_t;\n        hawk_identity = hawk_strays == 0;\n    }}\n    if (hawk_identity) {{\n    const aether::offset_t hawk_lo = static_cast<aether::offset_t>(base);\n    const aether::offset_t hawk_hi = hawk_stop > base\n        ? static_cast<aether::offset_t>(hawk_stop) : hawk_lo;\n{}\n        hawk_sample(static_cast<std::int64_t>(hawk_j){args});\n{}\n    }} else {{\n{INDEPENDENT_ITERATIONS}\n    for (std::int64_t hawk_t = base; hawk_t < hawk_stop; ++hawk_t) {{\n        hawk_sample({}{args});\n    }}\n    }}", at("base"), at("hawk_stop - 1"), at("hawk_t"), contiguous_loop(guards, finish.as_ref()), contiguous_close(guards, finish.as_ref()), at("hawk_t"))
+        // the identity path runs the positions themselves; under a caller's map it also needs them
+        // inside the samples, and the other path reads each word range-checked
+        let (inside, check, sample) = match checked_read(a, "hawk_t", FAULT_CLAIM, "continue") {
+            Some((lines, sample)) => {
+                // the tail of the last group, cut by the sample count, is skipped without a fault
+                let tail = match a.group {
+                    1 => String::new(),
+                    _ => format!("        if ({sample} >= nSamples) continue;\n"),
+                };
+                (
+                    " && hawk_stop <= nSamples",
+                    format!("{lines}\n{tail}"),
+                    format!("static_cast<std::int64_t>({sample})"),
+                )
+            }
+            None => ("", String::new(), at("hawk_t")),
+        };
+        format!("    }};\n    bool hawk_identity = base >= hawk_stop\n        || ({} == base && {} == hawk_stop - 1{inside});\n    if (hawk_identity) {{\n        std::int64_t hawk_strays = 0;\n        for (std::int64_t hawk_t = base; hawk_t < hawk_stop; ++hawk_t)\n            hawk_strays |= {} ^ hawk_t;\n        hawk_identity = hawk_strays == 0;\n    }}\n    if (hawk_identity) {{\n    const aether::offset_t hawk_lo = static_cast<aether::offset_t>(base);\n    const aether::offset_t hawk_hi = hawk_stop > base\n        ? static_cast<aether::offset_t>(hawk_stop) : hawk_lo;\n{}\n        hawk_sample(static_cast<std::int64_t>(hawk_j){args});\n{}\n    }} else {{\n{INDEPENDENT_ITERATIONS}\n    for (std::int64_t hawk_t = base; hawk_t < hawk_stop; ++hawk_t) {{\n{check}        hawk_sample({sample}{args});\n    }}\n    }}", at("base"), at("hawk_stop - 1"), at("hawk_t"), contiguous_loop(guards, finish.as_ref()), contiguous_close(guards, finish.as_ref()))
     } else if simd {
         contiguous_close(guards, finish.as_ref())
     } else {
@@ -818,22 +841,39 @@ fn sample_sum_frame(
     row: i64,
     active: Option<&Active>,
 ) -> Result<(String, String), Refusal> {
-    let live = active.map(|a| active_reads(a, "0").0);
-    // a mapped set reads the sample of the position; a prefix set and a plain run take the position itself
-    let sample_at = |position: &str| match active {
-        Some(a) if a.map_binding.is_some() => active_reads(a, position).1,
-        _ => position.to_string(),
-    };
-    let sample = sample_at("hawk_i");
     if row < 1 || row & (row - 1) != 0 {
         return Err(bad(format!(
             "the host wing's cells.row must be a power of two; it is {row}"
         )));
     }
     let sinks = sum_sinks(ctx, walk, sums, w)?;
-    let width = sums.len() as i64;
-    let store = store_lambda(&sinks, 1, row, false)?;
-    let pair = pair_directions(&sinks)?;
+    sum_frame_text(&sinks, row, active)
+}
+
+/// The text of the sample-sum frame over the `sinks` read off the graph, in rows of `row` positions.
+fn sum_frame_text(
+    sinks: &[SumSink],
+    row: i64,
+    active: Option<&Active>,
+) -> Result<(String, String), Refusal> {
+    let live = active.map(|a| active_reads(a, "0").0);
+    // a mapped set reads the sample of the position; a prefix set and a plain run take the position itself
+    let sample_at = |position: &str| match active {
+        Some(a) if a.map_binding.is_some() => active_reads(a, position).1,
+        _ => position.to_string(),
+    };
+    // a caller's map: a live position reads its word range-checked, and a word outside the samples
+    // claims the fault plane and leaves its slot of the row at the fold's identity, like a position
+    // past the live count; no read goes through it
+    let checked = active.zip(live.as_ref()).and_then(|(a, count)| {
+        let (check, sample) = checked_read(a, "hawk_i", FAULT_CLAIM, "hawk_runs = false")?;
+        let check = check.replace('\n', "\n    ");
+        Some((format!("        std::int64_t hawk_s = 0;\n        bool hawk_runs = hawk_i < static_cast<std::int64_t>({count});\n        if (hawk_runs) {{\n    {check}\n            hawk_s = hawk_runs ? {sample} : 0;\n        }}\n"), "hawk_s".to_string()))
+    });
+    let (formed, sample) = checked.unwrap_or_else(|| (String::new(), sample_at("hawk_i")));
+    let width = sinks.len() as i64;
+    let store = store_lambda(sinks, 1, row, false)?;
+    let pair = pair_directions(sinks)?;
     let elem = sinks[0].element.clone();
     // columns of different folds each fold with their own op and start from their own identity
     let mixed = pair.is_none() && sinks.iter().any(|sink| sink.op != sinks[0].op);
@@ -867,10 +907,11 @@ fn sample_sum_frame(
         let fill = identity_fill(&sinks[0].op, row * width, "hawk_ss_rows", &elem)?;
         (store, fill)
     };
-    let opened = format!("    const std::int64_t hawk_lo = (base + {r1}) / {row} * {row};\n    std::int64_t hawk_hi = (base + count + {r1}) / {row} * {row};\n    if (hawk_hi > nSamples) hawk_hi = nSamples;\n    {elem} hawk_ss_rows[{row} * {width}] = {{}};\n{fill}    std::int64_t hawk_row = 0;\n{}\n    for (std::int64_t hawk_i = hawk_lo; hawk_i < hawk_hi; ++hawk_i) {{\n        {elem}* const hawk_ss = hawk_ss_rows + (hawk_i & {r1}) * {width};\n        const aether::SampleIndex i =\n            aether::SampleIndex::make(static_cast<std::size_t>({sample}));", store, r1 = row - 1);
+    let opened = format!("    const std::int64_t hawk_lo = (base + {r1}) / {row} * {row};\n    std::int64_t hawk_hi = (base + count + {r1}) / {row} * {row};\n    if (hawk_hi > nSamples) hawk_hi = nSamples;\n    {elem} hawk_ss_rows[{row} * {width}] = {{}};\n{fill}    std::int64_t hawk_row = 0;\n{}\n    for (std::int64_t hawk_i = hawk_lo; hawk_i < hawk_hi; ++hawk_i) {{\n        {elem}* const hawk_ss = hawk_ss_rows + (hawk_i & {r1}) * {width};\n{formed}        const aether::SampleIndex i =\n            aether::SampleIndex::make(static_cast<std::size_t>({sample}));", store, r1 = row - 1);
     // an active-set run: a sample at or past the live count adds the identity (its row is still
     // stored)
     let opened = match &live {
+        Some(_) if !formed.is_empty() => format!("{opened}\n        if (hawk_runs) {{"),
         Some(count) => {
             format!("{opened}\n        if (hawk_i < static_cast<std::int64_t>({count})) {{")
         }
@@ -1032,12 +1073,299 @@ fn signature(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contract::types::MapBits;
     #[test]
     fn contiguous_loop_forms() {
         assert!(contiguous_loop(&[], None).ends_with("hawk_j < hawk_hi; ++hawk_j) {"));
         assert!(contiguous_loop(&["trm_x".into()], None)
             .contains("trm_x.lanes(hawk_lanes0, hawk_blo, hawk_bhi)"));
         assert_eq!(contiguous_close(&[], None), "    }");
+    }
+
+    /// The loop frame of a caller's map, plain or side by side.
+    fn checked_frame(bits: MapBits, group: i64, simd: bool) -> (String, String) {
+        let lane = LaneShape {
+            simd,
+            guards: vec![],
+            finish: None,
+        };
+        loop_frame(&lane, &Some(checked_set(bits, group)), &None, None).unwrap()
+    }
+
+    /// The host loop over a caller's map, each width, group and loop form: the word is read and
+    /// checked before it names a sample, a word outside the samples claims cell 0 by one
+    /// compare-and-swap from -1 to the map's slot, only the winner stores the word, and the lane is
+    /// skipped; the side-by-side form runs the positions themselves only inside the samples.
+    #[test]
+    fn a_caller_map_is_read_range_checked_on_the_host() {
+        for (bits, width) in [(MapBits::B32, 32), (MapBits::B64, 64)] {
+            for group in [1, 4] {
+                for simd in [false, true] {
+                    let (open, close) = checked_frame(bits, group, simd);
+                    let text = format!("{open}\n{close}");
+                    let at = if group > 1 { "(hawk_t) / 4" } else { "hawk_t" };
+                    let sample = if group > 1 {
+                        "hawk_w * 4 + (hawk_t) % 4"
+                    } else {
+                        "hawk_w"
+                    };
+                    let use_line = if simd {
+                        format!("hawk_sample(static_cast<std::int64_t>({sample}));")
+                    } else {
+                        format!("const std::int64_t hawk_i = static_cast<std::int64_t>({sample});")
+                    };
+                    let order = [
+                        format!("const long long hawk_w = static_cast<long long>(reinterpret_cast<const std::int{width}_t*>(lk_map.data())[{at}]);"),
+                        if group > 1 {
+                            "if (hawk_w < 0 || hawk_w >= (static_cast<long long>(nSamples) + 3) / 4) {".into()
+                        } else {
+                            "if (hawk_w < 0 || hawk_w >= static_cast<long long>(nSamples)) {".into()
+                        },
+                        "compare_exchange_strong(hawk_unclaimed, 5))".into(),
+                        "std::atomic_ref<std::int64_t>(hawk_fault[1]).store(hawk_w);".into(),
+                        "            continue;\n        }".into(),
+                        use_line,
+                    ];
+                    let places: Vec<usize> = order
+                        .iter()
+                        .map(|line| {
+                            text.find(line.as_str())
+                                .unwrap_or_else(|| panic!("{line}\n{text}"))
+                        })
+                        .collect();
+                    assert!(places.windows(2).all(|p| p[0] < p[1]), "{text}");
+                    // the last group's tail is skipped in both loop forms
+                    let tail = text
+                        .contains("if (hawk_w * 4 + (hawk_t) % 4 >= nSamples) continue;")
+                        || text.contains("if (hawk_i >= nSamples) continue;");
+                    assert_eq!(tail, group > 1, "{text}");
+                    assert_eq!(
+                        text.contains("hawk_stop - 1 && hawk_stop <= nSamples)"),
+                        simd,
+                        "{text}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A sum sink `total` of `op` into an output plane of doubles, with no companion.
+    fn total(op: &str) -> SumSink {
+        SumSink {
+            op: op.into(),
+            role: "out".into(),
+            name: "total".into(),
+            element: "double".into(),
+            companion: None,
+        }
+    }
+
+    /// The sum frame over a caller's map, each width: a live position reads its word checked, a
+    /// word outside the samples claims the fault and clears the lane's run, and only then is the
+    /// sample formed and the body entered; a cleared lane's slot takes the fold's identity.
+    #[test]
+    fn a_sum_over_samples_reads_a_caller_map_checked_before_the_sample_is_formed() {
+        for (bits, width) in [(MapBits::B32, 32), (MapBits::B64, 64)] {
+            for (op, identity) in [("sum", "0"), ("max", "hawk_abi::ssIdentity_<1, double>()")] {
+                let set = checked_set(bits, 1);
+                let (open, close) = sum_frame_text(&[total(op)], 32, Some(&set)).unwrap();
+                let text = format!("{open}\n{close}");
+                let order = [
+                    "bool hawk_runs = hawk_i < static_cast<std::int64_t>(reinterpret_cast<const std::int32_t*>(lk_count.data())[0]);".to_string(),
+                    "if (hawk_runs) {".into(),
+                    format!("const long long hawk_w = static_cast<long long>(reinterpret_cast<const std::int{width}_t*>(lk_map.data())[hawk_i]);"),
+                    "if (hawk_w < 0 || hawk_w >= static_cast<long long>(nSamples)) {".into(),
+                    "compare_exchange_strong(hawk_unclaimed, 5))".into(),
+                    "hawk_runs = false;".into(),
+                    "hawk_s = hawk_runs ? hawk_w : 0;".into(),
+                    "aether::SampleIndex::make(static_cast<std::size_t>(hawk_s));\n        if (hawk_runs) {".into(),
+                    format!("}} else {{\n            for (int hawk_k = 0; hawk_k < 1; ++hawk_k) hawk_ss[hawk_k] = {identity};"),
+                ];
+                let places: Vec<usize> = order
+                    .iter()
+                    .map(|line| {
+                        text.find(line.as_str())
+                            .unwrap_or_else(|| panic!("{line}\n{text}"))
+                    })
+                    .collect();
+                assert!(places.windows(2).all(|p| p[0] < p[1]), "{text}");
+                assert_eq!(text.matches("lk_map.data()").count(), 1, "{text}");
+            }
+        }
+    }
+
+    /// A position over samples under a caller's map names its winner's sample by the map word,
+    /// read only for a slot that holds a value: a cleared lane's slot holds no sample (NaN) and its
+    /// word is not read again.
+    #[test]
+    fn a_position_over_samples_reads_a_word_only_for_a_slot_that_holds_a_value() {
+        let set = checked_set(MapBits::B32, 1);
+        let (open, _) = sum_frame_text(&[total("argmin")], 32, Some(&set)).unwrap();
+        assert!(open.contains("hawk_v != hawk_v ? static_cast<double>(nSamples) : static_cast<double>(reinterpret_cast<const std::int32_t*>(lk_map.data())[hawk_first + hawk_l]);"), "{open}");
+        assert!(open.contains("hawk_s = hawk_runs ? hawk_w : 0;"), "{open}");
+    }
+
+    /// A set without a fault binding keeps the sum frame it always had: no run flag, the word read
+    /// in place.
+    #[test]
+    fn a_sum_over_a_map_without_a_fault_binding_keeps_its_unchecked_frame() {
+        let mut set = checked_set(MapBits::B32, 1);
+        set.fault = None;
+        let (open, _) = sum_frame_text(&[total("sum")], 32, Some(&set)).unwrap();
+        assert!(!open.contains("hawk_runs"), "{open}");
+        assert!(open.contains("aether::SampleIndex::make(static_cast<std::size_t>(reinterpret_cast<const std::int32_t*>(lk_map.data())[hawk_i]));\n        if (hawk_i < static_cast<std::int64_t>(reinterpret_cast<const std::int32_t*>(lk_count.data())[0])) {"), "{open}");
+    }
+
+    /// Compiles the C++ program `source` with the environment's C++ compiler (`CXX`, else `c++`),
+    /// runs it and returns what it printed.
+    fn run_cxx(name: &str, source: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("aether_host_{name}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, exe) = (dir.join("entry.cpp"), dir.join("entry"));
+        std::fs::write(&file, source).unwrap();
+        let cxx = std::env::var("CXX").unwrap_or_else(|_| "c++".into());
+        let built = std::process::Command::new(cxx)
+            .args(["-std=c++20", "-O0", "-fsanitize=address", "-o"])
+            .arg(&exe)
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let ran = std::process::Command::new(&exe).output().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            ran.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        String::from_utf8(ran.stdout).unwrap()
+    }
+
+    /// Oracle: the lane whose word is inside the samples runs (`y = 2x + 1` at its sample), the lane
+    /// whose word is outside is skipped and writes nothing, and the fault cells hold the map's slot
+    /// (5) and that word. The emitted frame is compiled as written; only the views, the sample index
+    /// and the entry around it are stood in here.
+    #[test]
+    fn an_emitted_checked_read_runs_the_lane_inside_and_claims_the_word_outside() {
+        let cases = [
+            (1, "{2, 7}", 2, 4, "0 0 61 0 | 5 7\n"),
+            (2, "{1, 9}", 4, 4, "0 0 61 81 | 5 9\n"),
+            // the group of word 2 starts exactly at the sample count: a fault
+            (2, "{0, 2}", 4, 4, "21 41 0 0 | 5 2\n"),
+            // over 3 samples, word 1 names the last group, cut by the count: its sample 3 is the
+            // tail, skipped without a fault; word 2's group does not exist: a fault
+            (2, "{1, 2}", 4, 3, "0 0 61 0 | 5 2\n"),
+            // words equal to their positions: the side-by-side form takes its identity path
+            (1, "{0, 1}", 2, 4, "21 41 0 0 | -1 -1\n"),
+        ];
+        for (bits, width) in [(MapBits::B32, 32), (MapBits::B64, 64)] {
+            for (group, map, count, samples, expected) in cases {
+                for simd in [false, true] {
+                    let (open, close) = checked_frame(bits, group, simd);
+                    let body = "        y[hawk_i] = 2.0 * x[hawk_i] + 1.0;";
+                    let source = format!(
+                        r#"#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+namespace aether {{
+using offset_t = std::int64_t;
+struct SampleIndex {{ std::size_t at; static SampleIndex make(std::size_t k) {{ return {{k}}; }} }};
+}}
+struct View {{ const void* p; const void* data() const {{ return p; }} }};
+static void entry(View lk_map, View lk_count, View lk_fault, double* y, const double* x,
+    std::int64_t base, std::int64_t count, std::int64_t nSamples) {{
+{open}
+{body}
+{close}
+}}
+int main() {{
+    std::int{width}_t map[2] = {map};
+    std::uint32_t live = {count};
+    std::int64_t cells[2] = {{-1, -1}};
+    double x[4] = {{10, 20, 30, 40}}, y[4] = {{0, 0, 0, 0}};
+    entry(View{{map}}, View{{&live}}, View{{cells}}, y, x, 0, {count}, {samples});
+    std::printf("%g %g %g %g | %lld %lld\n", y[0], y[1], y[2], y[3], (long long)cells[0], (long long)cells[1]);
+}}
+"#
+                    );
+                    let printed = run_cxx(&format!("{width}_{group}_{simd}"), &source);
+                    assert_eq!(printed, expected, "{source}");
+                }
+            }
+        }
+    }
+
+    /// The sum frame over the map `map` (of `width`-bit words, three live) compiled as written and
+    /// run over 8 samples, with the row fold stood in by a plain sum in slot order; prints the
+    /// total and the fault cells.
+    fn run_sum(set: &Active, width: i64, map: &str) -> String {
+        let (open, close) = sum_frame_text(&[total("sum")], 32, Some(set)).unwrap();
+        let source = format!(
+            r#"#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+namespace aether {{
+struct SampleIndex {{ std::size_t at; static SampleIndex make(std::size_t k) {{ return {{k}}; }} }};
+}}
+namespace hawk_abi {{
+template <int N, int OP = 0, class E, class Store>
+void sampleSumRow_(E* terms, Store&& store) {{
+    for (int k = 0; k < N; ++k) {{
+        E s = 0;
+        for (int l = 0; l < 32; ++l) s += terms[l * N + k];
+        store(k, s, E(0));
+    }}
+    for (int k = 0; k < 32 * N; ++k) terms[k] = 0;
+}}
+}}
+struct View {{ const void* p; const void* data() const {{ return p; }} }};
+struct Out {{ double* p; double* data() const {{ return p; }} }};
+static void entry(View lk_map, View lk_count, View lk_fault, Out out_total, const double* x,
+    std::int64_t base, std::int64_t count, std::int64_t nSamples) {{
+{open}
+            hawk_ss[0] = x[i.at];
+{close}
+}}
+int main() {{
+    // the unchecked frame reads a word at every position up to the sample count
+    std::int{width}_t map[8] = {map};
+    std::uint32_t live = 3;
+    std::int64_t cells[2] = {{-1, -1}};
+    double x[8] = {{1, 2, 4, 8, 16, 32, 64, 128}}, total[1] = {{0}};
+    entry(View{{map}}, View{{&live}}, View{{cells}}, Out{{total}}, x, 0, 8, 8);
+    double plain = 0;
+    for (int k = 0; k < 3; ++k)
+        if (map[k] >= 0 && map[k] < 8) plain += x[map[k]];
+    std::printf("%g %g | %lld %lld\n", total[0], plain, (long long)cells[0], (long long)cells[1]);
+}}
+"#
+        );
+        run_cxx(&format!("sum_{width}_{}", set.fault.is_some()), &source)
+    }
+
+    /// Oracle: the plain loop over the live words that are inside the samples. Words in range give
+    /// that sum, the same as the unchecked frame; a word far outside the samples (a read through it
+    /// would leave the plane, which the address sanitizer stops) adds nothing and its word and the
+    /// map's slot are in the fault cells.
+    #[test]
+    fn an_emitted_checked_sum_adds_the_lanes_inside_and_claims_the_word_outside() {
+        for (bits, width) in [(MapBits::B32, 32), (MapBits::B64, 64)] {
+            let checked = checked_set(bits, 1);
+            let mut plain = checked.clone();
+            plain.fault = None;
+            assert_eq!(run_sum(&checked, width, "{5, 1, 6}"), "98 98 | -1 -1\n");
+            assert_eq!(run_sum(&plain, width, "{5, 1, 6}"), "98 98 | -1 -1\n");
+            assert_eq!(
+                run_sum(&checked, width, "{5, 1000000, 6}"),
+                "96 96 | 5 1000000\n"
+            );
+        }
     }
 
     /// The host's vectorising verdict over a built graph (linked only when the IR core's library is).

@@ -197,7 +197,8 @@ record!(TracedBody, "traced function body", [walk, sink, slots]);
 record!(Walk, "walk", [access, finish, slots]);
 record!(Kind, "kind", [guard, lanes, sink]);
 #[rustfmt::skip]
-record!(Active, "active", [map_binding, count_binding, group, map_bits, lane_set]);
+record!(Active, "active", [map_binding, count_binding, group, map_bits, lane_set, fault]);
+record!(MapFault, "map fault", [binding, map_slot]);
 record!(KeyAxis, "key axis", [extent, stride, kept]);
 record!(Step, "step", [op, n, k, m, max_chunks, planes, key_axes]);
 #[rustfmt::skip]

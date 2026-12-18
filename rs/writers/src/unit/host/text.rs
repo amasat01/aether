@@ -41,6 +41,11 @@ pub const ARM_ACCUM_ADD_COMPENSATED: &str = r####"    const E old = std::atomic_
                                            std::memory_order_relaxed);"####;
 /// Host spelling of the atomic or.
 pub const ARM_ACCUM_OR: &str = r####"    std::atomic_ref<E>(slot).fetch_or(static_cast<E>(bits), std::memory_order_relaxed);"####;
+/// Host spelling of the fault claim of a map word outside the samples: one compare-and-swap of cell 0
+/// from -1 to the map's slot ordinal (`@SLOT@`); only the lane that wins it stores the word.
+pub const FAULT_CLAIM: &str = r####"            std::int64_t hawk_unclaimed = -1;
+            if (std::atomic_ref<std::int64_t>(hawk_fault[0]).compare_exchange_strong(hawk_unclaimed, @SLOT@))
+                std::atomic_ref<std::int64_t>(hawk_fault[1]).store(hawk_w);"####;
 /// Host spelling of the finished-count commit.
 pub const ARM_FINISH_COUNT: &str =
     r####"    std::atomic_ref<std::uint32_t>(*cell).fetch_add(1u, std::memory_order_relaxed);"####;

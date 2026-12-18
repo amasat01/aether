@@ -288,6 +288,7 @@ mod tests {
             group: 1,
             map_bits: crate::contract::types::MapBits::B32,
             lane_set: true,
+            fault: None,
         };
         let mapped = refuse_unwritten_sum_geometry("k", Some(&set(Some("map"))), None);
         assert!(format!("{:?}", mapped.expect_err("a refusal")).contains(

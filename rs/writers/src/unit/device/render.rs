@@ -50,6 +50,7 @@ fn arms_of(banded: bool) -> Arms {
 /// Refuses the forms of the call the device arm does not write yet, by name. A stage that stores a run-wide value once
 /// needs none: it is the plain lane entry, which the launch calls with one lane over the range (0, 1).
 fn refuse_unwritten(unit: &Unit) -> Result<(), Refusal> {
+    unit::refuse_bad_fault(unit.active.as_ref())?;
     // a unit with a single step the entry does not write as two paths (a caller's body, a segment,
     // a compensated kind)
     let two_path = unit.one_step.is_some() && two_path::step_of(unit).is_none();
