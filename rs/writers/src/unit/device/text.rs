@@ -7,6 +7,11 @@ pub const ARM_ACCUM_ADD_COMPENSATED: &str = r####"    const E old = atomicAdd(&s
     atomicAdd(&compSlot, aether::accum::twoSumErrAtomic(old, t, s));"####;
 /// Device spelling of the atomic or.
 pub const ARM_ACCUM_OR: &str = r####"    atomicOr(reinterpret_cast<unsigned int*>(&slot), static_cast<unsigned int>(bits));"####;
+/// Device spelling of the fault claim of a map word outside the samples: one compare-and-swap of
+/// cell 0 from -1 to the map's slot ordinal (`@SLOT@`); only the lane that wins it stores the word.
+pub const FAULT_CLAIM: &str = r####"            unsigned long long* const hawk_cells = reinterpret_cast<unsigned long long*>(hawk_fault);
+            if (atomicCAS(hawk_cells, ~0ull, @SLOT@ull) == ~0ull)
+                atomicExch(hawk_cells + 1, static_cast<unsigned long long>(hawk_w));"####;
 /// Device spelling of the finished-count commit.
 pub const ARM_FINISH_COUNT: &str =
     r####"    atomicAdd(reinterpret_cast<unsigned int*>(cell), 1u);"####;

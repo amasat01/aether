@@ -207,6 +207,20 @@ pub struct Active {
     pub map_bits: MapBits,
     /// Whether the active lanes form a lane set, which lets integers narrow to 32 bits.
     pub lane_set: bool,
+    /// The fault binding of a map the caller binds: each map word is range-checked against the
+    /// samples, and a word outside them is claimed in the fault plane and its lane skipped. None
+    /// for a map the runtime builds, which it fills only with live samples.
+    pub fault: Option<MapFault>,
+}
+
+/// Where a range-checked map read records the first word outside the samples.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapFault {
+    /// The binding of the fault plane: two shared 64-bit cells, both -1 until a lane claims them.
+    pub binding: String,
+    /// The ordinal of the map's slot among the unit's slots: what a violating lane writes to cell 0
+    /// (the offending word goes to cell 1).
+    pub map_slot: i64,
 }
 
 /// A run segment: the launch covers one run of a segmented input.

@@ -321,6 +321,7 @@ mod tests {
             group,
             map_bits: crate::contract::types::MapBits::B32,
             lane_set: true,
+            fault: None,
         };
         let refusal = refuse_grouped_sum("k", Some(&set(4)));
         assert!(format!("{:?}", refusal.expect_err("a refusal"))

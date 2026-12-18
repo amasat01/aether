@@ -5,10 +5,12 @@
 //! arguments. The host and device arms differ only in the arguments they pass here.
 use crate::body::frame::needs::{Need, Needs as BodyNeeds, RunState};
 use crate::contract::types::Role;
-use crate::contract::types::{Active, Axis, Exports, Scalar, Target, ThreadBox, Walk as TypedWalk};
+use crate::contract::types::{
+    Active, Axis, Exports, MapFault, Scalar, Target, ThreadBox, Walk as TypedWalk,
+};
 use crate::ir::door::RxCtx;
 use crate::kind::{written_role, KEPT_PLANE, ZEROED_PLANE};
-use crate::refuse::{fault, not_written, Refusal};
+use crate::refuse::{bad, fault, not_written, Refusal};
 use crate::spell::binding_name;
 use crate::spell::integers::{integer_type, Text};
 use text::*;
@@ -712,27 +714,132 @@ pub fn exports(exports: &Exports, device: bool) -> Result<String, Refusal> {
     ))
 }
 
-/// `(count expression, sample expression at launch position `position`)` of an active set.
-pub fn active_reads(active: &Active, position: &str) -> (String, String) {
-    let word = |binding: &str, at: &str, bits: i64| {
-        format!("reinterpret_cast<const std::int{bits}_t*>({binding}.data())[{at}]")
-    };
-    let bits = match active.map_bits {
+/// The word of the map `binding` at position `at`, read as the map's width `bits`.
+fn map_word(binding: &str, at: &str, bits: i64) -> String {
+    format!("reinterpret_cast<const std::int{bits}_t*>({binding}.data())[{at}]")
+}
+
+/// The width in bits of an active set's map words.
+fn word_bits(active: &Active) -> i64 {
+    match active.map_bits {
         crate::contract::types::MapBits::B32 => 32,
         crate::contract::types::MapBits::B64 => 64,
-    };
-    let count = word(&active.count_binding, "0", 32);
+    }
+}
+
+/// `(count expression, sample expression at launch position `position`)` of an active set. The
+/// sample is the map word as read, unchecked: the form of a map the runtime fills with live samples
+/// only, and of a word only compared, never used as a sample.
+pub fn active_reads(active: &Active, position: &str) -> (String, String) {
+    let bits = word_bits(active);
+    let count = map_word(&active.count_binding, "0", 32);
     match &active.map_binding {
         None => (count, format!("({position})")),
         Some(map) if active.group > 1 => {
             let group = active.group;
-            let index = word(map, &format!("({position}) / {group}"), bits);
+            let index = map_word(map, &format!("({position}) / {group}"), bits);
             (
                 count,
                 format!("static_cast<long long>({index}) * {group} + ({position}) % {group}"),
             )
         }
-        Some(map) => (count, word(map, position, bits)),
+        Some(map) => (count, map_word(map, position, bits)),
+    }
+}
+
+/// Refuses a fault binding the map read cannot honour: one without a map (a prefix set reads no
+/// word) or one that names a negative slot.
+pub fn refuse_bad_fault(active: Option<&Active>) -> Result<(), Refusal> {
+    let Some(set) = active else { return Ok(()) };
+    match &set.fault {
+        Some(_) if set.map_binding.is_none() => Err(bad(
+            "an active set states a fault binding but no map: only a map word is range-checked",
+        )),
+        Some(f) if f.map_slot < 0 => Err(bad(format!(
+            "the fault binding names map slot {}: a slot ordinal is at least 0",
+            f.map_slot
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// The range-checked read of a caller's map at launch position `position`, for an active set that
+/// states its fault binding: the lines that bind the map word `hawk_w` and, when it names no lane
+/// or group inside `[0, nSamples)`, claim the fault plane with the target's `claim` text and leave the lane with
+/// `leave`; and the sample the lane then runs. None for a set without a fault binding or a map.
+pub fn checked_read(
+    active: &Active,
+    position: &str,
+    claim: &str,
+    leave: &str,
+) -> Option<(String, String)> {
+    let (fault_at, map) = (active.fault.as_ref()?, active.map_binding.as_ref()?);
+    let group = active.group;
+    // a word names a group: it is outside when its group does not exist (`w * g >= nSamples`,
+    // compared without the product); a group cut by the sample count is the tail, skipped later
+    let (at, sample, groups) = if group > 1 {
+        let sample = format!("hawk_w * {group} + ({position}) % {group}");
+        let groups = format!(
+            "(static_cast<long long>(nSamples) + {}) / {group}",
+            group - 1
+        );
+        (format!("({position}) / {group}"), sample, groups)
+    } else {
+        let groups = "static_cast<long long>(nSamples)".to_string();
+        (position.to_string(), "hawk_w".to_string(), groups)
+    };
+    let word = map_word(map, &at, word_bits(active));
+    let lines = word_check(&word, &groups, fault_at, claim, leave, "        ");
+    Some((lines, sample))
+}
+
+/// The lines, at `indent`, that bind the map word `word` to `hawk_w` and, when it is outside
+/// `[0, bound)`, claim the fault plane of `fault_at` with the target's `claim` text and run `leave`.
+pub fn word_check(
+    word: &str,
+    bound: &str,
+    fault_at: &MapFault,
+    claim: &str,
+    leave: &str,
+    indent: &str,
+) -> String {
+    let claim: Vec<String> = claim
+        .replace("@SLOT@", &fault_at.map_slot.to_string())
+        .lines()
+        .map(|line| {
+            format!(
+                "{indent}    {}",
+                line.strip_prefix("            ").unwrap_or(line)
+            )
+        })
+        .collect();
+    format!(
+        "{indent}const long long hawk_w = static_cast<long long>({word});
+{indent}if (hawk_w < 0 || hawk_w >= {bound}) {{
+{indent}    std::int64_t* const hawk_fault =
+{indent}        const_cast<std::int64_t*>(reinterpret_cast<const std::int64_t*>({}.data()));
+{}
+{indent}    {leave};
+{indent}}}",
+        fault_at.binding,
+        claim.join("\n")
+    )
+}
+
+/// A caller's lane set over the map `lk_map` of `bits`-bit words in groups of `group`, range-checked
+/// into the fault plane `lk_fault` under map slot 5.
+#[cfg(test)]
+pub(crate) fn checked_set(bits: crate::contract::types::MapBits, group: i64) -> Active {
+    Active {
+        map_binding: Some("lk_map".into()),
+        count_binding: "lk_count".into(),
+        group,
+        map_bits: bits,
+        lane_set: true,
+        fault: Some(crate::contract::types::MapFault {
+            binding: "lk_fault".into(),
+            map_slot: 5,
+        }),
     }
 }
 
@@ -963,5 +1070,81 @@ mod tests {
         );
         assert!(text.contains("(h).data"), "{text}");
         assert_eq!(extent_name("p", "i"), "p_i");
+    }
+
+    /// Each width and group of a caller's map: the word is read once at its own place, compared with
+    /// the samples, and a word outside them claims the slot and leaves the lane before it names one.
+    #[test]
+    fn a_caller_map_word_is_range_checked_before_it_names_a_sample() {
+        use crate::contract::types::MapBits;
+        for (bits, width) in [(MapBits::B32, 32), (MapBits::B64, 64)] {
+            for (group, at, sample, bound) in [
+                (1, "hawk_t", "hawk_w", "static_cast<long long>(nSamples)"),
+                (
+                    4,
+                    "(hawk_t) / 4",
+                    "hawk_w * 4 + (hawk_t) % 4",
+                    "(static_cast<long long>(nSamples) + 3) / 4",
+                ),
+            ] {
+                let (lines, read) = checked_read(
+                    &checked_set(bits, group),
+                    "hawk_t",
+                    "CLAIM @SLOT@",
+                    "continue",
+                )
+                .unwrap();
+                let word = format!(
+                    "const long long hawk_w = static_cast<long long>(reinterpret_cast<const std::int{width}_t*>(lk_map.data())[{at}]);"
+                );
+                assert!(lines.contains(&word), "{lines}");
+                assert!(lines.contains(&format!("if (hawk_w < 0 || hawk_w >= {bound}) {{")));
+                assert!(lines.contains("reinterpret_cast<const std::int64_t*>(lk_fault.data())"));
+                assert!(
+                    lines.contains("\n            CLAIM 5\n            continue;\n        }"),
+                    "{lines}"
+                );
+                assert_eq!(read, sample);
+            }
+        }
+    }
+
+    /// A map the runtime builds states no fault binding and keeps its plain read; a prefix set has
+    /// no word to check.
+    #[test]
+    fn a_set_without_a_fault_binding_or_a_map_has_no_checked_read() {
+        use crate::contract::types::MapBits;
+        let mut set = checked_set(MapBits::B32, 1);
+        set.fault = None;
+        assert!(checked_read(&set, "hawk_t", "", "continue").is_none());
+        assert_eq!(
+            active_reads(&set, "hawk_t").1,
+            "reinterpret_cast<const std::int32_t*>(lk_map.data())[hawk_t]"
+        );
+        let mut prefix = checked_set(MapBits::B32, 1);
+        prefix.map_binding = None;
+        assert!(checked_read(&prefix, "hawk_t", "", "continue").is_none());
+    }
+
+    /// A fault binding without a map, or naming a negative slot, is a malformed request by name.
+    #[test]
+    fn a_fault_binding_the_read_cannot_honour_is_refused_by_name() {
+        use crate::contract::types::MapBits;
+        use crate::refuse::RefusalKind;
+        let mut prefix = checked_set(MapBits::B32, 1);
+        prefix.map_binding = None;
+        let why = refuse_bad_fault(Some(&prefix)).unwrap_err();
+        assert_eq!(why.kind, RefusalKind::BadRequest);
+        assert!(
+            why.reason.contains("fault binding but no map"),
+            "{}",
+            why.reason
+        );
+        let mut negative = checked_set(MapBits::B64, 1);
+        negative.fault.as_mut().unwrap().map_slot = -1;
+        let why = refuse_bad_fault(Some(&negative)).unwrap_err();
+        assert!(why.reason.contains("map slot -1"), "{}", why.reason);
+        assert!(refuse_bad_fault(Some(&checked_set(MapBits::B64, 2))).is_ok());
+        assert!(refuse_bad_fault(None).is_ok());
     }
 }

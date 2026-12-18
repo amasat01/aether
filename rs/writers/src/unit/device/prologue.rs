@@ -5,7 +5,8 @@ use crate::contract::types::{Active, MapBits};
 use crate::ir::analysis as an;
 use crate::refuse::Refusal;
 use crate::spell::binding_name;
-use crate::unit::{active_reads, view_type, Slot, Walk};
+use crate::unit::device::text::FAULT_CLAIM;
+use crate::unit::{active_reads, checked_read, view_type, Slot, Walk};
 
 /// The lane of a flat launch: one thread per sample, leaving when it is past the launch's count.
 const FLAT_LANE: &str = "    const long long hawk_flat =
@@ -71,9 +72,14 @@ fn team_prologue(threads: i64, warps: i64) -> String {
 }
 
 /// The prologue with the own-sample line replaced by the active-set map read behind a live-count
-/// exit.
+/// exit; a caller's map is read range-checked, a lane whose word is outside the samples claiming
+/// the fault plane and returning.
 fn active_prologue(plain: &str, active: &Active) -> String {
-    let (count_expr, sample_expr) = active_reads(active, "hawk_t");
+    let (count_expr, unchecked) = active_reads(active, "hawk_t");
+    let checked = checked_read(active, "hawk_t", FAULT_CLAIM, "return");
+    let sample_expr = checked
+        .as_ref()
+        .map_or(unchecked, |(_, sample)| sample.clone());
     // a 32-bit lane set's map word is a 32-bit sample, so `hawk_i` and every index chain off it is
     // one register
     let narrow = active.lane_set && active.map_bits == MapBits::B32 && active.group == 1;
@@ -87,11 +93,12 @@ fn active_prologue(plain: &str, active: &Active) -> String {
     } else {
         ""
     };
-    let own = [
+    let mut own = vec![
         "        const long long hawk_t = base + hawk_flat;".to_string(),
         format!("        if (hawk_t >= static_cast<long long>({count_expr})) return;"),
-        format!("{sample}{past}"),
     ];
+    own.extend(checked.map(|(lines, _)| lines));
+    own.push(format!("{sample}{past}"));
     plain.replace(OWN_SAMPLE, &own.join("\n"))
 }
 
@@ -229,5 +236,52 @@ mod tests {
         assert!(text.contains(
             "lut_offsets[aether::SampleIndex::make(static_cast<std::size_t>(4))].eval()"
         ));
+    }
+
+    /// A caller's map on the device, each width and group: the lane past the live count returns, the
+    /// word is checked, a word outside the samples takes cell 0 by one compare-and-swap from -1 to the
+    /// map's slot and only the winner stores the word, and the lane returns before it names a sample.
+    #[test]
+    fn a_caller_map_is_read_range_checked_with_one_claim_per_fault() {
+        use crate::contract::types::MapBits;
+        for (bits, width) in [(MapBits::B32, 32), (MapBits::B64, 64)] {
+            for group in [1, 4] {
+                let geometry = Geometry {
+                    active: Some(crate::unit::checked_set(bits, group)),
+                    ..Geometry::default()
+                };
+                let text = index_prologue(&geometry);
+                let at = if group > 1 { "(hawk_t) / 4" } else { "hawk_t" };
+                let order = [
+                    "if (hawk_t >= static_cast<long long>(reinterpret_cast<const std::int32_t*>(lk_count.data())[0])) return;".to_string(),
+                    format!("const long long hawk_w = static_cast<long long>(reinterpret_cast<const std::int{width}_t*>(lk_map.data())[{at}]);"),
+                    if group > 1 {
+                            "if (hawk_w < 0 || hawk_w >= (static_cast<long long>(nSamples) + 3) / 4) {".into()
+                        } else {
+                            "if (hawk_w < 0 || hawk_w >= static_cast<long long>(nSamples)) {".into()
+                        },
+                    "if (atomicCAS(hawk_cells, ~0ull, 5ull) == ~0ull)".into(),
+                    "atomicExch(hawk_cells + 1, static_cast<unsigned long long>(hawk_w));".into(),
+                    "            return;\n        }".into(),
+                    "hawk_i =".into(),
+                ];
+                let places: Vec<usize> = order
+                    .iter()
+                    .map(|line| {
+                        text.find(line.as_str())
+                            .unwrap_or_else(|| panic!("{line}\n{text}"))
+                    })
+                    .collect();
+                assert!(places.windows(2).all(|p| p[0] < p[1]), "{text}");
+                let sample = match (width, group) {
+                    (32, 1) => "const int hawk_i = hawk_w;",
+                    (64, 1) => "const long long hawk_i = static_cast<long long>(hawk_w);",
+                    _ => "const long long hawk_i = static_cast<long long>(hawk_w * 4 + (hawk_t) % 4);\n        if (hawk_i >= nSamples) return;",
+                };
+                assert!(text.contains(sample), "{text}");
+                // the checked word is the only read of the map: no unchecked read names a sample
+                assert_eq!(text.matches("lk_map.data()").count(), 1, "{text}");
+            }
+        }
     }
 }
