@@ -7,14 +7,15 @@ use super::{Frame, Out, Proxy};
 use crate::body::frame::needs::Need;
 use crate::body::values::{literal_of, text_field};
 use crate::body::Class;
-use crate::contract::types::Target;
 use crate::ir::analysis::{
     element_kind, gather, is_prior, is_resident, is_tiled, loops_flat, plane_widths, Gather,
 };
-use crate::ir::door;
+use crate::ir::refused;
 use crate::kind::OpKind;
-use crate::refuse::{fault, nib, Refusal};
-use crate::spell::{binding_name, carry_type, element_at, scalar_op};
+use crate::spell::{carry_type, element_at, scalar_op};
+use aether_contract::names::binding_name;
+use aether_contract::refuse::{fault, nib, Refusal};
+use raptor_door::safe;
 use std::collections::{HashMap, HashSet};
 
 /// The key two equal values share: their canonical position, or the handle of a node inside a loop
@@ -51,11 +52,11 @@ pub(super) fn written(f: &Frame) -> Result<HashSet<u32>, Refusal> {
     }
     let mut users: HashMap<u64, Vec<u32>> = HashMap::new();
     for &node in &scanned {
-        if door::class_is(ctx, node, "Op")?
-            || door::class_is(ctx, node, "Select")?
-            || door::class_is(ctx, node, "Loop")?
+        if safe::class_is(ctx, node, "Op").map_err(refused)?
+            || safe::class_is(ctx, node, "Select").map_err(refused)?
+            || safe::class_is(ctx, node, "Loop").map_err(refused)?
         {
-            for o in door::operands(ctx, node)? {
+            for o in safe::operands(ctx, node).map_err(refused)? {
                 users.entry(key(f, o)).or_default().push(node)
             }
         }
@@ -65,7 +66,7 @@ pub(super) fn written(f: &Frame) -> Result<HashSet<u32>, Refusal> {
     let mut stack: Vec<u32> = vec![];
     for &node in &scanned {
         if is_resident(ctx, node)? {
-            stack.push(door::operands(ctx, node)?[0])
+            stack.push(safe::operands(ctx, node).map_err(refused)?[0])
         }
     }
     while let Some(node) = stack.pop() {
@@ -79,8 +80,8 @@ pub(super) fn written(f: &Frame) -> Result<HashSet<u32>, Refusal> {
         }
         let mut only_readers = true;
         for &user in users.get(&key(f, node)).map_or(&[][..], |u| &u[..]) {
-            let places =
-                is_resident(ctx, user)? && key(f, door::operands(ctx, user)?[0]) == key(f, node);
+            let places = is_resident(ctx, user)?
+                && key(f, safe::operands(ctx, user).map_err(refused)?[0]) == key(f, node);
             let chained = seen.contains(&user) && element_kind(ctx, user)? == "elementwise";
             if !(places || chained) {
                 only_readers = false;
@@ -91,7 +92,7 @@ pub(super) fn written(f: &Frame) -> Result<HashSet<u32>, Refusal> {
             continue;
         }
         seen.insert(node);
-        let operands = door::operands(ctx, node)?;
+        let operands = safe::operands(ctx, node).map_err(refused)?;
         if let Some(run) = gather(ctx, node)? {
             for &part in &operands {
                 if users.get(&key(f, part)).map_or(0, |u| u.len()) == 1 {
@@ -111,7 +112,7 @@ pub(super) fn written(f: &Frame) -> Result<HashSet<u32>, Refusal> {
     }
     seen.extend(reads.iter().copied());
     for &part in &reads {
-        let mut constants = door::operands(ctx, part)?[1..].to_vec();
+        let mut constants = safe::operands(ctx, part).map_err(refused)?[1..].to_vec();
         while let Some(node) = constants.pop() {
             // a value with a canonical position is looked up by its handle, which keys no reader:
             // nothing stops it
@@ -121,13 +122,14 @@ pub(super) fn written(f: &Frame) -> Result<HashSet<u32>, Refusal> {
                     .is_none_or(|u| u.iter().all(|x| seen.contains(x)));
             if seen.contains(&node)
                 || keep.contains(&node)
-                || !(door::class_is(ctx, node, "Op")? || door::class_is(ctx, node, "Const")?)
+                || !(safe::class_is(ctx, node, "Op").map_err(refused)?
+                    || safe::class_is(ctx, node, "Const").map_err(refused)?)
                 || !readers_seen
             {
                 continue;
             }
             seen.insert(node);
-            constants.extend(door::operands(ctx, node)?);
+            constants.extend(safe::operands(ctx, node).map_err(refused)?);
         }
     }
     Ok(seen)
@@ -168,7 +170,7 @@ pub(super) fn plane_leaf(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
         .find(|w| w.0 == name)
         .ok_or_else(|| nib("a plane no placement records"))?
         .1;
-    if f.unit.target == Target::Device {
+    if f.arm().facts.sample_per_thread {
         // a device lane has no tile around the body: the proxy is the sample's row of the plane, declared where it is read
         f.emit(format!(
             "const auto {proxy} = hawk_abi::tiled<Real, {wide}>({plane}, {});",
@@ -205,7 +207,8 @@ pub(super) fn resident(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
         };
         f.emit_bare("AETHER_NO_UNROLL()".into());
         f.emit(format!(
-            "for (Int hawk_lk = 0; hawk_lk < {}; ++hawk_lk) {proxy}.at(hawk_lk) = {held};",
+            "for ({} hawk_lk = 0; hawk_lk < {}; ++hawk_lk) {proxy}.at(hawk_lk) = {held};",
+            crate::spell::counter_type(),
             f.node(p).ty.shape[0]
         ));
     }
@@ -223,7 +226,8 @@ fn fill(f: &mut Frame, proxy: &str, value: u32) -> Result<(), Refusal> {
         f.emit_bare("AETHER_NO_UNROLL()".into());
         let held = cast(&element_of(f, value, "hawk_lk", None)?, &ty.dtype)?;
         f.emit(format!(
-            "for (Int hawk_lk = 0; hawk_lk < {width}; ++hawk_lk) {proxy}.at(hawk_lk) = {held};"
+            "for ({} hawk_lk = 0; hawk_lk < {width}; ++hawk_lk) {proxy}.at(hawk_lk) = {held};",
+            crate::spell::counter_type()
         ));
         return Ok(());
     }
@@ -256,13 +260,13 @@ fn rolled_elements(f: &Frame, value: u32) -> Result<bool, Refusal> {
         seen.push(node);
         match element_kind(f.ctx(), node)?.as_str() {
             "parts" => {
-                let operands = door::operands(f.ctx(), node)?;
+                let operands = safe::operands(f.ctx(), node).map_err(refused)?;
                 if gather(f.ctx(), node)?.is_some() {
                     continue;
                 }
-                let literals: Vec<Option<door::Scalar>> = operands
+                let literals: Vec<Option<safe::Scalar>> = operands
                     .iter()
-                    .map(|&o| match door::class_is(f.ctx(), o, "Const") {
+                    .map(|&o| match safe::class_is(f.ctx(), o, "Const") {
                         Ok(true) => literal_of(f.ctx(), o).ok(),
                         _ => None,
                     })
@@ -277,7 +281,7 @@ fn rolled_elements(f: &Frame, value: u32) -> Result<bool, Refusal> {
                     return Ok(false);
                 }
             }
-            "elementwise" => stack.extend(door::operands(f.ctx(), node)?),
+            "elementwise" => stack.extend(safe::operands(f.ctx(), node).map_err(refused)?),
             _ => {}
         }
     }
@@ -303,13 +307,14 @@ fn element_of(f: &Frame, value: u32, k: &str, fixed: Option<usize>) -> Result<St
         } else if !expanded {
             work.push((node, true));
             work.extend(
-                door::operands(f.ctx(), node)?
+                safe::operands(f.ctx(), node)
+                    .map_err(refused)?
                     .into_iter()
                     .rev()
                     .map(|o| (o, false)),
             );
         } else {
-            let count = door::operands(f.ctx(), node)?.len();
+            let count = safe::operands(f.ctx(), node).map_err(refused)?.len();
             let args = texts.split_off(texts.len() - count);
             texts.push(operation(f, node, &args)?);
         }
@@ -352,10 +357,10 @@ fn element_text(
             return Ok(Some(format!("{text}.at({k})")));
         }
     }
-    let operands = door::operands(f.ctx(), node)?;
+    let operands = safe::operands(f.ctx(), node).map_err(refused)?;
     Ok(match element_kind(f.ctx(), node)?.as_str() {
         "parts" => match gather(f.ctx(), node)? {
-            Some(run) => Some(gathered(f, &run, k, fixed)?),
+            Some(run) => Some(gathered(f, node, &run, k, fixed)?),
             None => {
                 used.push(operands[fixed.unwrap_or(0)]);
                 Some(f.peek_arg(operands[fixed.unwrap_or(0)])?)
@@ -395,12 +400,28 @@ fn operation(f: &Frame, node: u32, args: &[String]) -> Result<String, Refusal> {
     Ok(text)
 }
 
-/// Element `k` of a run of reads of one plane (`fixed` its number when it is a compile-time index).
-fn gathered(f: &Frame, run: &Gather, k: &str, fixed: Option<usize>) -> Result<String, Refusal> {
+/// Element `k` of the vector `node`, a run of reads of one plane (`fixed` its number when it is a compile-time index).
+fn gathered(
+    f: &Frame,
+    node: u32,
+    run: &Gather,
+    k: &str,
+    fixed: Option<usize>,
+) -> Result<String, Refusal> {
+    // the running index is of the dtype the IR gives the index of the run's reads: a literal past the 32-bit range is 64-bit
+    let first = safe::operands(f.ctx(), node).map_err(refused)?[0];
+    let index = *safe::operands(f.ctx(), first)
+        .map_err(refused)?
+        .last()
+        .ok_or_else(|| nib("a read of a plane at no index"))?;
+    let integer = crate::spell::index_integer(&crate::body::ty_of(f.ctx(), index)?.dtype)?;
     let at = match fixed {
-        Some(n) => format!("static_cast<Int>({})", run.start + run.step * n as i64),
+        Some(n) => format!(
+            "static_cast<{integer}>({})",
+            run.start.wrapping_add(run.step.wrapping_mul(n as i64))
+        ),
         None => format!(
-            "(static_cast<Int>({}) + {k} * static_cast<Int>({}))",
+            "(static_cast<{integer}>({}) + {k} * static_cast<{integer}>({}))",
             run.start, run.step
         ),
     };
@@ -420,7 +441,7 @@ fn gathered(f: &Frame, run: &Gather, k: &str, fixed: Option<usize>) -> Result<St
         &text_field(f.ctx(), run.plane, "name")?,
     )?;
     // a plane with axes is read through its view's call form, a plane without them through the sample index
-    if door::axes_declared(f.ctx(), run.plane)? > 0 {
+    if safe::axes_declared(f.ctx(), run.plane).map_err(refused)? > 0 {
         let edge = if run.clamped { "clamp" } else { "unchecked" };
         let (element, _) = element_at(&plane, &indices, edge, true)?;
         if run.clamped {
@@ -433,7 +454,7 @@ fn gathered(f: &Frame, run: &Gather, k: &str, fixed: Option<usize>) -> Result<St
     };
     let index = if run.clamped {
         f.need(Need::Integers);
-        format!("aether::integer::clampIndex<Int>({index}, static_cast<Int>({plane}.samples()))")
+        format!("aether::integer::clampIndex<{integer}>({index}, static_cast<{integer}>({plane}.samples()))")
     } else {
         index.clone()
     };

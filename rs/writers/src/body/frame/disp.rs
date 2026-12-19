@@ -2,8 +2,9 @@
 //! tells whether a rendered value is named, in each of the three scopes.
 use crate::body::frame::table::Disp;
 use crate::body::{placed, Class, Frame, OpKind};
-use crate::ir::door;
-use crate::refuse::Refusal;
+use crate::ir::refused;
+use aether_contract::refuse::Refusal;
+use raptor_door::safe;
 
 /// Where a value is being named.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,7 +74,7 @@ impl Frame<'_> {
                 // with axes through its view's call form
                 let crossed = role == Some("plane_in")
                     && (self.node(p).rank() == 2
-                        || door::axes_declared(self.ctx(), self.node(p).h)? > 0)
+                        || safe::axes_declared(self.ctx(), self.node(p).h).map_err(refused)? > 0)
                     && !self.users(p).is_empty()
                     && self
                         .users(p)

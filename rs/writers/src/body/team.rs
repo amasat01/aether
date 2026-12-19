@@ -3,9 +3,10 @@ use super::{linalg, Frame, Out};
 use crate::body::frame::needs::Need;
 use crate::body::values::text_field;
 use crate::body::Class;
-use crate::ir::door;
-use crate::refuse::{nib, Refusal};
-use crate::spell::binding_name;
+use crate::ir::refused;
+use aether_contract::names::binding_name;
+use aether_contract::refuse::{nib, Refusal};
+use raptor_door::safe;
 
 /// A team node met in the walk: a read renders its value here; a store or copy is a sink, written
 /// with the other sinks.
@@ -43,7 +44,7 @@ fn read(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     let size = f.node(p).numel();
     let out = linalg::fresh_item(f, p)?;
     let base = slice_base(f.text(index_p), size);
-    f.emit(format!("for (Int hawk_lk = 0; hawk_lk < {size}; ++hawk_lk) {out}.data()[hawk_lk] = {plane}.data()[{base} + hawk_lk];"));
+    f.emit(format!("for ({} hawk_lk = 0; hawk_lk < {size}; ++hawk_lk) {out}.data()[hawk_lk] = {plane}.data()[{base} + hawk_lk];", crate::spell::counter_type()));
     f.set_text(p, out);
     Ok(Out::Bound)
 }
@@ -93,7 +94,7 @@ pub fn store(f: &mut Frame, p: usize) -> Result<(), Refusal> {
 /// rendered by handle: a scalar value into the slot its index names. A value of rank > 0 is refused
 /// by name.
 pub fn store_in_loop(f: &mut Frame, h: u32) -> Result<(), Refusal> {
-    let operands = door::operands(f.ctx(), h)?;
+    let operands = safe::operands(f.ctx(), h).map_err(refused)?;
     if !crate::body::ty_of(f.ctx(), operands[0])?.shape.is_empty() {
         return Err(nib("a log store of a rank > 0 value inside a loop body"));
     }
@@ -129,10 +130,11 @@ fn write(
     if copy {
         f.need(Need::Linalg);
         f.need(Need::Team);
-        f.emit(format!("{{ const aether::linalg::team::Team hawk_tm = aether::linalg::team::Team::here(); for (Int hawk_lk = hawk_tm.rank(); hawk_lk < {size}; hawk_lk += hawk_tm.size()) {assign} }}"));
+        f.emit(format!("{{ const aether::linalg::team::Team hawk_tm = aether::linalg::team::Team::here(); for ({} hawk_lk = hawk_tm.rank(); hawk_lk < {size}; hawk_lk += hawk_tm.size()) {assign} }}", crate::spell::counter_type()));
     } else {
         f.emit(format!(
-            "for (Int hawk_lk = 0; hawk_lk < {size}; ++hawk_lk) {assign}"
+            "for ({} hawk_lk = 0; hawk_lk < {size}; ++hawk_lk) {assign}",
+            crate::spell::counter_type()
         ));
     }
     Ok(())

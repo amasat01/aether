@@ -4,26 +4,24 @@
 //! unpacking of the entry's
 //! arguments. The host and device arms differ only in the arguments they pass here.
 use crate::body::frame::needs::{Need, Needs as BodyNeeds, RunState};
-use crate::contract::types::Role;
-use crate::contract::types::{
-    Active, Axis, Exports, MapFault, Scalar, Target, ThreadBox, Walk as TypedWalk,
-};
-use crate::ir::door::RxCtx;
-use crate::kind::{written_role, KEPT_PLANE, ZEROED_PLANE};
-use crate::refuse::{bad, fault, not_written, Refusal};
-use crate::spell::binding_name;
 use crate::spell::integers::{integer_type, Text};
+use aether_contract::names::FINISHED_PLANE;
+use aether_contract::names::{binding_name, extent_name};
+use aether_contract::names::{written_role, KEPT_PLANE, ZEROED_PLANE};
+use aether_contract::refuse::{bad, fault, nib, not_written, unknown, Refusal};
+use aether_contract::types::Role;
+use aether_contract::types::{
+    Active, Axis, Exports, MapFault, Scalar, ThreadBox, Walk as TypedWalk,
+};
+use raptor_door::safe::RxCtxPtr;
 use text::*;
 
+pub mod arm;
 pub mod boxed;
-pub mod c;
-pub mod device;
 pub mod entry;
 pub mod fused;
 pub mod group;
-pub mod host;
 pub mod sums;
-mod team_banded;
 pub mod team_stage;
 pub mod text;
 pub mod two_path;
@@ -38,7 +36,7 @@ pub struct Arms {
     /// Spelling of the atomic or.
     pub accum_or: &'static str,
     /// Spelling of the finished-count commit.
-    pub finish_count: &'static str,
+    pub finish_count: fn(bits: u32) -> Option<&'static str>,
     /// Spelling of the mix-count commit.
     pub mix_count: &'static str,
     /// Spelling of the spacing helper.
@@ -56,6 +54,8 @@ pub struct Arms {
     pub banded_sum: &'static str,
     /// The banded forms of the row sum's output helpers; empty for the host.
     pub banded_ss_helpers: &'static str,
+    /// The warp shuffles of the row sums, each with the banded accumulator's own shuffle that replaces it in the banded mode.
+    pub banded_shuffles: &'static [(&'static str, &'static str)],
 }
 
 /// One binding per `arg_spec` slot, in order, each rebuilt from `source_of(slot)`; `binding_of` may
@@ -64,7 +64,7 @@ pub struct Arms {
 /// promoted lookup
 /// plane's cell follow the slot.
 pub fn unpack_lines(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     walk: u32,
     w: &Walk,
     source_of: &dyn Fn(&Slot) -> Result<String, Refusal>,
@@ -104,11 +104,8 @@ pub fn unpack_lines(
 /// The slot roles an entry may write through.
 pub const WRITABLE: [&str; 4] = ["mutable", "out", KEPT_PLANE, ZEROED_PLANE];
 
-/// The element types an index plane may hold.
-pub const INT_PLANE: [&str; 2] = ["int32", "uint32"];
-
-/// The tag of the ABI the text is written against.
-pub const ABI_TAG: &str = "aether-abi/2";
+/// The qualifiers and element type of the layout sizes array a host library, or a set of them, exports.
+pub const LIBRARY_SIZES: &str = "const std::uint64_t";
 
 /// The sizes the entry exports when the contract states none.
 pub const DERIVED_SIZES: [&str; 5] = [
@@ -139,79 +136,14 @@ pub struct Mode {
 /// The facts of a rendered unit that its caller reads back: a typed record, written as one JSON object by `json`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Meta {
-    /// The target the unit was written for.
-    pub target: Target,
+    /// The `target` word of the JSON: the `meta_word` of the arm that wrote the unit.
+    pub target: &'static str,
     /// The scalar mode's id.
     pub mode: &'static str,
     /// Whether the lane loop runs its lanes side by side; the device text never does.
     pub vectorised: bool,
     /// The thread box, when each thread serves several samples and the box has an axis.
     pub thread_box: Option<ThreadBox>,
-}
-
-impl Meta {
-    /// The facts as JSON text: target, mode, vectorised and the thread box (null when none).
-    pub fn json(&self) -> String {
-        let boxed = match &self.thread_box {
-            Some(ThreadBox {
-                axis: Some(axis),
-                t,
-                stride,
-            }) => format!("{{\"axis\":{axis},\"T\":{t},\"stride\":{stride}}}"),
-            _ => "null".to_string(),
-        };
-        let target = match self.target {
-            Target::Host => "host",
-            Target::Device => "cuda",
-        };
-        format!(
-            "{{\"target\":\"{target}\",\"mode\":\"{}\",\"vectorised\":{},\"box\":{boxed}}}",
-            self.mode, self.vectorised
-        )
-    }
-}
-
-/// A companion plane of a compensated sum: its name, the plane it compensates and the symbol of the
-/// host entry or device kernel that folds it into that plane.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CompanionFact {
-    /// The companion plane's name.
-    pub plane: String,
-    /// The name of the plane it compensates.
-    pub target: String,
-    /// The symbol of the host entry or device kernel that folds it.
-    pub fold_entry: String,
-}
-
-/// The lane split of a finishing unit's step, as the caller prices it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct StepFacts {
-    /// The operations of one step.
-    pub ops: i64,
-    /// Whether the fast entries count the samples finished on entry (the body is guarded by its mask).
-    pub entry_counts: bool,
-}
-
-/// What the writer decided about a rendered unit that its caller states about it: the symbol the
-/// text exports for its entry, the row planes of its sample sums, its companion planes and the
-/// step of a finishing unit that splits, and the branch-mix planes of its auto dispatch groups.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Facts {
-    /// The symbol the text exports for its entry.
-    pub symbol: String,
-    /// The row plane of each sample-sum sink.
-    pub row_planes: Vec<sums::RowPlane>,
-    /// The companion planes.
-    pub companions: Vec<CompanionFact>,
-    /// The step of a finishing unit whose body is a lane split; none for any other unit.
-    pub step: Option<StepFacts>,
-    /// The branch-mix plane of each auto dispatch group, as the group's name and the plane's name.
-    pub mix_planes: Vec<(String, String)>,
-    /// The persistent entry the device text holds; none when the unit has no fast entries.
-    pub persist_function: Option<String>,
-    /// The contiguous-range entry the device text holds (under the build's fast-entries macro); none when the unit has no
-    /// fast entries.
-    pub range_function: Option<String>,
 }
 
 /// One argument slot of the entry: role, name, element type and shape.
@@ -230,11 +162,6 @@ pub struct Slot {
     pub axes: Vec<Axis>,
 }
 
-/// The name of the slot that carries the runtime extent of one axis of a plane.
-pub fn extent_name(plane: &str, label: &str) -> String {
-    format!("{plane}_{label}")
-}
-
 /// The kernel's walk as the contract carries it.
 pub struct Walk {
     /// The access class of the walk.
@@ -251,8 +178,7 @@ pub fn element(dtype: &str) -> Result<String, Refusal> {
         "f64" | "f32" => "Real".into(),
         "bool" => "bool".into(),
         d => integer_type(Text::Unit, d)
-            .ok_or_else(|| not_written(format!("no C++ element spelling for dtype {d:?}")))?
-            .into(),
+            .ok_or_else(|| not_written(format!("no C++ element spelling for dtype {d:?}")))?,
     })
 }
 
@@ -266,11 +192,7 @@ pub fn view_type(s: &Slot) -> Result<String, Refusal> {
         if s.role == "extent" {
             return Ok("std::int64_t".into());
         }
-        return if INT_PLANE.contains(&s.dtype.as_str()) {
-            Ok("Int".into())
-        } else {
-            element(&s.dtype)
-        };
+        return element(&s.dtype);
     }
     Ok(format!(
         "aether::View<{}, {}, aether::layout_right>",
@@ -367,17 +289,58 @@ fn runtime_extents(
 /// The row-sum text of a banded mode: value-initialised zeros (an accumulator has no `E(0)`), the
 /// warp shuffle through
 /// the accumulator's own, and the generic output helpers in place of the pinning one.
-fn banded_sample_sum(text: &str, helpers: &str) -> String {
-    text.replace("E(0)", "E{}")
+fn banded_sample_sum(text: &str, q: &str, arms: &Arms) -> String {
+    let mut text = text
+        .replace("E(0)", "E{}")
         .replace("-static_cast<E>(__builtin_inf())", "ssInf_<E>(-1.0f)")
-        .replace("static_cast<E>(__builtin_inf())", "ssInf_<E>(1.0f)")
-        .replace("__shfl_xor_sync(0xffffffffu, sh, off)", "ssShfl_(sh, off)")
-        .replace("__shfl_xor_sync(0xffffffffu, sc, off)", "ssShfl_(sc, off)")
-        .replacen(
-            "template <class E>\n__device__ __forceinline__ void ssPin_",
-            helpers,
-            1,
-        )
+        .replace("static_cast<E>(__builtin_inf())", "ssInf_<E>(1.0f)");
+    for (shuffle, own) in arms.banded_shuffles {
+        text = text.replace(shuffle, own);
+    }
+    text.replacen(
+        &format!("template <class E>\n{q} void ssPin_"),
+        arms.banded_ss_helpers,
+        1,
+    )
+}
+
+/// The integer dtype of the count of finished samples of a walk that finishes: its `finished_count` lookup slot's, an unsigned
+/// plane row (the unit's address width); none for a walk that does not finish. A finishing walk without that slot, or with one of
+/// another dtype, is refused by name.
+///
+/// # Errors
+/// The refusal of a finishing walk whose count plane is missing or not an unsigned plane integer.
+pub fn finish_count_dtype(walk: &Walk) -> Result<Option<String>, Refusal> {
+    if walk.finish.is_none() {
+        return Ok(None);
+    }
+    let slot = walk
+        .slots
+        .iter()
+        .find(|s| s.role == "lookup" && s.name == FINISHED_PLANE)
+        .ok_or_else(|| {
+            unknown(format!(
+                "a finishing unit without its {FINISHED_PLANE} lookup"
+            ))
+        })?;
+    match crate::spell::integers::row(&slot.dtype) {
+        Some(row) if row.counts() => Ok(Some(slot.dtype.clone())),
+        _ => Err(unknown(format!(
+            "a count of finished samples of dtype {}, which is not an unsigned plane integer",
+            slot.dtype
+        ))),
+    }
+}
+
+/// The finished-count helper for the count dtype `count`: the core's text at the count's type, with the arm's commit at its bits.
+fn finish_count(q: &str, arms: &Arms, count: &str) -> Result<String, Refusal> {
+    let row = crate::spell::integers::row(count)
+        .ok_or_else(|| unknown(format!("a count of dtype {count}")))?;
+    let commit = (arms.finish_count)(row.bits)
+        .ok_or_else(|| nib(format!("a count of finished samples of {} bits", row.bits)))?;
+    let spelled = crate::spell::integers::integer_type(crate::spell::integers::Text::Unit, count)
+        .ok_or_else(|| unknown(format!("a count of dtype {count}")))?;
+    Ok(fill(FINISH_COUNT, q, commit).replace("@COUNT@", &spelled))
 }
 
 /// The flags the body text sets in the prelude.
@@ -426,28 +389,28 @@ pub struct Needs {
     pub runs: bool,
     /// Whether the body updates an element through the library's named atomic helpers.
     pub element_atomic: bool,
-    /// Whether the unit finishes lanes.
-    pub finish: bool,
-    /// Whether lane indices are kept in 32 bits.
-    pub narrow_int: bool,
+    /// The integer dtype of the count of finished samples, when the unit finishes lanes.
+    pub finish: Option<String>,
     /// Whether the unit writes sample sums.
     pub sample_sum: bool,
     /// The row width of the sample sums.
     pub row: i64,
 }
 
-/// The includes, the scalar aliases and the ABI helpers of the unit; `arms` are the target's
+/// The includes, the real alias and the ABI helpers of the unit; `arms` are the target's
 /// spellings of the helpers.
-pub fn prelude(m: &Mode, q: &str, arms: &Arms, n: &Needs) -> String {
+///
+/// # Errors
+/// The refusal of a count of finished samples whose width the arm commits no count at.
+pub fn prelude(m: &Mode, q: &str, arms: &Arms, n: &Needs) -> Result<String, Refusal> {
     let includes = include_block(m, arms, n);
-    let helpers = helper_block(m, q, arms, n);
-    format!(
-        "{includes}\nusing Real = {};\nusing Int = {};\n\n{}{}",
+    let helpers = helper_block(m, q, arms, n)?;
+    Ok(format!(
+        "{includes}\nusing Real = {};\n\n{}{}",
         m.real,
-        if n.narrow_int { "int" } else { "long long" },
         fill(CLAMP_COUNT, q, ""),
         fill(ABI_HELPERS, q, arms.accum_add).replace("@HELPERS@", &helpers)
-    )
+    ))
 }
 
 /// The include block: the common includes, then those the mode and the needs add after the marker.
@@ -489,7 +452,7 @@ fn include_block(m: &Mode, arms: &Arms, n: &Needs) -> String {
 }
 
 /// The helper definitions the needs ask for, in the order the text lists them.
-fn helper_block(m: &Mode, q: &str, arms: &Arms, n: &Needs) -> String {
+fn helper_block(m: &Mode, q: &str, arms: &Arms, n: &Needs) -> Result<String, Refusal> {
     let mut helpers = String::new();
     if n.compensated || n.store_compensated || n.fold || n.sample_sum {
         helpers += &fill(TWO_SUM_ERR, q, "")
@@ -514,7 +477,7 @@ fn helper_block(m: &Mode, q: &str, arms: &Arms, n: &Needs) -> String {
         }
         let sums = format!("{SAMPLE_SUM}{}", arms.sample_sum_warp);
         let sums = if m.cells {
-            banded_sample_sum(&sums, arms.banded_ss_helpers)
+            banded_sample_sum(&sums, q, arms)
         } else {
             sums
         };
@@ -532,8 +495,8 @@ fn helper_block(m: &Mode, q: &str, arms: &Arms, n: &Needs) -> String {
     if n.store_compensated {
         helpers += &fill(STORE_COMPENSATED, q, "")
     }
-    if n.finish {
-        helpers += &fill(FINISH_COUNT, q, arms.finish_count)
+    if let Some(count) = &n.finish {
+        helpers += &finish_count(q, arms, count)?
     }
     if n.spacing {
         helpers += &fill(SPACING, q, arms.spacing)
@@ -559,7 +522,7 @@ fn helper_block(m: &Mode, q: &str, arms: &Arms, n: &Needs) -> String {
     if n.warp_sum {
         helpers += &fill(arms.warp_sum, q, "")
     }
-    helpers
+    Ok(helpers)
 }
 
 /// The loop between the declarations of the run states and their closes; a state without a target
@@ -595,7 +558,7 @@ pub fn with_runs(loop_: Vec<String>, runs: &[RunState]) -> Result<Vec<String>, R
         .collect())
 }
 
-/// The prelude flags the body's recorded needs set; `random`, `fold`, `finish`, `narrow_int`,
+/// The prelude flags the body's recorded needs set; `random`, `fold`, `finish`,
 /// `sample_sum` and
 /// `row` come from
 /// the unit rather than the text.
@@ -603,8 +566,7 @@ pub fn needs_of_body(
     body: &BodyNeeds,
     random: bool,
     fold: bool,
-    finish: bool,
-    narrow_int: bool,
+    finish: Option<String>,
     sample_sum: bool,
     row: i64,
 ) -> Needs {
@@ -632,7 +594,6 @@ pub fn needs_of_body(
         runs: body.has(Need::AccumRun),
         element_atomic: body.has(Need::ElementAtomic),
         finish,
-        narrow_int,
         sample_sum,
         row,
     }
@@ -695,19 +656,15 @@ pub fn walk_from(walk: &TypedWalk) -> Walk {
     }
 }
 
-/// The export block of the unit: the layout self-check, a host object or a device object
-/// (`device`), or the finished text the unit carries.
-pub fn exports(exports: &Exports, device: bool) -> Result<String, Refusal> {
+/// The export block of the unit: the layout self-check, its array declared as `sizes` spells the array's qualifiers and
+/// element type for the arm, or the finished text the unit carries.
+pub fn exports(exports: &Exports, sizes: &str) -> Result<String, Refusal> {
     let values: Vec<String> = match exports {
         Exports::Text(text) => return Ok(text.clone()),
         Exports::Derived => DERIVED_SIZES.iter().map(|s| s.to_string()).collect(),
         Exports::Sizes(sizes) => sizes.iter().map(|n| format!("{n}ull")).collect(),
     };
-    let head = if device {
-        format!("extern \"C\" __device__ const char eagle_abi_tag[] = \"{ABI_TAG}\";\nextern \"C\" __device__ unsigned long long eagle_layout_sizes[5] = {{")
-    } else {
-        format!("extern \"C\" const char eagle_abi_tag[] = \"{ABI_TAG}\";\nextern \"C\" const std::uint64_t eagle_layout_sizes[5] = {{")
-    };
+    let head = format!("extern \"C\" {sizes} eagle_layout_sizes[5] = {{");
     Ok(format!(
         "\n// The self-check exports, DERIVED from this build.\n{head}\n    {},\n}};\n",
         values.join(",\n    ")
@@ -722,8 +679,8 @@ fn map_word(binding: &str, at: &str, bits: i64) -> String {
 /// The width in bits of an active set's map words.
 fn word_bits(active: &Active) -> i64 {
     match active.map_bits {
-        crate::contract::types::MapBits::B32 => 32,
-        crate::contract::types::MapBits::B64 => 64,
+        aether_contract::types::MapBits::B32 => 32,
+        aether_contract::types::MapBits::B64 => 64,
     }
 }
 
@@ -795,7 +752,7 @@ pub fn checked_read(
 
 /// The lines, at `indent`, that bind the map word `word` to `hawk_w` and, when it is outside
 /// `[0, bound)`, claim the fault plane of `fault_at` with the target's `claim` text and run `leave`.
-pub fn word_check(
+fn word_check(
     word: &str,
     bound: &str,
     fault_at: &MapFault,
@@ -824,35 +781,6 @@ pub fn word_check(
         fault_at.binding,
         claim.join("\n")
     )
-}
-
-/// A caller's lane set over the map `lk_map` of `bits`-bit words in groups of `group`, range-checked
-/// into the fault plane `lk_fault` under map slot 5.
-#[cfg(test)]
-pub(crate) fn checked_set(bits: crate::contract::types::MapBits, group: i64) -> Active {
-    Active {
-        map_binding: Some("lk_map".into()),
-        count_binding: "lk_count".into(),
-        group,
-        map_bits: bits,
-        lane_set: true,
-        fault: Some(crate::contract::types::MapFault {
-            binding: "lk_fault".into(),
-            map_slot: 5,
-        }),
-    }
-}
-
-/// Whether the unit's `Int` is 32 bits: a lane set of 32-bit width that holds no integer plane or
-/// by-value integer.
-pub fn narrows_int(active: &Active, walk: &Walk) -> bool {
-    let wide = |slot: &Slot| {
-        slot.dtype == "i32"
-            || slot.dtype == "i64"
-            || (slot.role == "uniform" && INT_PLANE.contains(&slot.dtype.as_str()))
-    };
-    let narrow = active.map_bits == crate::contract::types::MapBits::B32;
-    active.lane_set && narrow && !walk.slots.iter().any(wide)
 }
 
 #[cfg(test)]
@@ -888,15 +816,18 @@ mod tests {
 
     #[test]
     fn exports_derived_and_overridden() {
-        let derived = exports(&Exports::Derived, false).unwrap();
-        assert!(derived.starts_with("\n// The self-check exports, DERIVED from this build.\nextern \"C\" const char eagle_abi_tag[] = \"aether-abi/2\";"));
+        let derived = exports(&Exports::Derived, "const std::uint64_t").unwrap();
+        assert!(derived.starts_with("\n// The self-check exports, DERIVED from this build.\nextern \"C\" const std::uint64_t eagle_layout_sizes[5] = {\n"));
+        assert!(!derived.contains("abi_tag"));
         assert!(derived.ends_with("    sizeof(eagle::plugin::PartitionTriple),\n};\n"));
-        assert!(exports(&Exports::Sizes([1, 2, 3, 4, 5]), false)
+        assert!(
+            exports(&Exports::Sizes([1, 2, 3, 4, 5]), "const std::uint64_t")
+                .unwrap()
+                .contains("    1ull,\n    2ull,")
+        );
+        assert!(exports(&Exports::Derived, "volatile unsigned")
             .unwrap()
-            .contains("    1ull,\n    2ull,"));
-        assert!(exports(&Exports::Derived, true)
-            .unwrap()
-            .contains("extern \"C\" __device__ unsigned long long eagle_layout_sizes[5] = {"));
+            .contains("extern \"C\" volatile unsigned eagle_layout_sizes[5] = {"));
     }
     /// Arms with no text: the tests below look at the helper text, not at an arm's.
     fn empty_arms() -> Arms {
@@ -904,7 +835,7 @@ mod tests {
             accum_add: "",
             accum_add_compensated: "",
             accum_or: "",
-            finish_count: "",
+            finish_count: |_| Some(""),
             mix_count: "",
             spacing: "",
             tiled: "",
@@ -913,28 +844,29 @@ mod tests {
             banded_include: "",
             banded_sum: "",
             banded_ss_helpers: "",
+            banded_shuffles: &[],
         }
     }
     #[test]
     fn a_fold_of_a_plane_without_axes_keeps_the_flat_helper() {
         let m = mode_of(Scalar::Float32);
-        let mut n = needs_of_body(&BodyNeeds::default(), false, true, false, false, false, 0);
-        let plain = helper_block(&m, "static inline", &empty_arms(), &n);
+        let mut n = needs_of_body(&BodyNeeds::default(), false, true, None, false, 0);
+        let plain = helper_block(&m, "static inline", &empty_arms(), &n).unwrap();
         assert!(plain.contains("fold_companion") && !plain.contains("flat_element"));
         n.fold_axes = true;
-        let walked = helper_block(&m, "static inline", &empty_arms(), &n);
+        let walked = helper_block(&m, "static inline", &empty_arms(), &n).unwrap();
         assert!(walked.contains("flat_element"));
     }
     #[test]
     fn the_compensated_add_at_an_element_is_a_helper_of_its_own() {
         let m = mode_of(Scalar::Float32);
-        let mut n = needs_of_body(&BodyNeeds::default(), false, false, false, false, false, 0);
+        let mut n = needs_of_body(&BodyNeeds::default(), false, false, None, false, 0);
         n.compensated = true;
-        let flat = helper_block(&m, "static inline", &empty_arms(), &n);
+        let flat = helper_block(&m, "static inline", &empty_arms(), &n).unwrap();
         assert!(flat.contains("ViewT& target, ViewT& comp") && !flat.contains("compensated_at"));
         n.compensated = false;
         n.compensated_at = true;
-        let at = helper_block(&m, "static inline", &empty_arms(), &n);
+        let at = helper_block(&m, "static inline", &empty_arms(), &n).unwrap();
         assert!(at.contains("accum_add_compensated_at") && !at.contains("ViewT& target"));
     }
     #[test]
@@ -943,7 +875,7 @@ mod tests {
             accum_add: "",
             accum_add_compensated: "",
             accum_or: "",
-            finish_count: "",
+            finish_count: |_| Some(""),
             mix_count: "",
             spacing: "",
             tiled: "",
@@ -952,6 +884,7 @@ mod tests {
             banded_include: "",
             banded_sum: "",
             banded_ss_helpers: "",
+            banded_shuffles: &[],
         };
         let m = mode_of(Scalar::Float32);
         let mut n = Needs {
@@ -977,17 +910,16 @@ mod tests {
             compensated: false,
             fold: false,
             runs: false,
-            finish: false,
-            narrow_int: false,
+            finish: None,
             sample_sum: false,
             row: 0,
         };
         n.integers = true;
-        let with = prelude(&m, "static inline", &arms, &n);
+        let with = prelude(&m, "static inline", &arms, &n).unwrap();
         assert!(with.contains("#include \"aether/integer/integer.h\""));
         assert!(!with.contains("int_traits"));
         n.integers = false;
-        let without = prelude(&m, "static inline", &arms, &n);
+        let without = prelude(&m, "static inline", &arms, &n).unwrap();
         assert!(!without.contains("aether/integer/integer.h"));
     }
     #[test]
@@ -996,7 +928,7 @@ mod tests {
             accum_add: "",
             accum_add_compensated: "",
             accum_or: "",
-            finish_count: "",
+            finish_count: |_| Some(""),
             mix_count: "",
             spacing: "",
             tiled: "",
@@ -1005,6 +937,7 @@ mod tests {
             banded_include: "",
             banded_sum: "",
             banded_ss_helpers: "",
+            banded_shuffles: &[],
         };
         let m = mode_of(Scalar::Float32);
         let n = Needs {
@@ -1030,13 +963,14 @@ mod tests {
             fold_axes: false,
             runs: false,
             element_atomic: false,
-            finish: false,
-            narrow_int: false,
+            finish: None,
             sample_sum: false,
             row: 0,
         };
-        let p = prelude(&m, "static inline", &arms, &n);
-        assert!(p.contains("using Real = float;\nusing Int = long long;") && !p.contains('@'));
+        let p = prelude(&m, "static inline", &arms, &n).unwrap();
+        assert!(
+            p.contains("using Real = float;\n\n") && !p.contains("using Int") && !p.contains('@')
+        );
     }
 
     /// Oracle: the extents written by hand, the value shape first, then each axis as a number or `dyn`.
@@ -1076,7 +1010,7 @@ mod tests {
     /// the samples, and a word outside them claims the slot and leaves the lane before it names one.
     #[test]
     fn a_caller_map_word_is_range_checked_before_it_names_a_sample() {
-        use crate::contract::types::MapBits;
+        use aether_contract::types::MapBits;
         for (bits, width) in [(MapBits::B32, 32), (MapBits::B64, 64)] {
             for (group, at, sample, bound) in [
                 (1, "hawk_t", "hawk_w", "static_cast<long long>(nSamples)"),
@@ -1088,7 +1022,7 @@ mod tests {
                 ),
             ] {
                 let (lines, read) = checked_read(
-                    &checked_set(bits, group),
+                    &crate::testing::checked_set(bits, group),
                     "hawk_t",
                     "CLAIM @SLOT@",
                     "continue",
@@ -1113,15 +1047,15 @@ mod tests {
     /// no word to check.
     #[test]
     fn a_set_without_a_fault_binding_or_a_map_has_no_checked_read() {
-        use crate::contract::types::MapBits;
-        let mut set = checked_set(MapBits::B32, 1);
+        use aether_contract::types::MapBits;
+        let mut set = crate::testing::checked_set(MapBits::B32, 1);
         set.fault = None;
         assert!(checked_read(&set, "hawk_t", "", "continue").is_none());
         assert_eq!(
             active_reads(&set, "hawk_t").1,
             "reinterpret_cast<const std::int32_t*>(lk_map.data())[hawk_t]"
         );
-        let mut prefix = checked_set(MapBits::B32, 1);
+        let mut prefix = crate::testing::checked_set(MapBits::B32, 1);
         prefix.map_binding = None;
         assert!(checked_read(&prefix, "hawk_t", "", "continue").is_none());
     }
@@ -1129,9 +1063,9 @@ mod tests {
     /// A fault binding without a map, or naming a negative slot, is a malformed request by name.
     #[test]
     fn a_fault_binding_the_read_cannot_honour_is_refused_by_name() {
-        use crate::contract::types::MapBits;
-        use crate::refuse::RefusalKind;
-        let mut prefix = checked_set(MapBits::B32, 1);
+        use aether_contract::refuse::RefusalKind;
+        use aether_contract::types::MapBits;
+        let mut prefix = crate::testing::checked_set(MapBits::B32, 1);
         prefix.map_binding = None;
         let why = refuse_bad_fault(Some(&prefix)).unwrap_err();
         assert_eq!(why.kind, RefusalKind::BadRequest);
@@ -1140,11 +1074,11 @@ mod tests {
             "{}",
             why.reason
         );
-        let mut negative = checked_set(MapBits::B64, 1);
+        let mut negative = crate::testing::checked_set(MapBits::B64, 1);
         negative.fault.as_mut().unwrap().map_slot = -1;
         let why = refuse_bad_fault(Some(&negative)).unwrap_err();
         assert!(why.reason.contains("map slot -1"), "{}", why.reason);
-        assert!(refuse_bad_fault(Some(&checked_set(MapBits::B64, 2))).is_ok());
+        assert!(refuse_bad_fault(Some(&crate::testing::checked_set(MapBits::B64, 2))).is_ok());
         assert!(refuse_bad_fault(None).is_ok());
     }
 }

@@ -57,7 +57,7 @@ jobs:
           pins: .github/companions
 
       # manifesto copy, the generated capability map, notebooks checked, doxygen + sphinx -W --keep-going, every public name has a page
-      - run: make gate-docs SITE_SRC=site RAPTOR_SRC=
+      - run: make gate-docs SITE_SRC=site
       - id: tree
         run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
@@ -98,19 +98,12 @@ jobs:
           path: site
           token: ${{ secrets.SIBLING_READ_TOKEN || github.token }}
           pins: .github/companions
-      # the facts header of the raptor wing is an input of every aether build: this branch's raptor, else main
-      - uses: ./.github/actions/companion
-        with:
-          repo: raptor
-          path: raptor
-          token: ${{ secrets.SIBLING_READ_TOKEN || github.token }}
-          pins: .github/companions
       - id: memo
         uses: ./.github/actions/memo
         with:
           name: release-nbverify
           args: >-
-            --tree . --skip CHANGELOG.md --skip .github/ --tree site --skip tests/ --skip CONTRIBUTING.md --skip README.md --skip CHANGELOG.md --skip .github/ --tree raptor --only rs/wings/cards/ --tree . --only .github/actions/ --only .github/ci_digest.sh --only .github/cuda_redist.sh --only .github/companions --file .github/workflows/release.yml
+            --tree . --skip CHANGELOG.md --skip .github/ --tree site --skip tests/ --skip CONTRIBUTING.md --skip README.md --skip CHANGELOG.md --skip .github/ --tree . --only .github/actions/ --only .github/ci_digest.sh --only .github/cuda_redist.sh --only .github/companions --file .github/workflows/release.yml
 
       - run: python3 -m pip install -r docs/requirements.txt
         if: steps.memo.outputs.run == 'true'
@@ -122,9 +115,6 @@ jobs:
 
       # --require-cuda: a missing nvcc is a failure here, never a skip.
       - run: make -C docs nbverify NBVERIFY_ARGS=--require-cuda
-        env:
-          AETHER_NB_FACTS_CPU: ${{ github.workspace }}/raptor/rs/wings/cards/cpu
-          AETHER_NB_FACTS_CUDA: ${{ github.workspace }}/raptor/rs/wings/cards/cuda
         if: steps.memo.outputs.run == 'true'
       - if: success() && steps.memo.outputs.run == 'true'
         uses: ./.github/actions/memo-save

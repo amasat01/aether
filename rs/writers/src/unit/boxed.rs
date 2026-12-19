@@ -3,10 +3,13 @@
 //! sinks copied once per lane of the box), joined in one frame that picks between them at run time.
 use crate::body::frame::needs::Rendered;
 use crate::body::render_body_over_with_needs;
-use crate::contract::types::Unit;
 use crate::ir::analysis as an;
-use crate::ir::door::{self, RxCtx};
-use crate::refuse::{nib, Refusal};
+use crate::ir::refused;
+use crate::unit::arm::ArmView;
+use aether_contract::refuse::{nib, Refusal};
+use aether_contract::types::Unit;
+use raptor_door::safe;
+use raptor_door::safe::RxCtxPtr;
 
 /// The box of a unit: (lanes per thread, stride, lane axis).
 fn box_record(unit: &Unit) -> Option<(usize, i64, usize)> {
@@ -21,16 +24,21 @@ fn box_record(unit: &Unit) -> Option<(usize, i64, usize)> {
 /// The two bodies of a boxed unit joined by the `nSamples` test, or `None` when the unit has no
 /// box. A box whose sinks
 /// the analysis cannot copy is refused by name.
-pub fn boxed_body(ctx: *mut RxCtx, walk: u32, unit: &Unit) -> Result<Option<Rendered>, Refusal> {
+pub fn boxed_body(
+    ctx: RxCtxPtr,
+    walk: u32,
+    unit: &Unit,
+    arm: ArmView,
+) -> Result<Option<Rendered>, Refusal> {
     let Some((lanes, stride, axis)) = box_record(unit) else {
         return Ok(None);
     };
     let sinks = unit.sinks.clone();
     let copies = an::boxed_sinks(ctx, &sinks, axis, lanes, stride)
         .map_err(|why| nib(format!("a boxed unit ({why})")))?;
-    let plain = render_body_over_with_needs(ctx, walk, unit, &" ".repeat(16), &sinks)?;
-    let boxed_walk = door::canonical_over(ctx, &copies, walk)?;
-    let boxed = render_body_over_with_needs(ctx, boxed_walk, unit, &" ".repeat(12), &copies)?;
+    let plain = render_body_over_with_needs(ctx, walk, unit, arm, &" ".repeat(16), &sinks)?;
+    let boxed_walk = safe::canonical_like(ctx, &copies, walk).map_err(refused)?;
+    let boxed = render_body_over_with_needs(ctx, boxed_walk, unit, arm, &" ".repeat(12), &copies)?;
     let mut needs = plain.needs.clone();
     needs.merge(&boxed.needs);
     Ok(Some(Rendered {

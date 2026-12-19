@@ -1,7 +1,7 @@
 //! Banded literals: a real as the three-limb `Band(hi, mid, lo)` register value, and the literal-operand forms of
 //! `+ - * /`. Every limb is the float32 nearest the exact remainder, computed in integers (a value is `q * 2^s`).
 use super::{real_literal, OpKind, BAND_TYPE as BAND};
-use crate::refuse::{nib, Refusal};
+use aether_contract::refuse::{nib, Refusal};
 
 /// The namespace of the raw band forms.
 const DETAIL: &str = "aether::banded::detail::";

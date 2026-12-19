@@ -3,13 +3,12 @@
 //! A team stage's walk only names those planes, so its body does not come from the walk: it comes
 //! from the stage record.
 use crate::body::frame::needs::{Need, Needs, Rendered};
-use crate::contract::types::{KeyAxis, MapBits, MapFault, Scalar, Target, TeamStage, Unit};
-use crate::ir::door::{self, RxCtx};
-use crate::kind::KEPT_PLANE;
-use crate::refuse::{nib, unknown, Refusal};
-use crate::spell::binding_name;
-use crate::unit::team_banded as band;
-use crate::unit::word_check;
+use crate::unit::arm::{ArmSpelling, ArmView, BandedSteps};
+use aether_contract::names::binding_name;
+use aether_contract::names::KEPT_PLANE;
+use aether_contract::refuse::{fault, nib, unknown, Refusal};
+use aether_contract::types::{KeyAxis, Scalar, TeamStage, Unit};
+use raptor_door::safe::RxCtxPtr;
 
 /// The namespace of the collective calls.
 const TEAM: &str = "aether::linalg::team::";
@@ -36,7 +35,7 @@ struct Step {
 
 impl Step {
     /// The step as the contract describes it, copied by value.
-    fn from_typed(step: &crate::contract::types::Step) -> Step {
+    fn from_typed(step: &aether_contract::types::Step) -> Step {
         Step {
             op: step.op.name().to_string(),
             n: step.n,
@@ -142,10 +141,20 @@ fn halving_tree(width: usize) -> Vec<String> {
         "        hawk_sh[hawk_i] += hawk_sh[hawk_i + hawk_w];", "    hawk_tm.barrier();", "}"])
 }
 
-/// The declaration of a team's scratch of `width` partial sums: in shared memory on the device.
-fn partials_decl(width: usize, device: bool) -> String {
-    let shared = if device { "__shared__ " } else { "" };
-    format!("{shared}Real hawk_sh[{width}];")
+/// What a stage's steps read of the arm they are written for: whether the team is spread over threads, the arm's spelling and,
+/// in the banded mode, the arm's banded steps.
+struct Forms<'a> {
+    /// Whether the team's lanes are threads (one sample per thread) rather than one thread.
+    device: bool,
+    /// The arm's words for the forms the stage writes.
+    spelling: &'a ArmSpelling,
+    /// The arm's banded steps, in the banded mode.
+    band: Option<&'a BandedSteps>,
+}
+
+/// The declaration of a team's scratch of `width` partial sums: shared by the team's threads.
+fn partials_decl(width: usize, forms: &Forms) -> String {
+    format!("{}Real hawk_sh[{width}];", forms.spelling.shared_qualifier)
 }
 
 /// The groups a team stage's scratch is split into: the width of the step's partials plane, which the plan that made the stage
@@ -165,42 +174,24 @@ fn groups_of(step: &Step, per_lane: &[(String, i64)]) -> Result<usize, Refusal> 
     }
 }
 
-/// The index map a stage reads: the bindings of the map and its live count, and for a caller's
-/// map its fault binding with the target's claim text.
-struct StageMap {
-    /// The binding of the map.
-    map: String,
-    /// The binding of the live count.
-    count: String,
-    /// The fault binding and the target's claim text, for a caller's map.
-    check: Option<(MapFault, &'static str)>,
-}
-
-/// The call of a block sum (no index map): the team of key `hawk_lane` sums that key's rows into
-/// its block, then copies the
-/// block to the output plane when the sum is stored.
+/// The call of a block sum: the team of key `hawk_lane` sums that key's rows into its block, then
+/// copies the block to the output plane when the sum is stored. A key reads its own rows and never
+/// a caller's index map: under a map the factors sit at each listed sample's own row of a scratch
+/// the run starts zeroed, so a row no listed sample wrote adds an exact zero, any order of the map
+/// sums the same, and a word outside the samples (skipped and claimed by the stage that stores the
+/// factors) drops only its own share.
 fn block_sum(
     step: &Step,
     per_lane: &[(String, i64)],
-    active: Option<&StageMap>,
-    device: bool,
-    banded: bool,
+    forms: &Forms,
 ) -> Result<Vec<String>, Refusal> {
     let (p, q, per) = (step.n, step.k, step.m.max(1));
-    if step.key_axes.is_some() && active.is_some() {
-        return Err(nib(
-            "an ordered block sum over a live-row set over axes that are not the trailing ones",
-        ));
-    }
     let mut lines = strs(&[
         "const std::size_t hawk_key = static_cast<std::size_t>(hawk_lane);",
         "const std::size_t hawk_keys = static_cast<std::size_t>(count);",
         "const std::size_t hawk_rows = static_cast<std::size_t>(nSamples) / hawk_keys;",
     ]);
-    if let Some(set) = active {
-        lines.extend(live_row_edges(set));
-    }
-    let stride_v = factor_pointers(step, q, banded, &mut lines)?;
+    let stride_v = factor_pointers(step, q, forms, &mut lines)?;
     // the rows of a key that are not one contiguous range are named by their lanes
     let by_lane = step.key_axes.is_some();
     if by_lane {
@@ -213,22 +204,17 @@ fn block_sum(
         "{TEAM}blockSum{}<{p}, {q}>(hawk_tm, ",
         if by_lane { "Rows" } else { "" }
     );
-    if step.has("gp") && active.is_none() {
-        lines.extend(grouped_store(
-            step,
-            groups_of(step, per_lane)?,
-            device,
-            banded,
-        )?);
+    if step.has("gp") {
+        lines.extend(grouped_store(step, groups_of(step, per_lane)?, forms)?);
         return Ok(lines);
     }
-    if banded {
+    if forms.band.is_some() {
         return Err(nib(
             "a team step block_sum without partial groups in a banded scalar mode",
         ));
     }
     let first = "hawk_key * hawk_rows";
-    if !step.has("g") || active.is_some() {
+    if !step.has("g") {
         lines.push(format!(
             "Real* const hawk_out = {}.data();",
             scratch(step.plane("out")?)
@@ -237,14 +223,7 @@ fn block_sum(
         lines.push(if by_lane {
             format!("{call_head}hawk_out + hawk_key, hawk_u, hawk_v, hawk_rows, hawk_row, {p}, {stride_v}, {out_strides}, {per});")
         } else {
-            let (range, map) = if active.is_some() {
-                ("hawk_edge[0], hawk_edge[1] - hawk_edge[0]", "hawk_map")
-            } else {
-                ("hawk_key * hawk_rows, hawk_rows", "nullptr")
-            };
-            // a team whose rows hold a word outside the samples has claimed the fault: it sums nothing
-            let guard = if active.is_some_and(|set| set.check.is_some()) { "if (!hawk_faulted) " } else { "" };
-            format!("{guard}{call_head}hawk_out + hawk_key, hawk_u, hawk_v, {range}, {p}, {stride_v}, {map}, {out_strides}, {per});")
+            format!("{call_head}hawk_out + hawk_key, hawk_u, hawk_v, {first}, hawk_rows, {p}, {stride_v}, nullptr, {out_strides}, {per});")
         });
         return Ok(lines);
     }
@@ -271,56 +250,12 @@ fn block_sum(
     Ok(lines)
 }
 
-/// The first live row at or after each of a key's two row boundaries, found by bisection over the
-/// live samples' sorted map.
-fn live_row_edges(set: &StageMap) -> Vec<String> {
-    let (map, count) = (&set.map, &set.count);
-    let mut lines = vec![];
-    // the keys' row ranges come from the live samples' sorted map
-    lines.extend(strs(&[&format!("const std::int32_t* const hawk_map = reinterpret_cast<const std::int32_t*>({map}.data());"),
-        &format!("const std::size_t hawk_live = static_cast<std::size_t>(reinterpret_cast<const std::int32_t*>({count}.data())[0]);"),
-        "std::size_t hawk_edge[2];",
-        "for (std::size_t hawk_s = 0; hawk_s < 2; ++hawk_s) {",
-        "    std::size_t hawk_lo = 0, hawk_hi = hawk_live;",
-        "    while (hawk_lo < hawk_hi) {",
-        "        const std::size_t hawk_mid = (hawk_lo + hawk_hi) / 2;",
-        "        if (static_cast<std::size_t>(hawk_map[hawk_mid]) < (hawk_key + hawk_s) * hawk_rows) hawk_lo = hawk_mid + 1;",
-        "        else hawk_hi = hawk_mid;",
-        "    }",
-        "    hawk_edge[hawk_s] = hawk_lo;",
-        "}"]));
-    // a caller's map: each team reads the words of its rows range-checked before the sum reads
-    // through them, and the first word outside the samples claims the fault and stops the scan;
-    // every thread of a team scans the same words, so the team decides as one. The keys' ranges
-    // tile the map from its start; the words past the last key's rows (a negative word reads as
-    // a large row) are the last team's to scan.
-    if let Some((fault_at, claim)) = &set.check {
-        lines.push("bool hawk_faulted = false;".into());
-        lines.push("const std::size_t hawk_scan_end = hawk_key + 1 == hawk_keys ? hawk_live : hawk_edge[1];".into());
-        lines.push(
-            "for (std::size_t hawk_r = hawk_edge[0]; hawk_r < hawk_scan_end; ++hawk_r) {".into(),
-        );
-        let bound = "static_cast<long long>(nSamples)";
-        let check = word_check(
-            "hawk_map[hawk_r]",
-            bound,
-            fault_at,
-            claim,
-            "hawk_faulted = true;\n        break",
-            "    ",
-        );
-        lines.extend(check.lines().map(str::to_string));
-        lines.push("}".into());
-    }
-    lines
-}
-
 /// The pointers to the factors a block sum reads (`u`, `v`); returns the stride of `v`, zero when
 /// it is the single one.
 fn factor_pointers(
     step: &Step,
     q: i64,
-    banded: bool,
+    forms: &Forms,
     lines: &mut Vec<String>,
 ) -> Result<String, Refusal> {
     if step.has("u") {
@@ -336,7 +271,7 @@ fn factor_pointers(
         ));
         q.to_string()
     } else {
-        let one = if banded { band::ONE } else { "Real(1)" };
+        let one = forms.band.map_or("Real(1)", |band| band.one);
         lines.extend(strs(&[
             &format!("const Real hawk_one = {one};"),
             "const Real* const hawk_v = &hawk_one;",
@@ -348,21 +283,16 @@ fn factor_pointers(
 /// The statements of a block sum whose partial groups are stored: each group's value is read,
 /// folded by the halving tree and
 /// the result written to the output plane.
-fn grouped_store(
-    step: &Step,
-    groups: usize,
-    device: bool,
-    banded: bool,
-) -> Result<Vec<String>, Refusal> {
-    if banded {
-        return Ok(band::block_groups(
+fn grouped_store(step: &Step, groups: usize, forms: &Forms) -> Result<Vec<String>, Refusal> {
+    if let Some(band) = forms.band {
+        return Ok((band.block_groups)(
             &scratch(step.plane("gp")?),
             &scratch(step.plane("out")?),
             groups,
         ));
     }
     let mut lines = vec![];
-    lines.push(partials_decl(groups, device));
+    lines.push(partials_decl(groups, forms));
     lines.extend(strs(&[&format!("for (std::size_t hawk_i = static_cast<std::size_t>(hawk_tm.rank()); hawk_i < {groups}; hawk_i += static_cast<std::size_t>(hawk_tm.size()))"),
         &format!("    hawk_sh[hawk_i] = {}.data()[hawk_key * {groups} + hawk_i];", scratch(step.plane("gp")?)), "hawk_tm.barrier();"]));
     lines.extend(halving_tree(groups));
@@ -439,8 +369,7 @@ fn block_part(
     step: &Step,
     per_lane: &[(String, i64)],
     reads: &[String],
-    device: bool,
-    banded: bool,
+    forms: &Forms,
 ) -> Result<Vec<String>, Refusal> {
     let groups = groups_of(step, per_lane)?;
     let (first, row) = key_lanes(step)?;
@@ -464,8 +393,8 @@ fn block_part(
         format!("hawk_u[{row}]")
     };
     let term = term.as_str();
-    if banded {
-        lines.extend(band::block_fold(
+    if let Some(band) = forms.band {
+        lines.extend((band.block_fold)(
             &scratch(step.plane("gp")?),
             step.has("v"),
             groups,
@@ -473,8 +402,8 @@ fn block_part(
         ));
         return Ok(lines);
     }
-    lines.push(partials_decl(FOLD_LANES, device));
-    lines.extend(if device {
+    lines.push(partials_decl(FOLD_LANES, forms));
+    lines.extend(if forms.device {
         device_fold(term, groups)
     } else {
         host_fold(term, groups)
@@ -493,10 +422,10 @@ fn block_part(
 
 /// The call of an ordered fold: the team of key `hawk_lane` adds the key's contributions to each of
 /// the `n` slots in lane order.
-fn ordered_fold(step: &Step, banded: bool) -> Result<Vec<String>, Refusal> {
+fn ordered_fold(step: &Step, forms: &Forms) -> Result<Vec<String>, Refusal> {
     let n = step.n;
-    if banded {
-        return Ok(band::ordered_fold(
+    if let Some(band) = forms.band {
+        return Ok((band.ordered_fold)(
             n,
             &scratch(step.plane("v")?),
             &scratch(step.plane("i")?),
@@ -531,10 +460,10 @@ fn chunk_count(step: &Step) -> Result<Vec<String>, Refusal> {
 
 /// An ordered scatter's first stage: block `hawk_lane` zeroes its cell's partial sums; block 0
 /// writes the cell count.
-fn scatter_zero(step: &Step, banded: bool) -> Result<Vec<String>, Refusal> {
+fn scatter_zero(step: &Step, forms: &Forms) -> Result<Vec<String>, Refusal> {
     let mut lines = chunk_count(step)?;
-    let (pointer, zero) = if banded {
-        band::scatter_zero(&scratch(step.plane("part")?))
+    let (pointer, zero) = if let Some(band) = forms.band {
+        (band.scatter_zero)(&scratch(step.plane("part")?))
     } else {
         (
             format!("Real* const hawk_p = {}.data() + static_cast<std::size_t>(hawk_lane) * hawk_chunks;", scratch(step.plane("part")?)),
@@ -550,10 +479,10 @@ fn scatter_zero(step: &Step, banded: bool) -> Result<Vec<String>, Refusal> {
 
 /// An ordered scatter's middle stage: block `hawk_lane` adds the slots of its lane chunk, serially,
 /// into its own partial sums.
-fn scatter_chunks(step: &Step, device: bool, banded: bool) -> Result<Vec<String>, Refusal> {
+fn scatter_chunks(step: &Step, forms: &Forms) -> Result<Vec<String>, Refusal> {
     let n = step.n;
-    let part = if banded {
-        band::scatter_part(&scratch(step.plane("part")?))
+    let part = if let Some(band) = forms.band {
+        (band.scatter_part)(&scratch(step.plane("part")?))
     } else {
         format!(
             "Real* const hawk_p = {}.data();",
@@ -569,18 +498,18 @@ fn scatter_chunks(step: &Step, device: bool, banded: bool) -> Result<Vec<String>
         &part,
         &format!("std::int32_t* const hawk_m = const_cast<std::int32_t*>({}.data());", scratch(step.plane("status")?)),
         "const std::int64_t hawk_cells = hawk_m[0];"]);
-    lines.extend(if device {
-        device_walk(n, banded)
+    lines.extend(if forms.device {
+        device_walk(n, forms)?
     } else {
-        serial_walk(n, banded)
+        serial_walk(n, forms)
     });
     Ok(lines)
 }
 
 /// The slots of a chunk added serially by one thread of the team, in order.
-fn serial_walk(n: i64, banded: bool) -> Vec<String> {
-    let add = if banded {
-        band::slot_add()
+fn serial_walk(n: i64, forms: &Forms) -> Vec<String> {
+    let add = if let Some(band) = forms.band {
+        (band.slot_add)()
     } else {
         "            hawk_p[static_cast<std::size_t>(hawk_key) * hawk_chunks + static_cast<std::size_t>(hawk_lane)] += hawk_v[hawk_r];".to_string()
     };
@@ -604,28 +533,31 @@ fn serial_walk(n: i64, banded: bool) -> Vec<String> {
 /// The slots of a chunk on the device: up to 1024 cells, a warp takes 32 rows at a time into a shared bin, each thread owning the
 /// cells of its residue modulo 32 and adding them in row order, so every cell's sum has the order of the serial walk; a larger
 /// target walks serially.
-fn device_walk(n: i64, banded: bool) -> Vec<String> {
-    let forms = banded.then(band::bin_forms);
-    let decl = forms
-        .as_ref()
-        .map_or("__shared__ Real hawk_bin[1024];".to_string(), |b| {
-            b.decl.clone()
-        });
-    let zero = forms
+fn device_walk(n: i64, forms: &Forms) -> Result<Vec<String>, Refusal> {
+    let shuffle = forms
+        .spelling
+        .lane_shuffle
+        .ok_or_else(|| nib("a team walk over a chunk's slots on an arm that shuffles no lane"))?;
+    let bins = forms.band.map(|band| (band.bin_forms)());
+    let decl = bins.as_ref().map_or(
+        format!("{}Real hawk_bin[1024];", forms.spelling.shared_qualifier),
+        |b| b.decl.clone(),
+    );
+    let zero = bins
         .as_ref()
         .map_or("Real(0)".to_string(), |b| b.zero.clone());
-    let shuffled = forms.as_ref().map_or(
-        vec![
-            "                const Real hawk_x = __shfl_sync(0xffffffffu, hawk_mv, hawk_src);"
-                .to_string(),
-        ],
+    let shuffled = bins.as_ref().map_or(
+        vec![format!(
+            "                const Real hawk_x = {};",
+            shuffle("hawk_mv", "hawk_src")
+        )],
         |b| b.shuffled.clone(),
     );
-    let add = forms.as_ref().map_or(
+    let add = bins.as_ref().map_or(
         "                    hawk_bin[hawk_key] += hawk_x;".to_string(),
         |b| b.add.clone(),
     );
-    let combine = forms.as_ref().map_or(
+    let combine = bins.as_ref().map_or(
         "        hawk_p[hawk_j * hawk_chunks + static_cast<std::size_t>(hawk_lane)] += hawk_bin[hawk_j];".to_string(),
         |b| b.combine.clone(),
     );
@@ -644,7 +576,10 @@ fn device_walk(n: i64, banded: bool) -> Vec<String> {
         "            const Real hawk_mv = hawk_in ? hawk_v[hawk_r] : Real{};",
         "            unsigned hawk_mine = 0u, hawk_bad = 0u;",
         "            for (unsigned hawk_i = 0; hawk_i < 32; ++hawk_i) {",
-        "                const std::int32_t hawk_key = __shfl_sync(0xffffffffu, hawk_mk, hawk_i);",
+        &format!(
+            "                const std::int32_t hawk_key = {};",
+            shuffle("hawk_mk", "hawk_i")
+        ),
         "                if (hawk_key == -1) continue;",
         "                if (hawk_key >= 0 && hawk_key < hawk_cells) {",
         "                    if ((static_cast<unsigned>(hawk_key) & 31u) == hawk_ln) hawk_mine |= 1u << hawk_i;",
@@ -656,7 +591,10 @@ fn device_walk(n: i64, banded: bool) -> Vec<String> {
     ]);
     lines.extend(shuffled);
     lines.extend(strs(&[
-        "                const std::int32_t hawk_key = __shfl_sync(0xffffffffu, hawk_mk, hawk_src);",
+        &format!(
+            "                const std::int32_t hawk_key = {};",
+            shuffle("hawk_mk", "hawk_src")
+        ),
         "                if (hawk_mine != 0u) {",
         &add,
         "                    hawk_mine &= hawk_mine - 1u;",
@@ -670,17 +608,17 @@ fn device_walk(n: i64, banded: bool) -> Vec<String> {
         &combine,
         "} else {",
     ]));
-    lines.extend(serial_walk(n, banded));
+    lines.extend(serial_walk(n, forms));
     lines.push("}".to_string());
-    lines
+    Ok(lines)
 }
 
 /// An ordered scatter's last stage: one thread adds the cell's partial sums in chunk order and the
 /// total to the cell.
-fn scatter_cells(step: &Step, banded: bool) -> Result<Vec<String>, Refusal> {
+fn scatter_cells(step: &Step, forms: &Forms) -> Result<Vec<String>, Refusal> {
     let mut lines = chunk_count(step)?;
-    if banded {
-        return Ok(band::scatter_cells(
+    if let Some(band) = forms.band {
+        return Ok((band.scatter_cells)(
             lines,
             &scratch(step.plane("part")?),
             &scratch(step.plane("out")?),
@@ -699,22 +637,18 @@ fn step_lines(
     step: &Step,
     per_lane: &[(String, i64)],
     reads: &[String],
-    active: Option<&StageMap>,
-    device: bool,
-    banded: bool,
+    forms: &Forms,
 ) -> Result<Vec<String>, Refusal> {
     match step.op.as_str() {
-        "ordered_fold" => return ordered_fold(step, banded),
-        "scatter_zero" => return scatter_zero(step, banded),
-        "scatter_chunks" => return scatter_chunks(step, device, banded),
-        "scatter_cells" => return scatter_cells(step, banded),
-        // under an index map the partial blocks are the sums' own: this step writes nothing
-        "block_part" if active.is_some() => return Ok(vec![]),
-        "block_part" => return block_part(step, per_lane, reads, device, banded),
-        "block_sum" => return block_sum(step, per_lane, active, device, banded),
+        "ordered_fold" => return ordered_fold(step, forms),
+        "scatter_zero" => return scatter_zero(step, forms),
+        "scatter_chunks" => return scatter_chunks(step, forms),
+        "scatter_cells" => return scatter_cells(step, forms),
+        "block_part" => return block_part(step, per_lane, reads, forms),
+        "block_sum" => return block_sum(step, per_lane, forms),
         _ => {}
     }
-    if banded {
+    if forms.band.is_some() {
         return Err(nib(format!(
             "team step {} in a banded scalar mode",
             step.op
@@ -730,7 +664,7 @@ fn step_lines(
         lines.push(pointer(name, role, width));
     }
     if step.op == "eigh_warp" {
-        lines.extend(eigh_warp(step)?);
+        lines.extend(eigh_warp(step, forms.spelling)?);
         return Ok(lines);
     }
     lines.push(format!("const auto hawk_f = {};", factor_view(step)?));
@@ -741,14 +675,18 @@ fn step_lines(
 /// The eigenvalues of an order-32 matrix, worked by one warp on the device (lane `l` of the team keeps the `l`-th smallest) and by
 /// the one-thread routine on the host, whose team is one thread. A preprocessor line starts at the left margin (`stage_body` does
 /// not indent it); the routine's own barrier is not the team's, so the stage ends with the team's.
-fn eigh_warp(step: &Step) -> Result<Vec<String>, Refusal> {
+fn eigh_warp(step: &Step, spelling: &ArmSpelling) -> Result<Vec<String>, Refusal> {
     // the routines are written for exactly this order
     if step.n != 32 {
         return Err(nib(format!("a warp eigh of order {}", step.n)));
     }
+    let scratch = format!(
+        "{}aether::linalg::warp::EighValuesScratch<Real> hawk_scratch;",
+        spelling.device_shared
+    );
     Ok(strs(&[
         "#if defined(__CUDA_ARCH__)",
-        "__shared__ aether::linalg::warp::EighValuesScratch<Real> hawk_scratch;",
+        &scratch,
         "if (hawk_tm.rank() < 32) {",
         "    const auto hawk_r = aether::linalg::warp::eighValues<32>(hawk_scratch, static_cast<const Real*>(hawk_a));",
         "    hawk_w[hawk_tm.rank()] = hawk_r.w;",
@@ -765,38 +703,46 @@ fn eigh_warp(step: &Step) -> Result<Vec<String>, Refusal> {
 }
 
 /// The body of a team stage: the team and lane bindings, then each step in a scope of its own.
-/// Written for a float stage of a
-/// host row without an index map; a banded stage is written on the device, for the ordered sums and scatters, and an index-set build is refused.
-pub fn stage_body(ctx: *mut RxCtx, unit: &Unit, stage: &TeamStage) -> Result<Rendered, Refusal> {
-    let active = match &stage.active {
-        None => None,
-        Some(a) => {
-            if a.map_bits != MapBits::B32 {
-                return Err(nib("an index map that is not 32 bits wide"));
-            }
-            let claim = match unit.target {
-                Target::Device => crate::unit::device::text::FAULT_CLAIM,
-                _ => crate::unit::host::text::FAULT_CLAIM,
-            };
-            match &a.map_binding {
-                Some(map) => Some(StageMap {
-                    map: map.clone(),
-                    count: a.count_binding.clone(),
-                    check: a.fault.clone().map(|f| (f, claim)),
-                }),
-                None => return Err(unknown("an index map record")),
-            }
-        }
-    };
-    // only the device writes the banded forms of the ordered sums and scatters
-    let banded = unit.scalar == Scalar::Banded;
-    if banded && unit.target != Target::Device {
-        return Err(nib("a team stage in a banded scalar mode on the host"));
+/// Written for a float stage on either target; a banded stage is written on the device, for the ordered sums and scatters. A
+/// stage reads no index map: under a lane set its inputs are the scratch the stage before it stored at each listed sample's
+/// own row, so a stage that would read an input plane in place, every sample of it, is refused by name.
+pub fn stage_body(
+    ctx: RxCtxPtr,
+    unit: &Unit,
+    stage: &TeamStage,
+    arm: ArmView,
+) -> Result<Rendered, Refusal> {
+    if stage.active.is_some() && !stage.reads.is_empty() {
+        return Err(nib(
+            "a team stage over a lane set that reads an input plane in place",
+        ));
     }
+    // only an arm that writes the banded mode writes the banded forms of the ordered sums and scatters
+    let banded = unit.scalar == Scalar::Banded;
+    if banded && !arm.facts.writes_banded {
+        return Err(nib(format!(
+            "a team stage in a banded scalar mode on the {}",
+            arm.facts.name
+        )));
+    }
+    let forms = Forms {
+        device: arm.facts.sample_per_thread,
+        spelling: &arm.spelling,
+        band: if banded {
+            Some(arm.banded.as_ref().ok_or_else(|| {
+                fault(format!(
+                    "the {} states the banded mode and no banded steps",
+                    arm.facts.name
+                ))
+            })?)
+        } else {
+            None
+        },
+    };
     let per_lane = stage.planes.clone();
     let mut reads = vec![];
     for &node in &stage.reads {
-        reads.push(door::field_text(ctx, node, "name")?.unwrap_or_default());
+        reads.push(crate::ir::spelled_text(ctx, node, "name")?.unwrap_or_default());
     }
     // every stage binds the team through the collective namespace
     let mut needs = Needs::default();
@@ -810,19 +756,12 @@ pub fn stage_body(ctx: *mut RxCtx, unit: &Unit, stage: &TeamStage) -> Result<Ren
         let step = Step::from_typed(typed);
         lines.push(format!("        {{  // {}, n = {}", step.op, step.n));
         lines.extend(
-            step_lines(
-                &step,
-                &per_lane,
-                &reads,
-                active.as_ref(),
-                unit.target == Target::Device,
-                banded,
-            )?
-            .into_iter()
-            .map(|l| match l.starts_with('#') {
-                true => l,
-                false => format!("            {l}"),
-            }),
+            step_lines(&step, &per_lane, &reads, &forms)?
+                .into_iter()
+                .map(|l| match l.starts_with('#') {
+                    true => l,
+                    false => format!("            {l}"),
+                }),
         );
         lines.push("        }".to_string());
     }
@@ -836,6 +775,23 @@ pub fn stage_body(ctx: *mut RxCtx, unit: &Unit, stage: &TeamStage) -> Result<Ren
 mod tests {
     //! The groups of a block sum are read from the partials plane's width, not baked in.
     use super::*;
+
+    /// The spelling of the steps these tests write, none of which spells a qualifier or a shuffle.
+    const PLAIN: ArmSpelling = ArmSpelling {
+        helper_qualifier: "",
+        shared_qualifier: "",
+        device_shared: "SHARED ",
+        lane_shuffle: None,
+    };
+
+    /// The plain forms, with the team spread over threads (`device`) or not.
+    fn forms(device: bool) -> Forms<'static> {
+        Forms {
+            device,
+            spelling: &PLAIN,
+            band: None,
+        }
+    }
 
     /// A step that holds a partials plane named `gp`.
     fn step() -> Step {
@@ -874,7 +830,7 @@ mod tests {
             ("tm0_info".to_string(), 1),
             ("tm0_w".to_string(), 32),
         ];
-        let lines = step_lines(&warp_step(32), &per_lane, &[], None, true, false).unwrap();
+        let lines = step_lines(&warp_step(32), &per_lane, &[], &forms(true)).unwrap();
         let (pointers, text) = lines.split_at(3);
         assert!(
             pointers[0].starts_with("Real* const hawk_a = "),
@@ -895,7 +851,7 @@ mod tests {
             text.join("\n"),
             [
                 "#if defined(__CUDA_ARCH__)",
-                "__shared__ aether::linalg::warp::EighValuesScratch<Real> hawk_scratch;",
+                "SHARED aether::linalg::warp::EighValuesScratch<Real> hawk_scratch;",
                 "if (hawk_tm.rank() < 32) {",
                 "    const auto hawk_r = aether::linalg::warp::eighValues<32>(hawk_scratch, static_cast<const Real*>(hawk_a));",
                 "    hawk_w[hawk_tm.rank()] = hawk_r.w;",
@@ -920,7 +876,7 @@ mod tests {
             ("tm0_info".to_string(), 1),
             ("tm0_w".to_string(), 16),
         ];
-        let why = step_lines(&warp_step(16), &per_lane, &[], None, true, false).unwrap_err();
+        let why = step_lines(&warp_step(16), &per_lane, &[], &forms(true)).unwrap_err();
         assert!(
             why.reason.contains("a warp eigh of order 16"),
             "{}",
@@ -959,7 +915,7 @@ mod tests {
 
     fn part_text(step: &Step) -> String {
         let per_lane = [("parts".to_string(), 64)];
-        let lines = step_lines(step, &per_lane, &["x".to_string()], None, false, false).unwrap();
+        let lines = step_lines(step, &per_lane, &["x".to_string()], &forms(false)).unwrap();
         lines.join("\n")
     }
 
@@ -1023,7 +979,7 @@ mod tests {
             ..step()
         };
         let text = |step: &Step| {
-            let lines = step_lines(step, &[], &[], None, false, false).unwrap();
+            let lines = step_lines(step, &[], &[], &forms(false)).unwrap();
             lines.join("\n")
         };
         let trailing = text(&sum(None));
@@ -1057,86 +1013,38 @@ mod tests {
         );
     }
 
-    /// The banded first stage of a plain sum takes the same lane rule as the plain one, and its trailing text is unchanged.
+    /// Banded steps that write only the row a block part's fold is handed: the core's share of a banded step is that row.
+    const ROW_ONLY: BandedSteps = BandedSteps {
+        one: "",
+        block_groups: |_, _, _| vec![],
+        block_fold: |_, _, _, row| vec![format!("fold over row {row}")],
+        ordered_fold: |_, _, _, _| vec![],
+        scatter_zero: |_| (String::new(), String::new()),
+        scatter_part: |_| String::new(),
+        scatter_cells: |_, _, _| vec![],
+        slot_add: String::new,
+        bin_forms: || unreachable!("no test writes a bin"),
+    };
+
+    /// The banded first stage of a plain sum hands the banded fold the same lane rule as the plain one, after the same
+    /// pointers.
     #[test]
     fn a_banded_ordered_sum_over_a_leading_axis_indexes_its_lanes_by_stride() {
         let text = |step: &Step| {
             let per_lane = [("parts".to_string(), 64)];
-            step_lines(step, &per_lane, &["x".to_string()], None, true, true)
+            let forms = Forms {
+                device: true,
+                spelling: &PLAIN,
+                band: Some(&ROW_ONLY),
+            };
+            step_lines(step, &per_lane, &["x".to_string()], &forms)
                 .unwrap()
                 .join("\n")
         };
         let trailing = text(&part_step(None));
-        assert!(trailing.contains("hawk_u[hawk_r]"), "{trailing}");
+        assert!(trailing.contains("fold over row hawk_r"), "{trailing}");
         let leading = text(&leading_axis_sum());
         assert!(leading.contains(".data() + (hawk_key) * 1;"), "{leading}");
-        assert!(leading.contains("hawk_u[(hawk_r) * 4]"), "{leading}");
-    }
-
-    /// A block sum over a caller's map, on each target: every team reads the words of its rows (the
-    /// last team also those past the last key's rows) range-checked, the first word outside the
-    /// samples claims the fault for the map's slot and stops the scan, and a team that saw one
-    /// sums nothing; the sum reads through no word unchecked.
-    #[test]
-    fn a_block_sum_over_a_caller_map_reads_its_words_checked_before_it_sums_through_them() {
-        let sum = Step {
-            op: "block_sum".into(),
-            n: 2,
-            k: 3,
-            planes: vec![
-                ("u".into(), "x".into()),
-                ("v".into(), "y".into()),
-                ("out".into(), "o".into()),
-            ],
-            ..step()
-        };
-        for (device, claim, claimed) in [
-            (
-                false,
-                crate::unit::host::text::FAULT_CLAIM,
-                "compare_exchange_strong(hawk_unclaimed, 7))",
-            ),
-            (
-                true,
-                crate::unit::device::text::FAULT_CLAIM,
-                "if (atomicCAS(hawk_cells, ~0ull, 7ull) == ~0ull)",
-            ),
-        ] {
-            let set = StageMap {
-                map: "lk_map".into(),
-                count: "lk_count".into(),
-                check: Some((
-                    MapFault {
-                        binding: "lk_fault".into(),
-                        map_slot: 7,
-                    },
-                    claim,
-                )),
-            };
-            let text = step_lines(&sum, &[], &[], Some(&set), device, false)
-                .unwrap()
-                .join("\n");
-            let order = [
-                "hawk_edge[hawk_s] = hawk_lo;",
-                "bool hawk_faulted = false;",
-                "const std::size_t hawk_scan_end = hawk_key + 1 == hawk_keys ? hawk_live : hawk_edge[1];",
-                "for (std::size_t hawk_r = hawk_edge[0]; hawk_r < hawk_scan_end; ++hawk_r) {",
-                "    const long long hawk_w = static_cast<long long>(hawk_map[hawk_r]);",
-                "    if (hawk_w < 0 || hawk_w >= static_cast<long long>(nSamples)) {",
-                claimed,
-                "        hawk_faulted = true;\n        break;\n    }\n}",
-                "if (!hawk_faulted) aether::linalg::team::blockSum<2, 3>(hawk_tm, hawk_out + hawk_key, hawk_u, hawk_v, hawk_edge[0], hawk_edge[1] - hawk_edge[0], 2, 3, hawk_map,",
-            ];
-            let places: Vec<usize> = order
-                .iter()
-                .map(|line| text.find(line).unwrap_or_else(|| panic!("{line}\n{text}")))
-                .collect();
-            assert!(places.windows(2).all(|p| p[0] < p[1]), "{text}");
-            let unchecked = StageMap { check: None, ..set };
-            let plain = step_lines(&sum, &[], &[], Some(&unchecked), device, false)
-                .unwrap()
-                .join("\n");
-            assert!(!plain.contains("hawk_faulted"), "{plain}");
-        }
+        assert!(leading.contains("fold over row (hawk_r) * 4"), "{leading}");
     }
 }

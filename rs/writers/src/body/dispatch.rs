@@ -9,17 +9,17 @@ use crate::body::frame::needs::Need;
 use crate::body::values::literal_of;
 use crate::body::{Class, OpKind};
 use crate::ir::analysis::switch_form;
-use crate::ir::door::Scalar;
-use crate::ir::door::{self, RxCtx};
-use crate::refuse::{nib, Refusal};
-use crate::spell::integers::{index_type, Text};
+use crate::ir::refused;
 use crate::spell::nesting::{nesting, MAX_NESTING};
-use crate::spell::{self};
+use aether_contract::refuse::{nib, Refusal};
+use raptor_door::safe;
+use raptor_door::safe::RxCtxPtr;
+use safe::Scalar;
 
 /// The positions some path from a sink reaches without following the branches of a switch
 /// dispatch (its selector is followed).
 pub fn outside(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     nodes: &[Node],
     opp: &[Vec<usize>],
     sinks: &[u32],
@@ -27,7 +27,7 @@ pub fn outside(
 ) -> Result<Vec<bool>, Refusal> {
     let mut form = vec![false; nodes.len()];
     for (p, n) in nodes.iter().enumerate() {
-        if door::is_a(ctx, n.h, "dispatch")? {
+        if safe::is_a(ctx, n.h, "dispatch").map_err(refused)? {
             form[p] = switch_form(ctx, n.h)?
         }
     }
@@ -38,7 +38,11 @@ pub fn outside(
         vec![false; nodes.len()],
         sinks
             .iter()
-            .map(|&s| door::position(ctx, walk, s))
+            .map(|&s| {
+                safe::walk_position(ctx, walk, s)
+                    .map(|p| p as usize)
+                    .map_err(refused)
+            })
             .collect::<Result<Vec<_>, _>>()?,
     );
     while let Some(p) = stack.pop() {
@@ -62,7 +66,7 @@ pub fn outside(
 pub fn scope_outside(f: &mut Frame, base: usize, roots: &[u32]) -> Result<(), Refusal> {
     let mut form = vec![false; f.count()];
     for (s, is_switch) in form.iter_mut().enumerate().skip(base) {
-        if door::is_a(f.ctx(), f.node(s).h, "dispatch")? {
+        if safe::is_a(f.ctx(), f.node(s).h, "dispatch").map_err(refused)? {
             *is_switch = switch_form(f.ctx(), f.node(s).h)?
         }
     }
@@ -172,11 +176,11 @@ pub fn stmt(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
 }
 
 /// The C++ element type of a dtype.
-fn element(dtype: &str) -> Result<&'static str, Refusal> {
+fn element(dtype: &str) -> Result<String, Refusal> {
     match dtype {
-        "f64" | "f32" => Ok("Real"),
-        "bool" => Ok("bool"),
-        d => index_type(Text::Unit, d).ok_or_else(|| nib(format!("element type {d}"))),
+        "f64" | "f32" => Ok("Real".into()),
+        "bool" => Ok("bool".into()),
+        d => crate::spell::index_integer(d),
     }
 }
 
@@ -219,12 +223,12 @@ fn member_types(f: &Frame, p: usize) -> Result<(String, String), Refusal> {
 /// or an automatic one (its kind name is compared as the door states it).
 fn declared_switch(f: &Frame, m: usize) -> Result<bool, Refusal> {
     let h = f.node(m).h;
-    if door::is_a(f.ctx(), h, "auto_dispatch")? {
+    if safe::is_a(f.ctx(), h, "auto_dispatch").map_err(refused)? {
         return Ok(true);
     }
-    Ok(door::is_a(f.ctx(), h, "dispatch")?
-        && !door::is_a(f.ctx(), h, "predicated_dispatch")?
-        && !door::is_a(f.ctx(), h, "segmented_dispatch")?)
+    Ok(safe::is_a(f.ctx(), h, "dispatch").map_err(refused)?
+        && !safe::is_a(f.ctx(), h, "predicated_dispatch").map_err(refused)?
+        && !safe::is_a(f.ctx(), h, "segmented_dispatch").map_err(refused)?)
 }
 
 /// One switch for a group of dispatches that share a selector and branch count (a lone dispatch
@@ -348,8 +352,8 @@ fn branch_order(f: &Frame, roots: &[usize]) -> Result<Vec<usize>, Refusal> {
         }
         if !expanded {
             stack.push((n, true));
-            let nested =
-                door::is_a(f.ctx(), f.node(n).h, "dispatch")? && switch_form(f.ctx(), f.node(n).h)?;
+            let nested = safe::is_a(f.ctx(), f.node(n).h, "dispatch").map_err(refused)?
+                && switch_form(f.ctx(), f.node(n).h)?;
             let children = if nested {
                 &f.opp(n)[..1]
             } else {
@@ -508,6 +512,7 @@ fn render_nodes(f: &mut Frame, order: &[usize], tally: &[usize]) -> Result<(), R
                 let held = tally[p] >= 2 && !leaf_valued;
                 let raw = f.flows_raw(p, &f.sink_values()?);
                 f.declare(name.clone(), &ty.dtype, &ty.shape, &text, held, raw)?;
+                f.mark_written(p);
                 f.set_text(p, name.text);
             } else {
                 f.set_text(p, text)
@@ -530,7 +535,7 @@ struct SelectorGroups {
 /// grouping of dispatches
 /// sharing a selector and branch count, none reading a member), or none when it renders alone.
 pub fn group_of(f: &Frame, p: usize) -> Result<Vec<usize>, Refusal> {
-    if !door::is_a(f.ctx(), f.node(p).h, "dispatch")?
+    if !safe::is_a(f.ctx(), f.node(p).h, "dispatch").map_err(refused)?
         || !f.is_outside(p)
         || f.is_slot(f.node(p).h)
         || !switch_form(f.ctx(), f.node(p).h)?
@@ -539,7 +544,7 @@ pub fn group_of(f: &Frame, p: usize) -> Result<Vec<usize>, Refusal> {
     }
     let mut open: Vec<SelectorGroups> = vec![];
     for q in 0..f.count() {
-        if !door::is_a(f.ctx(), f.node(q).h, "dispatch")?
+        if !safe::is_a(f.ctx(), f.node(q).h, "dispatch").map_err(refused)?
             || !f.is_outside(q)
             || f.is_slot(f.node(q).h)
             || !switch_form(f.ctx(), f.node(q).h)?
@@ -628,15 +633,18 @@ pub fn emit_group(f: &mut Frame, plan: &mut Plan, group: &[usize]) -> Result<(),
 /// dispatch's place among the walk's
 /// dispatches, those inside loop bodies last), or none for a declared strategy.
 fn mix_plane(f: &Frame, p: usize) -> Result<Option<String>, Refusal> {
-    if !door::is_a(f.ctx(), f.node(p).h, "auto_dispatch")? {
+    if !safe::is_a(f.ctx(), f.node(p).h, "auto_dispatch").map_err(refused)? {
         return Ok(None);
     }
-    let Some(index) = door::dispatch_nodes(f.ctx(), f.walk())?
+    let Some(index) = safe::dispatch_nodes(f.ctx(), f.walk())
+        .map_err(refused)?
         .iter()
         .position(|&h| h == f.node(p).h)
     else {
         return Ok(None);
     };
     let name = crate::ir::runtime_names::mix_plane(&format!("dispatch{index}"));
-    Ok(Some(spell::binding_name("lookup", 0, &name)?))
+    Ok(Some(aether_contract::names::binding_name(
+        "lookup", 0, &name,
+    )?))
 }

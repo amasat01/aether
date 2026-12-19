@@ -156,7 +156,7 @@ def values_checks() -> list[str]:
     lines.append(ulp.verdict("groupRows", y.ravel(), want.ravel(), 1))
 
     cell = RNG.permutation(np.arange(40) % 4).astype(np.int32)
-    place, count = np.zeros(40, dtype=np.int64), np.zeros(40, dtype=np.int64)
+    place, count = np.zeros(40, dtype=np.int32), np.zeros(40, dtype=np.int32)
     raised("groupKeyed")(cell=cell, place=place, count=count)
     want_place, want_count = np.zeros(40, dtype=np.int64), np.zeros(40, dtype=np.int64)
     for key in range(4):

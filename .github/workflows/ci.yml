@@ -49,7 +49,7 @@ jobs:
 
       # ruff, the committed C reference-core corpus (strict C99), the NVRTC gate tool's own tests
       - run: make gate-lint
-      # raptor's cards hold the facts header every aether build takes as an input: this branch's raptor, else main
+      # raptor's integer header (the address type) is a named input of every aether build: this branch's raptor, else main
       - uses: ./.github/actions/companion
         with:
           repo: raptor
@@ -61,7 +61,7 @@ jobs:
         with:
           name: ci-test-cpp
           args: >-
-            --tree . --skip docs/ --skip README.md --skip CHANGELOG.md --skip CONTRIBUTING.md --skip CITATION.cff --skip .github/ --skip-ext .ipynb --tree raptor --skip docs/ --skip tests/ --skip ci/ --skip tools/ --skip goldens/ --skip RELEASING.md --skip CHANGELOG.md --skip README.md --skip CONTRIBUTING.md --skip CITATION.cff --skip Makefile --skip .github/ --tree . --only .github/actions/ --only .github/ci_digest.sh --only .github/cuda_redist.sh --only .github/companions --file .github/workflows/ci.yml
+            --tree . --skip docs/ --skip README.md --skip CHANGELOG.md --skip CONTRIBUTING.md --skip CITATION.cff --skip .github/ --skip-ext .ipynb --tree raptor --only rs/core/include/ --tree . --only .github/actions/ --only .github/ci_digest.sh --only .github/cuda_redist.sh --only .github/companions --file .github/workflows/ci.yml
           extra: ${{ toJSON(matrix) }}
 
       # compiled objects persist across runs; one cache per job and architecture
@@ -76,7 +76,7 @@ jobs:
         if: steps.memo.outputs.run == 'true'
 
       # warnings as errors, then the manifest gate (check_gate.sh, never the binary bare)
-      - run: make gate-cpp gate_debug=${{ matrix.debug_mode }} GATE_JOBS=$(nproc) RAPTOR_SRC=raptor
+      - run: make gate-cpp gate_debug=${{ matrix.debug_mode }} GATE_JOBS=$(nproc) integers_dir=raptor/rs/core/include
         if: steps.memo.outputs.run == 'true'
       - if: always() && steps.memo.outputs.run == 'true'
         run: ccache -s
@@ -108,7 +108,7 @@ jobs:
 
       # A pass is remembered under a digest of every input this job reads: the tree, this workflow and the toolchain. On a hit
       # the job succeeds without building.
-      # the facts header of the raptor wing is an input of the build: this branch's raptor, else main
+      # raptor's integer header (the address type) is a named input of every aether build: this branch's raptor, else main
       - uses: ./.github/actions/companion
         with:
           repo: raptor
@@ -117,7 +117,7 @@ jobs:
           pins: .github/companions
       - id: memo
         run: |
-          digest=$(.github/ci_digest.sh --tree . --skip docs/ --skip .github/ --tree raptor --only rs/wings/cards/ --file .github/workflows/ci.yml --str "${ImageVersion:-}" --str "$(g++-13 --version 2>/dev/null | head -1 || true)") || exit 1
+          digest=$(.github/ci_digest.sh --tree . --skip docs/ --skip .github/ --tree raptor --only rs/core/include/ --file .github/workflows/ci.yml --str "${ImageVersion:-}" --str "$(g++-13 --version 2>/dev/null | head -1 || true)") || exit 1
           [ -n "$digest" ] || { echo "::error::empty digest"; exit 1; }
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - id: pass
@@ -151,7 +151,7 @@ jobs:
         if: steps.plan.outputs.run == 'true'
 
       # build with ASan/UBSan, then the runtime-linked, canary and manifest checks (tests/sanitize/cpp_gate.sh)
-      - run: make gate-sanitize GATE_JOBS=$(nproc) RAPTOR_SRC=raptor
+      - run: make gate-sanitize GATE_JOBS=$(nproc) integers_dir=raptor/rs/core/include
         if: steps.plan.outputs.run == 'true'
       - if: always() && steps.plan.outputs.run == 'true'
         run: ccache -s
@@ -190,18 +190,12 @@ jobs:
           CXX: g++-13
 
   # The headers claimed device-reachable compile under NVRTC with zero diagnostics (make gate-nvrtc): the check needs
-  # the NVRTC library and CCCL from PyPI, not a GPU. raptor's facts header is an input, as in every aether build.
+  # the NVRTC library and CCCL from PyPI, not a GPU. The tree's own facts header is the input, as in every aether build.
   nvrtc-headers:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/companion
-        with:
-          repo: raptor
-          path: raptor
-          token: ${{ secrets.SIBLING_READ_TOKEN || github.token }}
-          pins: .github/companions
-      - run: make gate-nvrtc RAPTOR_SRC=raptor
+      - run: make gate-nvrtc
 
   host-gcc:
     runs-on: ubuntu-24.04

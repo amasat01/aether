@@ -7,7 +7,7 @@ between a matrix and a splat of zero, and the library's own symmetrisation). Eac
 as a normal build of the library and its values are checked against hawk's own run of the same derivative and
 against the derivative NumPy computes in closed form (the oracle).
 
-usage  derivative_check.py <author_text binary> <work folder> <aether folder> <facts folder>
+usage  derivative_check.py <author_text binary> <work folder> <aether folder> <facts folder> <integer header folder>
        with CXX set; the raised kernels are the ones run.sh leaves under out/factors_driver
 """
 import os
@@ -24,7 +24,7 @@ from hawk.trace.kernel import Kernel
 
 import factor_check
 
-WRITER, WORK, AETHER, FACTS = (pathlib.Path(arg) for arg in sys.argv[1:5])
+WRITER, WORK, AETHER, FACTS, INTEGERS = (pathlib.Path(arg) for arg in sys.argv[1:6])
 ORDER, SIZE, RNG = 3, factor_check.SIZE, factor_check.RNG
 EPS = factor_check.EPS
 
@@ -85,7 +85,7 @@ def run_native(text: str, name: str, planes: dict[str, np.ndarray]) -> dict[str,
     (WORK / "written.h").write_text(text)
     (WORK / "main.cpp").write_text(main)
     built = subprocess.run(
-        [os.environ["CXX"], "-std=c++20", "-O1", "-DAETHER_CPP_MODE", "-include", "raptor_facts.h", f"-I{FACTS}", f"-I{AETHER}",
+        [os.environ["CXX"], "-std=c++20", "-O1", "-DAETHER_CPP_MODE", "-include", "raptor_facts.h", f"-I{FACTS}", f"-I{INTEGERS}", f"-I{AETHER}",
          f"-I{WORK}", WORK / "main.cpp", "-o", WORK / "native"], capture_output=True, text=True, check=False)
     assert built.returncode == 0, built.stderr
     ran = subprocess.run([WORK / "native"], capture_output=True, text=True, check=True)

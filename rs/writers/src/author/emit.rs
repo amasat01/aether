@@ -4,13 +4,14 @@
 use super::graph::Graph;
 use super::params::{scalar_type, Form, Params};
 use super::sample;
-use crate::ir::door;
+use crate::ir::refused;
 use crate::kind::OpKind;
-use crate::refuse::{fault, Refusal};
 use crate::spell::nesting::{nesting, MAX_NESTING};
 use crate::spell::real_literal;
-use crate::spell::vocabulary::{row, Spelling, ValueClass};
+use crate::spell::vocabulary::{author_row, Spelling, ValueClass};
 use crate::spell::Helper;
+use aether_contract::refuse::{fault, Refusal};
+use raptor_door::safe;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Writes the text of one kernel while the statements around it are collected.
@@ -156,8 +157,11 @@ impl<'g> Emitter<'g> {
     }
 
     /// The type an author declares a local of the node's type with.
-    pub fn scalar(&self, node: u32) -> Result<&'static str, Refusal> {
-        scalar_type(self.g, &door::ttype_of(self.g.ctx, node)?.dtype)
+    pub fn scalar(&self, node: u32) -> Result<String, Refusal> {
+        scalar_type(
+            self.g,
+            &safe::ttype_of(self.g.ctx, node).map_err(refused)?.dtype,
+        )
     }
 
     /// The library's vector or matrix value of the given shape, whose header the text then needs.
@@ -205,7 +209,7 @@ impl<'g> Emitter<'g> {
             return Ok(text);
         }
         let class = self.g.class(node)?;
-        let ty = door::ttype_of(self.g.ctx, node)?;
+        let ty = safe::ttype_of(self.g.ctx, node).map_err(refused)?;
         // A factor, and the four values of a ray intersection, are values of the library's own
         // types, held by a local of that type.
         let ray = class == "Op"
@@ -318,10 +322,10 @@ impl<'g> Emitter<'g> {
 
     /// A number: wrapped in its scalar type, or bare as a literal beside a value.
     pub fn constant(&self, node: u32, bare: bool) -> Result<String, Refusal> {
-        let dtype = door::ttype_of(self.g.ctx, node)?.dtype;
-        let literal = match door::field_scalar(self.g.ctx, node, "literal")? {
-            door::Scalar::Real(v) => (dtype == "f64").then(|| real_literal(v)),
-            door::Scalar::Int(v) => match dtype.as_str() {
+        let dtype = safe::ttype_of(self.g.ctx, node).map_err(refused)?.dtype;
+        let literal = match safe::field_scalar(self.g.ctx, node, "literal").map_err(refused)? {
+            safe::Scalar::Real(v) => (dtype == "f64").then(|| real_literal(v)),
+            safe::Scalar::Int(v) => match dtype.as_str() {
                 "f64" => Some(real_literal(v as f64)),
                 "i32" | "int32" => Some(v.to_string()),
                 _ => None,
@@ -355,7 +359,7 @@ impl<'g> Emitter<'g> {
             OpKind::Dot | OpKind::Cross | OpKind::Norm | OpKind::Outer => {
                 self.vector_product(kind, &operands)
             }
-            OpKind::Sum if door::ttype_of(self.g.ctx, operands[0])?.shape.len() == 1 => {
+            OpKind::Sum if safe::ttype_of(self.g.ctx, operands[0]).map_err(refused)?.shape.len() == 1 => {
                 self.vector_product(kind, &operands)
             }
             OpKind::Lu | OpKind::Chol | OpKind::Eigh => self.factorisation(node, kind, &operands),
@@ -461,7 +465,7 @@ impl<'g> Emitter<'g> {
         kind: OpKind,
         operands: &[u32],
     ) -> Result<String, Refusal> {
-        let order = door::ttype_of(self.g.ctx, node)?.shape[0];
+        let order = safe::ttype_of(self.g.ctx, node).map_err(refused)?.shape[0];
         let matrix = self.expr(operands[0])?;
         self.includes.insert("aether/linalg/linalg.h");
         let name = match kind {
@@ -475,7 +479,7 @@ impl<'g> Emitter<'g> {
     /// The Cholesky factor of a lower triangle the kernel built: the library fills a declared
     /// factor in place, so the factor is declared here and named.
     fn factor_from(&mut self, node: u32, operands: &[u32]) -> Result<String, Refusal> {
-        let order = door::ttype_of(self.g.ctx, node)?.shape[0];
+        let order = safe::ttype_of(self.g.ctx, node).map_err(refused)?.shape[0];
         let lower = self.expr(operands[0])?;
         self.includes.insert("aether/linalg/linalg.h");
         let name = self.fresh("factor");
@@ -495,7 +499,7 @@ impl<'g> Emitter<'g> {
     /// A solve against a factor, or the triangle of a Cholesky factor: the library writes the
     /// result into an item declared ahead of the call.
     fn solve(&mut self, node: u32, kind: OpKind, operands: &[u32]) -> Result<String, Refusal> {
-        let ty = door::ttype_of(self.g.ctx, node)?;
+        let ty = safe::ttype_of(self.g.ctx, node).map_err(refused)?;
         let declared = self.item_type(&ty.shape, &ty.dtype)?;
         let mut factor = self.expr(operands[0])?;
         let columns = match ty.shape.as_slice() {
@@ -551,7 +555,11 @@ impl<'g> Emitter<'g> {
     fn of_matrices(&self, operands: &[u32]) -> Result<bool, Refusal> {
         let mut matrices = operands.len() == 2;
         for &operand in operands {
-            matrices &= door::ttype_of(self.g.ctx, operand)?.shape.len() == 2;
+            matrices &= safe::ttype_of(self.g.ctx, operand)
+                .map_err(refused)?
+                .shape
+                .len()
+                == 2;
         }
         Ok(matrices)
     }
@@ -575,10 +583,17 @@ impl<'g> Emitter<'g> {
     /// a plane's, else of the local that holds it.
     fn component(&mut self, node: u32, vector: u32) -> Result<String, Refusal> {
         // a vector's position is one integer, a matrix's a tuple
-        let at = if door::ttype_of(self.g.ctx, vector)?.shape.len() == 1 {
+        let at = if safe::ttype_of(self.g.ctx, vector)
+            .map_err(refused)?
+            .shape
+            .len()
+            == 1
+        {
             vec![self.g.int(node, "literal")?]
         } else {
-            door::field_ints(self.g.ctx, node, "literal")?.unwrap_or_default()
+            safe::field_ints(self.g.ctx, node, "literal")
+                .map_err(refused)?
+                .unwrap_or_default()
         };
         let at: Vec<String> = at.iter().map(ToString::to_string).collect();
         if self.g.class(vector)? == "Leaf" {
@@ -591,7 +606,7 @@ impl<'g> Emitter<'g> {
             return Ok(match part {
                 OpKind::EighW => format!("{held}.w[{}]", at[0]),
                 _ => {
-                    let order = door::ttype_of(self.g.ctx, vector)?.shape[0];
+                    let order = safe::ttype_of(self.g.ctx, vector).map_err(refused)?.shape[0];
                     format!("{held}.v[{} * {order} + {}]", at[0], at[1])
                 }
             });
@@ -608,7 +623,7 @@ impl<'g> Emitter<'g> {
 
     /// A vector built from its components.
     fn vec(&mut self, node: u32, parts: &[u32]) -> Result<String, Refusal> {
-        let ty = door::ttype_of(self.g.ctx, node)?;
+        let ty = safe::ttype_of(self.g.ctx, node).map_err(refused)?;
         let declared = self.item_type(&ty.shape, &ty.dtype)?;
         let mut texts = Vec::new();
         for &part in parts {
@@ -619,7 +634,7 @@ impl<'g> Emitter<'g> {
 
     /// A vector or a matrix whose components are all one scalar: the item's factory for it.
     fn splat(&mut self, node: u32, value: u32) -> Result<String, Refusal> {
-        let ty = door::ttype_of(self.g.ctx, node)?;
+        let ty = safe::ttype_of(self.g.ctx, node).map_err(refused)?;
         let declared = self.item_type(&ty.shape, &ty.dtype)?;
         let text = self.operand(value, true)?;
         Ok(format!("{declared}::filled({})", unparen(&text)))
@@ -678,12 +693,12 @@ impl<'g> Emitter<'g> {
             }
         }
         // an integer read as a real is spelled as the library's conversion
-        if target == "f64" && door::ttype_of(self.g.ctx, operand)?.dtype == "i32" {
+        if target == "f64" && safe::ttype_of(self.g.ctx, operand).map_err(refused)?.dtype == "i32" {
             let value = self.operand(operand, false)?;
             return Ok(format!("aether::Real({})", unparen(&value)));
         }
         // a real to a whole index: the library's own conversion, truncating toward zero
-        if target == "i32" && door::ttype_of(self.g.ctx, operand)?.dtype == "f64" {
+        if target == "i32" && safe::ttype_of(self.g.ctx, operand).map_err(refused)?.dtype == "f64" {
             let value = self.operand(operand, false)?;
             return Ok(format!("aether::Int({})", unparen(&value)));
         }
@@ -717,8 +732,14 @@ impl<'g> Emitter<'g> {
             OpKind::Ge => ("cwiseGe", "cwiseLe"),
             _ => return Ok(None),
         };
-        let left_is_scalar = door::ttype_of(self.g.ctx, operands[0])?.shape.is_empty();
-        let right_is_scalar = door::ttype_of(self.g.ctx, operands[1])?.shape.is_empty();
+        let left_is_scalar = safe::ttype_of(self.g.ctx, operands[0])
+            .map_err(refused)?
+            .shape
+            .is_empty();
+        let right_is_scalar = safe::ttype_of(self.g.ctx, operands[1])
+            .map_err(refused)?
+            .shape
+            .is_empty();
         if left_is_scalar && right_is_scalar {
             return Ok(None);
         }
@@ -738,8 +759,10 @@ impl<'g> Emitter<'g> {
         if let Some(text) = self.tensor_comparison(kind, operands)? {
             return Ok(text);
         }
-        let dtype = door::ttype_of(self.g.ctx, operands[0])?.dtype;
-        let Some(found) = row(kind, operands.len(), ValueClass::of(&dtype)) else {
+        let dtype = safe::ttype_of(self.g.ctx, operands[0])
+            .map_err(refused)?
+            .dtype;
+        let Some(found) = author_row(kind, operands.len(), ValueClass::of(&dtype)) else {
             return Err(self.g.refuse(format!("the operation {kind}")));
         };
         let mut bare = false;
@@ -750,10 +773,13 @@ impl<'g> Emitter<'g> {
                     self.includes.insert("aether/math/math.h");
                 }
             }
-            Spelling::Helper(text) if found.helper == Some(Helper::Integers) => {
+            Spelling::Helper(_) if found.helper == Some(Helper::Integers) => {
                 self.includes.insert("aether/integer/integer.h");
-                // the table spells the wide integer's helpers over the unqualified `Int`
-                self.wide_int |= text.contains("<Int>");
+            }
+            Spelling::Typed(_) => {
+                self.includes.insert("aether/integer/integer.h");
+                // an index helper is instantiated at the library's `Int`, which the text brings into scope
+                self.wide_int = true;
             }
             _ => return Err(self.g.refuse(format!("the operation {kind}"))),
         }
@@ -766,10 +792,13 @@ impl<'g> Emitter<'g> {
         for &operand in operands {
             args.push(self.operand(operand, bare && !all_const)?);
         }
-        if matches!(found.spelling, Spelling::Call(_) | Spelling::Helper(_)) {
+        if matches!(
+            found.spelling,
+            Spelling::Call(_) | Spelling::Helper(_) | Spelling::Typed(_)
+        ) {
             args = args.iter().map(|a| unparen(a).to_string()).collect();
         }
-        found.apply(&args)
+        found.apply(&args, "Int")
     }
 
     /// A choice between two values by a condition.
@@ -779,7 +808,11 @@ impl<'g> Emitter<'g> {
         let then = self.expr(operands[1])?;
         let otherwise = self.expr(operands[2])?;
         // a condition per component is the library's select; one condition is a ternary
-        if !door::ttype_of(self.g.ctx, operands[0])?.shape.is_empty() {
+        if !safe::ttype_of(self.g.ctx, operands[0])
+            .map_err(refused)?
+            .shape
+            .is_empty()
+        {
             self.includes.insert("aether/expr/nodes/Elementwise.h");
             return Ok(format!(
                 "aether::select({}, {then}, {otherwise})",
@@ -857,7 +890,9 @@ impl<'g> Emitter<'g> {
     fn group_scan(&mut self, node: u32) -> Result<String, Refusal> {
         let operand = self.expr(self.g.operands(node)?[0])?;
         let group = self.group_name()?;
-        let inclusive = door::field_flag(self.g.ctx, node, "inclusive")?.unwrap_or(true);
+        let inclusive = safe::field_flag(self.g.ctx, node, "inclusive")
+            .map_err(refused)?
+            .unwrap_or(true);
         if self.g.text(node, "op")? != "sum" {
             return Err(self.g.refuse("a group scan that is not a sum"));
         }
@@ -873,8 +908,15 @@ impl<'g> Emitter<'g> {
     fn reduce_samples(&mut self, node: u32) -> Result<String, Refusal> {
         self.includes.insert("aether/accum/SampleReduce.h");
         let (op, contract) = (self.g.text(node, "op")?, self.g.text(node, "contract")?);
-        let keyed = door::field_refs(self.g.ctx, node, "key")?.is_some_and(|key| !key.is_empty());
-        if keyed || !door::field_axes(self.g.ctx, node, "kept")?.is_empty() {
+        let keyed = safe::field_nodes(self.g.ctx, node, "key")
+            .map_err(refused)?
+            .is_some_and(|key| !key.is_empty());
+        if keyed
+            || !safe::field_axes(self.g.ctx, node, "kept")
+                .map_err(refused)?
+                .unwrap_or_default()
+                .is_empty()
+        {
             return self.sum_over_axes(node, &op, &contract);
         }
         let value = self.g.operands(node)?[0];
@@ -899,8 +941,12 @@ impl<'g> Emitter<'g> {
     /// A sum over the launch axes the node's `grid` states and its `kept` does not: `aether::sum` or
     /// `aether::mean` of the value over those axes, which the kernel declares as parameters.
     fn sum_over_axes(&mut self, node: u32, op: &str, contract: &str) -> Result<String, Refusal> {
-        let grid = door::field_axes(self.g.ctx, node, "grid")?;
-        let kept = door::field_axes(self.g.ctx, node, "kept")?;
+        let grid = safe::field_axes(self.g.ctx, node, "grid")
+            .map_err(refused)?
+            .unwrap_or_default();
+        let kept = safe::field_axes(self.g.ctx, node, "kept")
+            .map_err(refused)?
+            .unwrap_or_default();
         if grid.is_empty() {
             return Err(self
                 .g
@@ -958,8 +1004,9 @@ impl<'g> Emitter<'g> {
         };
         let parts = self.g.operands(value)?;
         let counted = self.g.class(parts[1])? == "Const"
-            && door::field_scalar(self.g.ctx, parts[1], "literal")?
-                .same_value(&door::Scalar::Real(lanes as f64));
+            && safe::field_scalar(self.g.ctx, parts[1], "literal")
+                .map_err(refused)?
+                .same_value(&safe::Scalar::Real(lanes as f64));
         Ok(counted.then_some(parts[0]))
     }
 

@@ -26,12 +26,19 @@ if [[ -z "${REPO_ROOT}" ]]; then
     REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 fi
 CXX="${CXX:-g++}"
+# AETHER_INTEGERS_DIR names the directory holding the IR contract's raptor_integers.h (the address type).
+INTEGERS_DIR="${AETHER_INTEGERS_DIR:-}"
 WORK=$(mktemp -d)
 trap 'rm -rf "${WORK}"' EXIT
 FAIL=0
 
 if ! command -v "${CXX}" > /dev/null 2>&1; then
     echo "WARNING [fatal]: compiler '${CXX}' not found; this gate cannot run"
+    exit 1
+fi
+if [[ ! -f "${INTEGERS_DIR}/raptor_integers.h" ]]; then
+    echo "WARNING [fatal]: set AETHER_INTEGERS_DIR to the directory holding the" \
+         "contract's raptor_integers.h (got '${INTEGERS_DIR}')" >&2
     exit 1
 fi
 BAND_H="${REPO_ROOT}/aether/banded/banded.h"
@@ -50,7 +57,7 @@ arm() {
     } > "${src}"
     # LC_ALL=C: the patterns below are the compiler's untranslated wording, and a UTF-8 locale makes gcc quote with
     # typographic marks they do not contain.
-    LC_ALL=C "${CXX}" -std=c++23 -DAETHER_CPP_MODE=1 -I"${REPO_ROOT}" -c "${src}" -o "${WORK}/${tag}.o" > "${log}" 2>&1 || rc=$?
+    LC_ALL=C "${CXX}" -std=c++23 -DAETHER_CPP_MODE=1 -I"${REPO_ROOT}" -I"${INTEGERS_DIR}" -c "${src}" -o "${WORK}/${tag}.o" > "${log}" 2>&1 || rc=$?
     if [[ "${expect}" == "fail" ]]; then
         if [[ ${rc} -eq 0 ]]; then
             echo "ARM ${tag}: VERDICT RED — compiled, but must be rejected"

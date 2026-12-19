@@ -13,9 +13,9 @@
  */
 
 #include <cmath>
-#include <cstdint>
 
 #include "aether/macros.h"
+#include "raptor_integers.h"
 
 #ifdef AETHER_TRACE
 #include "aether/raise/overloads.h"
@@ -30,8 +30,8 @@ using Int   = trace::Int;
 using Int32 = trace::Int32;
 #else
 using Real  = double;
-using Int   = int;
-using Int32 = std::int32_t;
+using Int   = raptor_i32;
+using Int32 = raptor_int32;
 namespace math {
 // Callable from device code as well: a kernel text built for a device sees
 // these beside the library's own templates, and a plain function wins the call.

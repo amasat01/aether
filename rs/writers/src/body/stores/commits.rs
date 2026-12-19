@@ -7,8 +7,8 @@ use crate::body::values::text_field;
 use crate::body::Class;
 use crate::body::{render_pos, Frame};
 use crate::kind::OpKind;
-use crate::refuse::Refusal;
-use crate::spell::binding_name;
+use aether_contract::names::binding_name;
+use aether_contract::refuse::Refusal;
 
 /// What the plan decided: the stores due after a position renders, the positions no longer rendered
 /// whole, the sinks committed.
@@ -219,7 +219,7 @@ fn candidate(f: &Frame, s: u32, read: &[(String, String)]) -> Result<Option<Cand
     }
     for &(k, e) in &links {
         if f.node(k).class == Class::Dispatch && f.node(e).class == Class::Dispatch {
-            return Err(crate::refuse::nib(
+            return Err(aether_contract::refuse::nib(
                 "an accumulate link inside the cases of a fused switch",
             ));
         }

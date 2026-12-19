@@ -9,3 +9,15 @@ build = "build.rs"
 crate-type = ["rlib", "staticlib"]
 
 [dependencies]
+aether_contract = { path = "../contract" }
+raptor_door = { path = "../../../raptor/rs/door" }
+
+# `testing` builds the fixtures the arms' tests share with the core's (module `testing`); no build of a library enables it.
+[features]
+testing = []
+
+# The writers' tests write units through each arm; the core itself names no arm.
+[dev-dependencies]
+writer_c = { path = "../writer_c" }
+writer_device = { path = "../writer_device" }
+writer_host = { path = "../writer_host" }

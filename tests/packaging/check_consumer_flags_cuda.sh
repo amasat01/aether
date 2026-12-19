@@ -16,6 +16,7 @@
 set -eu -o pipefail
 
 : "${AETHER_FACTS_DIR:?set AETHER_FACTS_DIR to the directory holding the cuda raptor_facts.h}"
+: "${AETHER_INTEGERS_DIR:?set AETHER_INTEGERS_DIR to the directory holding raptor_integers.h}"
 : "${NVCC:?set NVCC to the nvcc of the toolkit}"
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 
@@ -33,7 +34,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cuda_flags="-DCMAKE_CUDA_COMPILER=$NVCC -DCMAKE_CUDA_HOST_COMPILER=$host_cxx"
 
-cmake -S "$repo" -B "$work/lib" -DAETHER_CPP_MODE=OFF -DAETHER_FACTS_DIR="$AETHER_FACTS_DIR" $cuda_flags \
+cmake -S "$repo" -B "$work/lib" -DAETHER_CPP_MODE=OFF -DAETHER_FACTS_DIR="$AETHER_FACTS_DIR" -DAETHER_INTEGERS_DIR="$AETHER_INTEGERS_DIR" $cuda_flags \
     -DAETHER_MARCH="$lib_march" -DAETHER_WARN_AS_ERR=ON -DCMAKE_INSTALL_PREFIX="$work/prefix" > "$work/lib.log"
 cmake --install "$work/lib" > "$work/install.log"
 

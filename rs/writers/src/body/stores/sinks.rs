@@ -3,10 +3,12 @@ use crate::body::frame::needs::Need;
 use crate::body::values::text_field;
 use crate::body::Class;
 use crate::body::{CompensatedPlan, CompensatedTarget, Frame, Name, NameKind};
-use crate::ir::door;
-use crate::kind::ZEROED_PLANE;
-use crate::refuse::{fault, nib, Refusal};
-use crate::spell::{self, binding_name, component_at, element_at};
+use crate::ir::refused;
+use crate::spell::{self, component_at, element_at};
+use aether_contract::names::binding_name;
+use aether_contract::names::ZEROED_PLANE;
+use aether_contract::refuse::{fault, nib, Refusal};
+use raptor_door::safe;
 
 /// The text of a value stored into a plane element: a banded unit's plane element is a `Real`
 /// built from the band.
@@ -95,7 +97,7 @@ pub(crate) fn indexed_store(f: &mut Frame, p: usize) -> Result<(), Refusal> {
     }
     let shape = f.node(f.opp(p)[0]).ty.shape.clone();
     let h = f.node(p).h;
-    let axes = door::axes_declared(f.ctx(), h)? > 0;
+    let axes = safe::axes_declared(f.ctx(), h).map_err(refused)? > 0;
     // a plane with axes states the elements of its components; a plane without (one runtime axis) takes the whole value at the
     // sample index, as an own-column store does
     if !shape.is_empty() && axes {
@@ -138,7 +140,7 @@ fn component_store(f: &mut Frame, p: usize, shape: &[usize]) -> Result<(), Refus
             &component,
             &indices,
             &edge,
-            door::axes_declared(f.ctx(), h)? > 0,
+            safe::axes_declared(f.ctx(), h).map_err(refused)? > 0,
         )?;
         if element.contains("aether::edge::") {
             f.need(Need::Edge);
@@ -195,10 +197,10 @@ pub(crate) fn warp_store(f: &mut Frame, p: usize) -> Result<(), Refusal> {
         f.emit("{".into());
         f.emit(format!("const aether::Item<Real, {n}> hawk_ws = {text};"));
         if n == width[0] {
-            f.emit(format!("if (hawk_wl == 0) {{ for (Int hawk_lk = 0; hawk_lk < {n}; ++hawk_lk) {tile}[hawk_lk * {} + hawk_wb] = hawk_ws.data()[hawk_lk]; }}", rows + 1));
+            f.emit(format!("if (hawk_wl == 0) {{ for ({} hawk_lk = 0; hawk_lk < {n}; ++hawk_lk) {tile}[hawk_lk * {} + hawk_wb] = hawk_ws.data()[hawk_lk]; }}", crate::spell::counter_type(), rows + 1));
         } else {
             f.emit("#pragma unroll".into());
-            f.emit(format!("for (Int hawk_lk = 0; hawk_lk < {n}; ++hawk_lk) {tile}[(hawk_lk * 32 + hawk_wl) * {} + hawk_wb] = hawk_ws.data()[hawk_lk];", rows + 1));
+            f.emit(format!("for ({} hawk_lk = 0; hawk_lk < {n}; ++hawk_lk) {tile}[(hawk_lk * 32 + hawk_wl) * {} + hawk_wb] = hawk_ws.data()[hawk_lk];", crate::spell::counter_type(), rows + 1));
         }
         f.emit("if (hawk_wl == 0) hawk_wrote[hawk_wb] = 1;".into());
         f.emit("}".into());
@@ -215,7 +217,7 @@ pub(crate) fn warp_store(f: &mut Frame, p: usize) -> Result<(), Refusal> {
     f.emit("{".into());
     f.emit(format!("const aether::Item<Real, {n}> hawk_ws = {text};"));
     f.emit("#pragma unroll".into());
-    f.emit(format!("for (Int hawk_lk = 0; hawk_lk < {n}; ++hawk_lk) {target}[i].at(hawk_lk * 32 + hawk_wl) = hawk_ws.data()[hawk_lk];"));
+    f.emit(format!("for ({} hawk_lk = 0; hawk_lk < {n}; ++hawk_lk) {target}[i].at(hawk_lk * 32 + hawk_wl) = hawk_ws.data()[hawk_lk];", crate::spell::counter_type()));
     f.emit("}".into());
     Ok(())
 }
@@ -294,7 +296,9 @@ fn accumulate_contract(f: &mut Frame, h: u32) -> Result<String, Refusal> {
 /// The library helper that commits one atomic update of the sink `h` at an element, `None` for the updates the other forms of
 /// this file spell (the store, the or, the add that returns nothing).
 pub(crate) fn element_helper(f: &Frame, h: u32) -> Result<Option<&'static str>, Refusal> {
-    let returns_old = door::field_flag(f.ctx(), h, "returns_old")?.unwrap_or(false);
+    let returns_old = safe::field_flag(f.ctx(), h, "returns_old")
+        .map_err(refused)?
+        .unwrap_or(false);
     Ok(
         match (text_field(f.ctx(), h, "op")?.as_str(), returns_old) {
             ("min", _) => Some("minAt"),
@@ -311,7 +315,9 @@ pub(crate) fn element_helper(f: &Frame, h: u32) -> Result<Option<&'static str>, 
 
 /// Whether the update `h` returns the value its element held, so that it is a value other nodes read as well as a sink.
 pub(crate) fn returns_old(f: &Frame, h: u32) -> Result<bool, Refusal> {
-    Ok(door::field_flag(f.ctx(), h, "returns_old")?.unwrap_or(false))
+    Ok(safe::field_flag(f.ctx(), h, "returns_old")
+        .map_err(refused)?
+        .unwrap_or(false))
 }
 
 /// The call of the library helper `helper` on the element the update `h` addresses, and the range test of its edge rule. The
@@ -329,7 +335,7 @@ fn element_call(
     if text_field(f.ctx(), h, "order")? == "lane" && op != "min" && op != "max" {
         return Err(nib("an atomic update in lane order"));
     }
-    let operands = door::operands(f.ctx(), h)?;
+    let operands = safe::operands(f.ctx(), h).map_err(refused)?;
     let compare = text_field(f.ctx(), h, "op")? == "compare_exchange";
     let held = if compare { 2 } else { 1 };
     let mut values = vec![component_of(f.arg(operands[0])?, component)];
@@ -353,7 +359,7 @@ fn element_call(
             component,
             &indices,
             &edge,
-            door::axes_declared(f.ctx(), h)? > 0,
+            safe::axes_declared(f.ctx(), h).map_err(refused)? > 0,
         )?
     } else if indices.is_empty() {
         (format!("{target}(i.global())"), None)
@@ -386,7 +392,7 @@ pub(crate) fn component_of(text: String, component: &[usize]) -> String {
 /// of a value of rank above zero, each acting on its own component of the element. A `zero` edge drops an update outside the
 /// plane. The update's old value is read by nobody here (see `old_value`).
 fn element_update(f: &mut Frame, h: u32, helper: &str) -> Result<(), Refusal> {
-    let operands = door::operands(f.ctx(), h)?;
+    let operands = safe::operands(f.ctx(), h).map_err(refused)?;
     let shape = crate::body::ty_of(f.ctx(), operands[0])?.shape;
     for component in flat_indices(&shape) {
         let (call, test) = element_call(f, h, helper, &component)?;
@@ -448,7 +454,7 @@ pub(super) fn accum_of(f: &mut Frame, sink: u32) -> Result<(), Refusal> {
     if let Some(helper) = element_helper(f, h)? {
         return element_update(f, h, helper);
     }
-    let operands = crate::ir::door::operands(f.ctx(), h)?;
+    let operands = safe::operands(f.ctx(), h).map_err(refused)?;
     let contract = accumulate_contract(f, h)?;
     let shape = crate::body::ty_of(f.ctx(), operands[0])?.shape;
     let target = binding_name(
@@ -457,7 +463,7 @@ pub(super) fn accum_of(f: &mut Frame, sink: u32) -> Result<(), Refusal> {
         &text_field(f.ctx(), h, "name")?,
     )?;
     let value = f.arg(operands[0])?;
-    let mut comp = if crate::ir::door::compensates(f.ctx(), h)? {
+    let mut comp = if safe::compensates(f.ctx(), h).map_err(refused)? {
         let stated = crate::ir::analysis::companions(f.ctx(), f.walk())?;
         let plane = text_field(f.ctx(), h, "name")?;
         Some(binding_name(
@@ -488,7 +494,7 @@ pub(super) fn accum_of(f: &mut Frame, sink: u32) -> Result<(), Refusal> {
     // component at the elements of a plane with axes.
     let edge = text_field(f.ctx(), h, "edge")?;
     // A plane that states no axes has no stated extent along the key, so its elements of a vector or matrix cannot be placed.
-    if !shape.is_empty() && crate::ir::door::axes_declared(f.ctx(), h)? == 0 {
+    if !shape.is_empty() && safe::axes_declared(f.ctx(), h).map_err(refused)? == 0 {
         return Err(nib(
             "a scattered accumulate of a rank > 0 value into a plane that states no axes",
         ));
@@ -673,14 +679,14 @@ fn accum_at(f: &mut Frame, h: u32, operands: &[u32], at: &Addend) -> Result<(), 
 
 /// The finish epilogue, the last text of the guarded scope: an unfinished sample whose condition
 /// holds sets its mask and adds one
-/// to the reserved counter (FINISHED_PLANE = "finished_count", raptor wings cells.py).
+/// to the reserved counter (`FINISHED_PLANE`, raptor wings cells.py).
 pub(crate) fn finish(f: &mut Frame, sink: u32) -> Result<(), Refusal> {
     let p = f.at(sink)?;
     let name = text_field(f.ctx(), f.node(p).h, "name")?;
     let (mask, cond, counter) = (
         binding_name("terminated", 0, &name)?,
         f.text(f.opp(p)[0]).clone(),
-        binding_name("lookup", 0, "finished_count")?,
+        binding_name("lookup", 0, aether_contract::names::FINISHED_PLANE)?,
     );
     f.emit(format!("if (!{mask}[i].eval() && {cond}) {{ {mask}_w[i] = true; hawk_abi::finish_count({counter}); }}"));
     f.mark_last(crate::body::frame::buffer::Mark::FinishCount);
@@ -721,9 +727,10 @@ pub(super) fn tape_write_of(f: &mut Frame, h: u32) -> Result<(), Refusal> {
         0,
         &text_field(f.ctx(), h, "name")?,
     )?;
-    let width = door::field_int(f.ctx(), h, "width")?
+    let width = safe::field_int(f.ctx(), h, "width")
+        .map_err(refused)?
         .ok_or_else(|| fault("a tape write holds no width"))?;
-    let operands = crate::ir::door::operands(f.ctx(), h)?;
+    let operands = safe::operands(f.ctx(), h).map_err(refused)?;
     let (row, on) = (f.arg(operands[0])?, f.arg(operands[1])?);
     let mut lines = vec![];
     let mut offset = 0;

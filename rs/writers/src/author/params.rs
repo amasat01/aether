@@ -1,9 +1,10 @@
 //! The parameters of an author-form kernel: for each plane, scalar, axis and mask the kernel
 //! touches, the role type an author declares it with, read from the facts the nodes state.
 use super::graph::Graph;
-use crate::ir::door;
-use crate::refuse::Refusal;
+use crate::ir::refused;
 use crate::spell::integers::{integer_type, Text};
+use aether_contract::refuse::Refusal;
+use raptor_door::safe;
 
 /// How a parameter is declared.
 #[derive(Clone, Debug, PartialEq)]
@@ -11,9 +12,9 @@ pub(super) enum Form {
     /// An axis of the launch: its extent, none when it is known only at run time.
     Axis(Option<i64>),
     /// A value per sample, read: the scalar type.
-    PerSample(&'static str),
+    PerSample(String),
     /// A value for the whole run, read: the scalar type.
-    Uniform(&'static str),
+    Uniform(String),
     /// A view of integer indices, read at the sample.
     IndexView,
     /// A lookup plane read at a computed index.
@@ -23,7 +24,7 @@ pub(super) enum Form {
     /// A vector or matrix per sample, read or written: its shape and whether it is written.
     ElementView(Vec<i64>, bool),
     /// A value per sample, written: the scalar type.
-    Mutable(&'static str),
+    Mutable(String),
     /// A plane updated at a computed index: its element type.
     Updated(String),
     /// The mask of finished samples.
@@ -126,9 +127,9 @@ impl Params {
 }
 
 /// The scalar type an author spells for a value of `dtype`.
-pub(super) fn scalar_type(g: &Graph<'_>, dtype: &str) -> Result<&'static str, Refusal> {
+pub(super) fn scalar_type(g: &Graph<'_>, dtype: &str) -> Result<String, Refusal> {
     match dtype {
-        "f64" => Ok("aether::Real"),
+        "f64" => Ok("aether::Real".into()),
         other => integer_type(Text::Author, other)
             .ok_or_else(|| g.refuse(format!("a value of type {other}"))),
     }
@@ -140,7 +141,7 @@ fn params_of(g: &Graph<'_>, node: u32) -> Result<Vec<Param>, Refusal> {
     match g.class(node)? {
         "Leaf" => leaf_param(g, node),
         "Assign" => {
-            let ty = door::ttype_of(g.ctx, node)?;
+            let ty = safe::ttype_of(g.ctx, node).map_err(refused)?;
             let name = g.text(node, "name")?;
             match ty.shape.as_slice() {
                 [] => one(name, Form::Mutable(scalar_type(g, &ty.dtype)?)),
@@ -151,7 +152,7 @@ fn params_of(g: &Graph<'_>, node: u32) -> Result<Vec<Param>, Refusal> {
             }
         }
         "SampleSum" => {
-            let ty = door::ttype_of(g.ctx, node)?;
+            let ty = safe::ttype_of(g.ctx, node).map_err(refused)?;
             one(
                 g.text(node, "name")?,
                 Form::Mutable(scalar_type(g, &ty.dtype)?),
@@ -159,7 +160,7 @@ fn params_of(g: &Graph<'_>, node: u32) -> Result<Vec<Param>, Refusal> {
         }
         "Update" if g.text(node, "role")? == "scratch" => Ok(Vec::new()),
         "Update" => {
-            let ty = door::ttype_of(g.ctx, node)?;
+            let ty = safe::ttype_of(g.ctx, node).map_err(refused)?;
             let element = match ty.dtype.as_str() {
                 "f64" => "double".to_string(),
                 "int32" => "std::int32_t".to_string(),
@@ -169,7 +170,9 @@ fn params_of(g: &Graph<'_>, node: u32) -> Result<Vec<Param>, Refusal> {
         }
         "Finish" => one(g.text(node, "name")?, Form::Terminated),
         "Group" | "ReduceSamples" | "BlockSum" => {
-            let grid = door::field_axes(g.ctx, node, "grid")?;
+            let grid = safe::field_axes(g.ctx, node, "grid")
+                .map_err(refused)?
+                .unwrap_or_default();
             Ok(grid
                 .into_iter()
                 .map(|(name, extent)| Param {
@@ -188,7 +191,7 @@ fn leaf_param(g: &Graph<'_>, node: u32) -> Result<Vec<Param>, Refusal> {
     if kind == "nsamples" {
         return Ok(Vec::new());
     }
-    let ty = door::ttype_of(g.ctx, node)?;
+    let ty = safe::ttype_of(g.ctx, node).map_err(refused)?;
     let name = g.text(node, "name")?;
     let form = match (kind.as_str(), ty.shape.as_slice(), ty.tag.as_deref()) {
         ("vocab_read", [], None) => Form::PerSample(scalar_type(g, &ty.dtype)?),

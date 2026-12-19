@@ -4,8 +4,9 @@
 //! flags, not the namer); a buffer scope swaps in a fresh line buffer for a cut or a split.
 use super::buffer::Buffer;
 use crate::body::{ty_of, Class, Frame, Node};
-use crate::ir::door;
-use crate::refuse::Refusal;
+use crate::ir::refused;
+use aether_contract::refuse::Refusal;
+use raptor_door::safe;
 
 /// What an open loop scope must undo when it closes.
 #[must_use = "a loop scope must be closed"]
@@ -47,7 +48,7 @@ impl Frame<'_> {
             kind: crate::body::kind_of(self.ctx(), h, &class)?,
             class,
             ty: ty_of(self.ctx(), h)?,
-            ops: door::operands(self.ctx(), h)?,
+            ops: safe::operands(self.ctx(), h).map_err(refused)?,
         };
         self.push_slot(node);
         self.slot.insert(h, s);

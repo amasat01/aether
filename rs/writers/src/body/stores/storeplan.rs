@@ -11,11 +11,13 @@
 use crate::body::values::{component_index, literal_of, text_field};
 use crate::body::{placed, Frame, Out};
 use crate::body::{Class, Name, NameKind};
-use crate::ir::door::Scalar;
-use crate::ir::door::{self, same_index, RxCtx};
+use crate::ir::refused;
 use crate::kind::OpKind;
-use crate::refuse::{fault, nib, Refusal};
 use crate::spell::carry_type;
+use aether_contract::refuse::{fault, nib, Refusal};
+use raptor_door::safe;
+use raptor_door::safe::RxCtxPtr;
+use safe::Scalar;
 use std::collections::{HashMap, HashSet};
 
 /// A run is written as selects when (components its selects touch x the select weight) is at most
@@ -73,7 +75,7 @@ pub(crate) struct Plan {
 }
 
 /// The value of a numeric constant node; refuses a literal that is not a number.
-fn number(ctx: *mut RxCtx, h: u32) -> Result<f64, Refusal> {
+fn number(ctx: RxCtxPtr, h: u32) -> Result<f64, Refusal> {
     match literal_of(ctx, h)? {
         Scalar::Int(v) => Ok(v as f64),
         Scalar::Real(v) => Ok(v),
@@ -86,7 +88,7 @@ fn number(ctx: *mut RxCtx, h: u32) -> Result<f64, Refusal> {
 
 /// The bounds of an index-valued node from its clamps and constant offsets alone; unknown is
 /// unbounded.
-fn interval(ctx: *mut RxCtx, h: u32) -> Result<(f64, f64), Refusal> {
+fn interval(ctx: RxCtxPtr, h: u32) -> Result<(f64, f64), Refusal> {
     let class = Class::of(ctx, h)?;
     if class == Class::Const {
         let v = number(ctx, h)?;
@@ -100,7 +102,8 @@ fn interval(ctx: *mut RxCtx, h: u32) -> Result<(f64, f64), Refusal> {
     if !matches!(kind, OpKind::Add | OpKind::Min | OpKind::Max | OpKind::Cast) {
         return Ok(unknown);
     }
-    let parts = door::operands(ctx, h)?
+    let parts = safe::operands(ctx, h)
+        .map_err(refused)?
         .into_iter()
         .map(|o| interval(ctx, o))
         .collect::<Result<Vec<_>, _>>()?;
@@ -124,22 +127,22 @@ fn interval(ctx: *mut RxCtx, h: u32) -> Result<(f64, f64), Refusal> {
 }
 
 /// `(base, offset)` of `key = base + constants`; the base is none when the key is all constant.
-fn split_key(ctx: *mut RxCtx, key: u32) -> Result<(Option<u32>, i64), Refusal> {
+fn split_key(ctx: RxCtxPtr, key: u32) -> Result<(Option<u32>, i64), Refusal> {
     let (mut key, mut offset) = (key, 0i64);
     while OpKind::of_op(ctx, key)? == Some(OpKind::Add) {
-        let operands = door::operands(ctx, key)?;
+        let operands = safe::operands(ctx, key).map_err(refused)?;
         let (a, b) = (operands[0], operands[1]);
-        if door::class_is(ctx, b, "Const")? {
+        if safe::class_is(ctx, b, "Const").map_err(refused)? {
             key = a;
             offset += number(ctx, b)? as i64
-        } else if door::class_is(ctx, a, "Const")? {
+        } else if safe::class_is(ctx, a, "Const").map_err(refused)? {
             key = b;
             offset += number(ctx, a)? as i64
         } else {
             break;
         }
     }
-    if door::class_is(ctx, key, "Const")? {
+    if safe::class_is(ctx, key, "Const").map_err(refused)? {
         return Ok((None, offset + number(ctx, key)? as i64));
     }
     Ok((Some(key), offset))
@@ -147,9 +150,9 @@ fn split_key(ctx: *mut RxCtx, key: u32) -> Result<(Option<u32>, i64), Refusal> {
 
 /// Whether an element access names its element by one index, its value having rank one. The runs below plan
 /// stores into a vector; a store at several indices is one copy written at them (see `store`).
-pub(crate) fn one_index(ctx: *mut RxCtx, h: u32) -> Result<bool, Refusal> {
-    let value = door::operands(ctx, h)?[0];
-    Ok(door::ttype_of(ctx, value)?.shape.len() == 1)
+pub(crate) fn one_index(ctx: RxCtxPtr, h: u32) -> Result<bool, Refusal> {
+    let value = safe::operands(ctx, h).map_err(refused)?[0];
+    Ok(safe::ttype_of(ctx, value).map_err(refused)?.shape.len() == 1)
 }
 
 /// Whether a node is a store at a runtime index into a vector, the form the runs plan.
@@ -200,22 +203,35 @@ impl Plan {
             if is_store(f, h)? {
                 stores.push(h)
             }
-            for child in door::operands(ctx, h)? {
+            for child in safe::operands(ctx, h).map_err(refused)? {
                 self.use_of(child, h)
             }
-            if door::class_is(ctx, h, "Loop")? {
-                let mut roots = door::field_refs(ctx, h, "nexts")?.unwrap_or_default();
-                roots.extend(door::field_refs(ctx, h, "exit_values")?.unwrap_or_default());
-                roots.extend(door::field_refs(ctx, h, "exit_cond")?.unwrap_or_default());
+            if safe::class_is(ctx, h, "Loop").map_err(refused)? {
+                let mut roots = safe::field_nodes(ctx, h, "nexts")
+                    .map_err(refused)?
+                    .unwrap_or_default();
+                roots.extend(
+                    safe::field_nodes(ctx, h, "exit_values")
+                        .map_err(refused)?
+                        .unwrap_or_default(),
+                );
+                roots.extend(
+                    safe::field_nodes(ctx, h, "exit_cond")
+                        .map_err(refused)?
+                        .unwrap_or_default(),
+                );
                 for root in roots {
                     self.use_of(root, h)
                 }
-                for sink in door::field_refs(ctx, h, "body_sinks")?.unwrap_or_default() {
-                    for operand in door::operands(ctx, sink)? {
+                for sink in safe::field_nodes(ctx, h, "body_sinks")
+                    .map_err(refused)?
+                    .unwrap_or_default()
+                {
+                    for operand in safe::operands(ctx, sink).map_err(refused)? {
                         self.use_of(operand, sink)
                     }
                 }
-                let mut body = door::body_nodes(ctx, h)?;
+                let mut body = safe::body_nodes(ctx, h).map_err(refused)?;
                 body.reverse();
                 stack.extend(body.into_iter().map(|b| (b, Some(h))));
             }
@@ -229,7 +245,7 @@ impl Plan {
         let (mut chain, mut base) = (false, node);
         while OpKind::of_op(f.ctx(), base)? == Some(OpKind::AddAt) && one_index(f.ctx(), base)? {
             chain = true;
-            base = door::operands(f.ctx(), base)?[0];
+            base = safe::operands(f.ctx(), base).map_err(refused)?[0];
         }
         Ok(chain
             && matches!(
@@ -249,21 +265,24 @@ impl Plan {
             .map(|n| n.h)
             .collect();
         while let Some(lp) = pending.pop() {
-            for h in door::body_nodes(f.ctx(), lp)? {
-                if door::class_is(f.ctx(), h, "Loop")? {
+            for h in safe::body_nodes(f.ctx(), lp).map_err(refused)? {
+                if safe::class_is(f.ctx(), h, "Loop").map_err(refused)? {
                     pending.push(h)
                 }
             }
-            for sink in door::field_refs(f.ctx(), lp, "body_sinks")?.unwrap_or_default() {
+            for sink in safe::field_nodes(f.ctx(), lp, "body_sinks")
+                .map_err(refused)?
+                .unwrap_or_default()
+            {
                 let Some(links) = accumulate_links(f.ctx(), sink)? else {
                     continue;
                 };
-                let mut node = door::operands(f.ctx(), sink)?[0];
+                let mut node = safe::operands(f.ctx(), sink).map_err(refused)?[0];
                 for _ in &links {
                     self.skip.insert(node);
-                    node = door::operands(f.ctx(), node)?[0]
+                    node = safe::operands(f.ctx(), node).map_err(refused)?[0]
                 }
-                let target = crate::spell::binding_name(
+                let target = aether_contract::names::binding_name(
                     &text_field(f.ctx(), sink, "role")?,
                     0,
                     &text_field(f.ctx(), sink, "name")?,
@@ -286,7 +305,7 @@ impl Plan {
     /// reaches, and whether it is an accumulate.
     fn link(&self, f: &Frame, node: u32) -> Result<Link, Refusal> {
         let ctx = f.ctx();
-        let operands = door::operands(ctx, node)?;
+        let operands = safe::operands(ctx, node).map_err(refused)?;
         let (base, key, mut value) = (operands[0], operands[1], operands[2]);
         let mut acc = OpKind::of_op(f.ctx(), node)? == Some(OpKind::AddAt);
         let (mut read, mut add) = (None, None);
@@ -346,18 +365,21 @@ impl Plan {
         if !(OpKind::of_op(ctx, value)? == Some(OpKind::Add) && self.users(value) == [node]) {
             return Ok(None);
         }
-        let operands = door::operands(ctx, value)?;
+        let operands = safe::operands(ctx, value).map_err(refused)?;
         for (read, x) in [(operands[0], operands[1]), (operands[1], operands[0])] {
-            if !(door::class_is(ctx, read, "Op")?
+            if !(safe::class_is(ctx, read, "Op").map_err(refused)?
                 && self.users(read) == [value]
-                && door::operands(ctx, read)?[0] == base)
+                && safe::operands(ctx, read).map_err(refused)?[0] == base)
             {
                 continue;
             }
             let kind = OpKind::of(f.ctx(), read)?;
             let same = if kind == OpKind::ComponentAt {
-                same_index(ctx, door::operands(ctx, read)?[1], key)?
-            } else if kind == OpKind::Component && door::class_is(ctx, key, "Const")? {
+                safe::same_index(ctx, safe::operands(ctx, read).map_err(refused)?[1], key)
+                    .map_err(refused)?
+            } else if kind == OpKind::Component
+                && safe::class_is(ctx, key, "Const").map_err(refused)?
+            {
                 let wanted = number(ctx, key)?;
                 matches!(component_index(ctx, read)?.as_slice(), [only] if *only as f64 == wanted)
             } else {
@@ -395,7 +417,7 @@ impl Plan {
             links.iter().enumerate().map(|(i, l)| (l.node, i)).collect();
         let mut below: HashMap<u32, u32> = HashMap::new();
         for link in &links {
-            let base = door::operands(ctx, link.node)?[0];
+            let base = safe::operands(ctx, link.node).map_err(refused)?[0];
             if by_node.contains_key(&base)
                 && self.sole(base, link)
                 && self.scope.get(&base) == self.scope.get(&link.node)
@@ -426,7 +448,7 @@ impl Plan {
             }
             let mut run = vec![link.clone()];
             loop {
-                let base = door::operands(ctx, run[0].node)?[0];
+                let base = safe::operands(ctx, run[0].node).map_err(refused)?[0];
                 match by_node.get(&base) {
                     Some(&i) if below.get(&base) == Some(&run[0].node) => {
                         run.insert(0, links[i].clone())
@@ -442,29 +464,28 @@ impl Plan {
 
 /// The (key, element) links of a loop-body sink that accumulates per iteration, or none for any
 /// other sink.
-pub(crate) fn accumulate_links(
-    ctx: *mut RxCtx,
-    sink: u32,
-) -> Result<Option<Vec<(u32, u32)>>, Refusal> {
-    if !door::class_is(ctx, sink, "Assign")? || door::operands(ctx, sink)?.len() != 1 {
+pub fn accumulate_links(ctx: RxCtxPtr, sink: u32) -> Result<Option<Vec<(u32, u32)>>, Refusal> {
+    if !safe::class_is(ctx, sink, "Assign").map_err(refused)?
+        || safe::operands(ctx, sink).map_err(refused)?.len() != 1
+    {
         return Ok(None);
     }
-    let (mut node, mut links) = (door::operands(ctx, sink)?[0], vec![]);
+    let (mut node, mut links) = (safe::operands(ctx, sink).map_err(refused)?[0], vec![]);
     while OpKind::of_op(ctx, node)? == Some(OpKind::AddAt) && one_index(ctx, node)? {
-        let operands = door::operands(ctx, node)?;
+        let operands = safe::operands(ctx, node).map_err(refused)?;
         links.push((operands[1], operands[2]));
         node = operands[0];
     }
     links.reverse();
-    if links.is_empty() || !door::class_is(ctx, node, "Op")? {
+    if links.is_empty() || !safe::class_is(ctx, node, "Op").map_err(refused)? {
         return Ok(None);
     }
     let slots = match OpKind::of(ctx, node)? {
-        OpKind::Splat | OpKind::Vec => door::operands(ctx, node)?,
+        OpKind::Splat | OpKind::Vec => safe::operands(ctx, node).map_err(refused)?,
         _ => return Ok(None),
     };
     for slot in slots {
-        if !door::class_is(ctx, slot, "Const")? || number(ctx, slot)? != 0.0 {
+        if !safe::class_is(ctx, slot, "Const").map_err(refused)? || number(ctx, slot)? != 0.0 {
             return Ok(None);
         }
     }
@@ -475,19 +496,22 @@ pub(crate) fn accumulate_links(
 /// where it stands, and each log store of an ordered accumulate into its scratch plane. Any other
 /// body sink is refused by name.
 pub(crate) fn body_sinks(f: &mut Frame, lp: u32) -> Result<(), Refusal> {
-    for sink in door::field_refs(f.ctx(), lp, "body_sinks")?.unwrap_or_default() {
+    for sink in safe::field_nodes(f.ctx(), lp, "body_sinks")
+        .map_err(refused)?
+        .unwrap_or_default()
+    {
         // a keyed accumulate: the value and one index per axis of its plane
         if Class::of(f.ctx(), sink)? == Class::AccumUpdate
-            && door::operands(f.ctx(), sink)?.len() > 1
+            && safe::operands(f.ctx(), sink).map_err(refused)?.len() > 1
         {
             super::sinks::accum_of(f, sink)?;
             continue;
         }
-        if door::class_is(f.ctx(), sink, "TapeWrite")? {
+        if safe::class_is(f.ctx(), sink, "TapeWrite").map_err(refused)? {
             super::sinks::tape_write_of(f, sink)?;
             continue;
         }
-        if door::class_is(f.ctx(), sink, "LogStore")? {
+        if safe::class_is(f.ctx(), sink, "LogStore").map_err(refused)? {
             crate::body::team::store_in_loop(f, sink)?;
             continue;
         }
@@ -496,7 +520,7 @@ pub(crate) fn body_sinks(f: &mut Frame, lp: u32) -> Result<(), Refusal> {
                 "a loop body sink that is not a per-iteration accumulate",
             ));
         };
-        let target = crate::spell::binding_name(
+        let target = aether_contract::names::binding_name(
             &text_field(f.ctx(), sink, "role")?,
             0,
             &text_field(f.ctx(), sink, "name")?,
@@ -550,14 +574,15 @@ fn weights(f: &Frame, dtype: &str) -> Result<(f64, f64), Refusal> {
 
 /// The stores of a run in order, each group a list: accumulates that share one runtime base and
 /// take distinct offsets fuse.
-fn groups(ctx: *mut RxCtx, links: &[Link]) -> Result<Vec<Vec<Link>>, Refusal> {
+fn groups(ctx: RxCtxPtr, links: &[Link]) -> Result<Vec<Vec<Link>>, Refusal> {
     let mut groups: Vec<Vec<Link>> = vec![];
     for link in links {
         if let Some(last) = groups.last_mut() {
             if link.acc
                 && link.base.is_some()
                 && last[0].acc
-                && same_index(ctx, last[0].base.unwrap_or(0), link.base.unwrap_or(0))?
+                && safe::same_index(ctx, last[0].base.unwrap_or(0), link.base.unwrap_or(0))
+                    .map_err(refused)?
                 && last.iter().all(|other| other.offset != link.offset)
             {
                 last.push(link.clone());
@@ -633,12 +658,12 @@ pub(crate) fn store(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
 fn emit_run(f: &mut Frame, p: usize, run: &[Link]) -> Result<Out, Refusal> {
     let ctx = f.ctx();
     let ty = f.node(p).ty.clone();
-    let base = door::operands(ctx, run[0].node)?[0];
+    let base = safe::operands(ctx, run[0].node).map_err(refused)?[0];
     let token_name = f.names.store_copy();
     let token = token_name.text.clone();
     let held = f.arg(base)?;
     let in_proxy = f.proxies.iter().any(|x| x.name == held);
-    let carry = door::class_is(ctx, base, "LoopCarry")?
+    let carry = safe::class_is(ctx, base, "LoopCarry").map_err(refused)?
         && f.mutable_carries.contains(&base)
         && (f.stores.sole_reader(base, run[0].node, run) || in_proxy);
     let name = if carry || (in_proxy && f.stores.sole_reader(base, run[0].node, run)) {

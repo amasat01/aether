@@ -25,12 +25,14 @@ pub struct CutLoop {
     /// The number of lines emitted before the loop.
     pub mark: usize,
     /// One trip of the loop, rendered for one lane.
-    pub(crate) step: Buffer,
+    pub step: Buffer,
     /// Per carried slot: its name, type, the text of its initial value and the name of its
     /// next value.
     pub carries: Vec<Carry>,
     /// The name of the loop's index.
     pub index: String,
+    /// The unit text's spelling of the index's dtype.
+    pub itype: String,
     /// The index's first value.
     pub start: i64,
     /// The index's step.
@@ -55,7 +57,7 @@ pub struct LaneSegments {
     /// The body-wide mask condition, when the kernel is guarded; no segment contains the guard.
     pub guard: Option<String>,
     /// The text before the first cut, between cuts and after the last.
-    pub(crate) segments: Vec<Buffer>,
+    pub segments: Vec<Buffer>,
     /// The cut loops, in order.
     pub loops: Vec<CutLoop>,
     /// The type of each name a later text reads.
@@ -79,11 +81,11 @@ pub struct LaneSplit {
     /// The body-wide mask condition, when the kernel is guarded.
     pub guard: Option<String>,
     /// The text before the loop, without the guard.
-    pub(crate) pre: Buffer,
+    pub pre: Buffer,
     /// One trip of the loop.
-    pub(crate) step: Buffer,
+    pub step: Buffer,
     /// The text after the loop, without the guard.
-    pub(crate) post: Buffer,
+    pub post: Buffer,
     /// Per carried slot: its name, type, the text of its initial value and the name of its
     /// next value.
     pub carries: Vec<Carry>,
@@ -95,6 +97,8 @@ pub struct LaneSplit {
     pub stop: i64,
     /// The name of the loop's index.
     pub index: String,
+    /// The unit text's spelling of the index's dtype, which a count of one sample's trips also takes.
+    pub index_type: String,
     /// The name of the break flag.
     pub exit: String,
     /// Whether one trip may run for a stopped lane and be discarded.

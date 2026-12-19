@@ -8,13 +8,15 @@ use super::frame::disp::ScopeKind;
 use super::{node_out, Frame, Name, NameKind, Out};
 use crate::body::{Class, Ty};
 use crate::ir::analysis::{is_resident, is_scratch};
-use crate::ir::door;
-use crate::refuse::{fault, nib, Refusal};
+use crate::ir::refused;
 use crate::spell::{self, ident};
+use aether_contract::refuse::{fault, nib, Refusal};
+use raptor_door::safe;
 
 /// The integer a node's field holds.
 pub(crate) fn int(f: &Frame, h: u32, name: &str) -> Result<i64, Refusal> {
-    door::field_int(f.ctx(), h, name)?
+    safe::field_int(f.ctx(), h, name)
+        .map_err(refused)?
         .ok_or_else(|| fault(format!("loop field {name} is not a number")))
 }
 
@@ -138,7 +140,7 @@ fn index_loops(f: &mut Frame) -> Result<(), Refusal> {
     let mut all: Vec<u32> = vec![];
     while let Some(h) = pending.pop_front() {
         all.push(h);
-        if door::is_a(f.ctx(), h, "loop")? {
+        if safe::is_a(f.ctx(), h, "loop").map_err(refused)? {
             if !f.table.loop_pos().iter().any(|x| x.0 == h) {
                 let held = f.at(h).ok().unwrap_or_else(|| {
                     counter += 1;
@@ -146,21 +148,25 @@ fn index_loops(f: &mut Frame) -> Result<(), Refusal> {
                 });
                 f.table.index_loop(h, held);
             }
-            pending.extend(door::body_nodes(f.ctx(), h)?);
-            pending.extend(door::field_refs(f.ctx(), h, "nexts")?.unwrap_or_default());
+            pending.extend(safe::body_nodes(f.ctx(), h).map_err(refused)?);
+            pending.extend(
+                safe::field_nodes(f.ctx(), h, "nexts")
+                    .map_err(refused)?
+                    .unwrap_or_default(),
+            );
         }
     }
     for &h in &all {
-        if door::is_a(f.ctx(), h, "tape_read")? {
-            let pos = loop_pos(f, door::operands(f.ctx(), h)?[0])?;
+        if safe::is_a(f.ctx(), h, "tape_read").map_err(refused)? {
+            let pos = loop_pos(f, safe::operands(f.ctx(), h).map_err(refused)?[0])?;
             let slot = int(f, h, "slot")? as usize;
             if !f.tape_names().iter().any(|t| t.0 == (pos, slot)) {
                 let name = f.names.tape(pos, slot).text;
                 f.table.add_tape(pos, slot, name)
             }
         }
-        if door::is_a(f.ctx(), h, "loop_count")? {
-            let pos = loop_pos(f, door::operands(f.ctx(), h)?[0])?;
+        if safe::is_a(f.ctx(), h, "loop_count").map_err(refused)? {
+            let pos = loop_pos(f, safe::operands(f.ctx(), h).map_err(refused)?[0])?;
             if !f.count_names().iter().any(|c| c.0 == pos) {
                 {
                     let name = f.names.counter(pos).text;
@@ -204,16 +210,26 @@ impl ForHeader {
     }
 }
 
-/// The plain `for` header: the direction follows the sign of the step; bounds are literals unless
-/// a runtime count bounds the loop.
+/// The unit text's spelling of the loop's index dtype, which its header and its trip counter take.
+pub(crate) fn index_type(f: &Frame, head: &LoopHead) -> Result<String, Refusal> {
+    spell::index_integer(
+        &safe::ttype_of(f.ctx(), head.index_h)
+            .map_err(refused)?
+            .dtype,
+    )
+}
+
+/// The plain `for` header: the direction follows the sign of the step; bounds are literals of the
+/// index's type `itype` unless a runtime count bounds the loop (`count`: its text, and whether it
+/// counts the tail).
 pub(crate) fn for_header(
     index: &str,
     start: i64,
     stop: i64,
     step: i64,
     trip: i64,
-    count_tail: bool,
-    count: Option<&str>,
+    count: Option<(&str, bool)>,
+    itype: &str,
 ) -> ForHeader {
     let cmp = if step > 0 { "<" } else { ">" };
     let incr = match step {
@@ -221,9 +237,9 @@ pub(crate) fn for_header(
         -1 => format!("--{index}"),
         _ => format!("{index} += {step}"),
     };
-    let Some(count) = count else {
+    let Some((count, count_tail)) = count else {
         return ForHeader {
-            itype: "Int".to_string(),
+            itype: itype.to_string(),
             begin: start.to_string(),
             cmp: cmp.to_string(),
             end: stop.to_string(),
@@ -298,7 +314,7 @@ pub(crate) fn exit_part(f: &Frame, body: &[u32], roots: &[u32]) -> Result<Vec<u3
             continue;
         }
         need.push(h);
-        stack.extend(door::operands(f.ctx(), h)?);
+        stack.extend(safe::operands(f.ctx(), h).map_err(refused)?);
     }
     Ok(need)
 }
@@ -307,7 +323,7 @@ pub(crate) fn exit_part(f: &Frame, body: &[u32], roots: &[u32]) -> Result<Vec<u3
 fn held_by_nothing_but_ops(f: &Frame, head: &LoopHead) -> Result<Vec<u32>, Refusal> {
     let mut held: Vec<u32> = head.nexts.iter().chain(&head.exits).copied().collect();
     for &sink in &head.body_sinks {
-        held.extend(door::operands(f.ctx(), sink)?);
+        held.extend(safe::operands(f.ctx(), sink).map_err(refused)?);
     }
     Ok(held)
 }
@@ -345,6 +361,7 @@ pub(crate) fn render_scope(
                 let held = sf[s - base] >= 2 && !f.leaf_valued(s)?;
                 let raw = f.flows_raw(s, &exempt);
                 f.declare(name.clone(), &ty.dtype, &ty.shape, &text, held, raw)?;
+                f.mark_written(s);
                 f.set_text(s, name.text);
             }
             Out::Value(text, _) => f.set_text(s, text),
@@ -410,13 +427,22 @@ struct LoopLocals {
 pub(crate) fn read_head(f: &mut Frame, lp: u32) -> Result<LoopHead, Refusal> {
     let ctx = f.ctx();
     let pos = loop_pos(f, lp)?;
-    let carries = door::field_node_list(ctx, lp, "carries")?.unwrap_or_default();
+    let carries = safe::field_node_list(ctx, lp, "carries")
+        .map_err(refused)?
+        .unwrap_or_default();
     let (nexts, exit_values) = (
-        door::field_node_list(ctx, lp, "nexts")?.unwrap_or_default(),
-        door::field_node_list(ctx, lp, "exit_values")?.unwrap_or_default(),
+        safe::field_node_list(ctx, lp, "nexts")
+            .map_err(refused)?
+            .unwrap_or_default(),
+        safe::field_node_list(ctx, lp, "exit_values")
+            .map_err(refused)?
+            .unwrap_or_default(),
     );
-    let body_sinks = door::field_node_list(ctx, lp, "body_sinks")?.unwrap_or_default();
-    let inits: Vec<u32> = door::operands(ctx, lp)?
+    let body_sinks = safe::field_node_list(ctx, lp, "body_sinks")
+        .map_err(refused)?
+        .unwrap_or_default();
+    let inits: Vec<u32> = safe::operands(ctx, lp)
+        .map_err(refused)?
         .into_iter()
         .take(carries.len())
         .collect();
@@ -437,12 +463,15 @@ pub(crate) fn read_head(f: &mut Frame, lp: u32) -> Result<LoopHead, Refusal> {
                 .text,
         );
     }
-    let index_h = door::field_refs(ctx, lp, "index")?.unwrap_or_default()[0];
-    let exit_cond = door::field_refs(ctx, lp, "exit_cond")?
+    let index_h = safe::field_nodes(ctx, lp, "index")
+        .map_err(refused)?
+        .unwrap_or_default()[0];
+    let exit_cond = safe::field_nodes(ctx, lp, "exit_cond")
+        .map_err(refused)?
         .unwrap_or_default()
         .first()
         .copied();
-    let body = door::body_nodes(ctx, lp)?;
+    let body = safe::body_nodes(ctx, lp).map_err(refused)?;
     let exits: Vec<u32> = exit_cond
         .into_iter()
         .chain(exit_values.iter().copied())
@@ -538,7 +567,7 @@ fn declare_locals(
     if let Some(c) = &counter {
         f.declare_var(
             Name::new(c.clone(), NameKind::Counter),
-            "Int".to_string(),
+            index_type(f, head)?,
             Some("0"),
         )
     }
@@ -556,21 +585,25 @@ fn emit_header(f: &mut Frame, head: &LoopHead) -> Result<String, Refusal> {
         .names
         .index(head.pos, &ident(&f.field_text(head.index_h, "name")?))
         .text;
-    let count = match door::field_refs(ctx, lp, "count")?
+    let count = match safe::field_nodes(ctx, lp, "count")
+        .map_err(refused)?
         .unwrap_or_default()
         .first()
     {
         Some(&c) => Some(f.arg(c)?),
         None => None,
     };
+    let count_tail = safe::field_flag(f.ctx(), lp, "count_tail")
+        .map_err(refused)?
+        .unwrap_or(false);
     let header = for_header(
         &index,
         int(f, lp, "start")?,
         int(f, lp, "stop")?,
         int(f, lp, "step")?,
         int(f, lp, "trip")?,
-        door::field_flag(f.ctx(), lp, "count_tail")?.unwrap_or(false),
-        count.as_deref(),
+        count.as_deref().map(|c| (c, count_tail)),
+        &index_type(f, head)?,
     );
     f.emit(header.text());
     Ok(index)
@@ -625,7 +658,7 @@ pub(crate) fn body_fanout(
                     roots.extend([key, element])
                 }
             }
-            None => roots.extend(door::operands(ctx, sink)?),
+            None => roots.extend(safe::operands(ctx, sink).map_err(refused)?),
         }
     }
     super::dispatch::scope_outside(f, base, &roots)?;
@@ -636,7 +669,7 @@ pub(crate) fn body_fanout(
         .chain(head.nexts.iter())
         .chain(head.exits.iter())
     {
-        for o in door::operands(ctx, h)? {
+        for o in safe::operands(ctx, h).map_err(refused)? {
             let q = f.pos_of(o)?;
             if q >= base {
                 sf[q - base] += 1

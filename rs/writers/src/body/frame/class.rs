@@ -1,6 +1,8 @@
 //! The class of a node, built once from the door's class name. A class the writers do not name
 //! stays `Other` with its name, so it is refused exactly as an unnamed class always was.
-use crate::refuse::Refusal;
+use crate::ir::refused;
+use aether_contract::refuse::Refusal;
+use raptor_door::safe::{self, RxCtxPtr};
 
 /// The node classes the writers tell apart.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,11 +135,11 @@ impl Class {
     }
 
     /// The class of a node, by the name the door answers for it.
-    pub fn of(ctx: *mut crate::ir::door::RxCtx, node: u32) -> Result<Class, Refusal> {
-        let name = crate::ir::door::class_name(ctx, node)?;
+    pub fn of(ctx: RxCtxPtr, node: u32) -> Result<Class, Refusal> {
+        let name = safe::class(ctx, node).map_err(refused)?;
         if name == "Update" {
             // one IR class, two emitters: a store writes the element, every other operation accumulates into it
-            let op = crate::ir::door::text_field(ctx, node, "op")?;
+            let op = safe::text_field(ctx, node, "op").map_err(refused)?;
             return Ok(if op == "store" {
                 Class::StoreUpdate
             } else {

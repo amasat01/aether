@@ -2,10 +2,13 @@
 //! sum calls, the code of
 //! the operation and the fill that sets a row to the operation's identity.
 use super::{element, Walk};
-use crate::contract::types::Active;
-use crate::ir::door::{self, RxCtx};
-use crate::refuse::{fault, not_written, Refusal};
-use crate::spell::binding_name;
+use crate::ir::refused;
+use aether_contract::answer::RowPlane;
+use aether_contract::names::binding_name;
+use aether_contract::refuse::{fault, not_written, Refusal};
+use aether_contract::types::Active;
+use raptor_door::safe;
+use raptor_door::safe::RxCtxPtr;
 
 /// One sample-sum sink: its operation (`sum`, `max` or `min`), the plane it stores to and that
 /// plane's element type.
@@ -23,10 +26,10 @@ pub struct SumSink {
 }
 
 /// The sample-sum sinks among a unit's sinks, in order.
-pub fn sample_sum_nodes(ctx: *mut RxCtx, sinks: &[u32]) -> Result<Vec<u32>, Refusal> {
+pub fn sample_sum_nodes(ctx: RxCtxPtr, sinks: &[u32]) -> Result<Vec<u32>, Refusal> {
     let mut sums = vec![];
     for &sink in sinks {
-        if door::class_is(ctx, sink, "SampleSum")? {
+        if safe::class_is(ctx, sink, "SampleSum").map_err(refused)? {
             sums.push(sink);
         }
     }
@@ -35,14 +38,15 @@ pub fn sample_sum_nodes(ctx: *mut RxCtx, sinks: &[u32]) -> Result<Vec<u32>, Refu
 
 /// The sample-sum sinks among `nodes`, read through the door; `walk` gives their planes' types.
 pub fn sum_sinks(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     walk_handle: u32,
     nodes: &[u32],
     walk: &Walk,
 ) -> Result<Vec<SumSink>, Refusal> {
-    let companions = door::walk_companions(ctx, walk_handle)?;
-    let text =
-        |node: u32, field: &str| door::field_text(ctx, node, field).map(Option::unwrap_or_default);
+    let companions = crate::ir::companion_pairs(safe::walk_companions(ctx, walk_handle))?;
+    let text = |node: u32, field: &str| {
+        crate::ir::spelled_text(ctx, node, field).map(Option::unwrap_or_default)
+    };
     let mut sinks = vec![];
     for node in nodes {
         let (op, role, name) = (
@@ -69,24 +73,15 @@ pub fn sum_sinks(
     Ok(sinks)
 }
 
-#[derive(Debug, Clone, PartialEq)]
-/// The row plane of one sample-sum sink: the cell it fills and the plane's position among the entry's
-/// arguments.
-pub struct RowPlane {
-    /// The name of the cell the sink fills.
-    pub cell: String,
-    /// The position of the plane in the argument list.
-    pub slot: usize,
-}
-
 /// The row planes of the sample-sum sinks among `sinks`, in order; `slots` are the entry's arguments.
 pub fn row_planes(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     sinks: &[u32],
-    slots: &[crate::contract::types::Slot],
+    slots: &[aether_contract::types::Slot],
 ) -> Result<Vec<RowPlane>, Refusal> {
-    let text =
-        |node: u32, field: &str| door::field_text(ctx, node, field).map(Option::unwrap_or_default);
+    let text = |node: u32, field: &str| {
+        crate::ir::spelled_text(ctx, node, field).map(Option::unwrap_or_default)
+    };
     sample_sum_nodes(ctx, sinks)?
         .into_iter()
         .map(|node| {
@@ -140,8 +135,8 @@ pub fn refuse_grouped_sum(name: &str, active: Option<&Active>) -> Result<(), Ref
 }
 
 /// The contract a sample-sum sink states: `auto`, `compensated` or `ordered`; a record that holds none is `auto`.
-pub fn sample_sum_contract(ctx: *mut RxCtx, node: u32) -> Result<String, Refusal> {
-    Ok(door::field_text(ctx, node, "contract")?.unwrap_or_else(|| "auto".into()))
+pub fn sample_sum_contract(ctx: RxCtxPtr, node: u32) -> Result<String, Refusal> {
+    Ok(crate::ir::spelled_text(ctx, node, "contract")?.unwrap_or_else(|| "auto".into()))
 }
 
 /// The refusal of a sum of every sample stored to a cell whose stated contract the text of `target` does not give.
@@ -152,14 +147,14 @@ pub fn sample_sum_contract(ctx: *mut RxCtx, node: u32) -> Result<String, Refusal
 /// so `ordered` is refused by name instead of written as another order. A minimum, a maximum and a position are exact whatever
 /// the order, so every contract holds for them.
 pub fn refuse_unwritten_contract(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     kernel: &str,
     sums: &[u32],
     target: &str,
 ) -> Result<(), Refusal> {
     for &node in sums {
         let contract = sample_sum_contract(ctx, node)?;
-        if contract == "ordered" && door::text_field(ctx, node, "op")? == "sum" {
+        if contract == "ordered" && safe::text_field(ctx, node, "op").map_err(refused)? == "sum" {
             return Err(not_written(format!(
                 "{kernel}: a sum of every sample stored to a cell with contract '{contract}' is not written for {target}"
             )));
@@ -319,7 +314,7 @@ mod tests {
             map_binding: Some("map".into()),
             count_binding: "count".into(),
             group,
-            map_bits: crate::contract::types::MapBits::B32,
+            map_bits: aether_contract::types::MapBits::B32,
             lane_set: true,
             fault: None,
         };

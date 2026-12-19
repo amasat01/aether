@@ -3,10 +3,10 @@ use super::{Frame, NameKind, Out};
 use crate::body::frame::needs::Need;
 use crate::body::values::{literal_of, text_field};
 use crate::body::{Class, OpKind};
-use crate::ir::door;
-use crate::ir::door::Scalar;
-use crate::refuse::{nib, Refusal};
-use crate::spell::binding_name;
+use aether_contract::names::binding_name;
+use aether_contract::refuse::{nib, Refusal};
+use raptor_door::safe;
+use safe::Scalar;
 
 /// The op kinds that are written through the library.
 pub fn is_factor_kind(kind: OpKind) -> bool {
@@ -85,7 +85,7 @@ pub fn leaf_is_proxy(f: &Frame, p: usize) -> bool {
         let stored = slot == 0
             && STORE_CLASSES
                 .iter()
-                .any(|k| door::class_is(f.ctx(), reader, k).unwrap_or(false));
+                .any(|k| safe::class_is(f.ctx(), reader, k).unwrap_or(false));
         let library_use = stored || (matches!(kind, Some(OpKind::Lu | OpKind::Chol | OpKind::Eigh | OpKind::CholFrom)) && slot == 0)
             || (kind.is_some_and(|k| solve_name(k).or(triangular_name(k)).is_some()) && slot == 1)
             // a rolled product reads its operands as proxies, and so does a value no statement
@@ -93,7 +93,7 @@ pub fn leaf_is_proxy(f: &Frame, p: usize) -> bool {
             // a placed value's store loop reads its operand by element, and so does a value only
             // that loop reads
             || (f.placed && (f.absorbed.contains(&reader) || kind == Some(OpKind::Resident)))
-            || super::ops::is_rolled_handle(f, reader) || crate::ir::door::position(f.ctx(), f.walk(), reader).ok().is_some_and(|u| super::ops::is_absorbed(f, u).unwrap_or(false));
+            || super::ops::is_rolled_handle(f, reader) || safe::walk_position(f.ctx(), f.walk(), reader).ok().is_some_and(|u| super::ops::is_absorbed(f, u as usize).unwrap_or(false));
         proxied |= library_use;
         all_read &= library_use || (kind == Some(OpKind::Component) && slot == 0);
     }
@@ -387,7 +387,7 @@ fn consumer(f: &mut Frame, p: usize, kind: OpKind) -> Result<Out, Refusal> {
         } else {
             format!("{out}.at(hawk_lk / {}, hawk_lk % {})", shape[1], shape[1])
         };
-        f.emit(format!("for (Int hawk_lk = 0; hawk_lk < {count}; ++hawk_lk) {slot} = {factor}.{field}[hawk_lk];"));
+        f.emit(format!("for ({} hawk_lk = 0; hawk_lk < {count}; ++hawk_lk) {slot} = {factor}.{field}[hawk_lk];", crate::spell::counter_type()));
     }
     f.set_text(p, out);
     Ok(Out::Bound)

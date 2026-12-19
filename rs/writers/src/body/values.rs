@@ -3,9 +3,11 @@
 use super::frame::needs::Need;
 use super::{Frame, Out};
 use crate::body::{kind_of, Class, OpKind};
-use crate::ir::door;
-use crate::refuse::{nib, Refusal};
+use crate::ir::refused;
 use crate::spell::{self};
+use aether_contract::refuse::{nib, Refusal};
+use raptor_door::safe;
+use raptor_door::safe::RxCtxPtr;
 
 /// A leaf: a plane or scalar read from the kernel's arguments, bound whole or as its `[i]` proxy.
 pub fn leaf(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
@@ -58,11 +60,14 @@ pub fn leaf(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
             };
     f.set_lazy(p, lazy);
     let text = if lazy {
-        format!("{}[i]", spell::binding_name(&role, rank, &name)?)
+        format!(
+            "{}[i]",
+            aether_contract::names::binding_name(&role, rank, &name)?
+        )
     } else if rank > 0 {
         if f.group_phase && is_lane_pointer_plane(f, h, &role)? {
             spell::group::lane_row(
-                &spell::binding_name(&role, rank, &name)?,
+                &aether_contract::names::binding_name(&role, rank, &name)?,
                 (&dtype, &f.node(p).ty.shape),
             )?
         } else {
@@ -71,7 +76,7 @@ pub fn leaf(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     } else if f.group_phase && is_lane_pointer_plane(f, h, &role)? {
         format!(
             "{}[hawk_i]",
-            spell::group::lane_pointer(&spell::binding_name(&role, 0, &name)?)
+            spell::group::lane_pointer(&aether_contract::names::binding_name(&role, 0, &name)?)
         )
     } else {
         spell::leaf(&role, &name, 0, &dtype)?
@@ -140,13 +145,15 @@ pub fn at(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
 
 /// Whether a plane leaf declares axes (a plane without them has one runtime axis).
 fn has_axes(f: &Frame, leaf: u32) -> Result<bool, Refusal> {
-    Ok(crate::ir::door::axes_declared(f.ctx(), leaf)? > 0)
+    Ok(safe::axes_declared(f.ctx(), leaf).map_err(refused)? > 0)
 }
 
 /// The extent of one axis of a plane.
 pub fn axis_extent(f: &Frame, p: usize) -> Result<Out, Refusal> {
     let leaf = f.node(f.opp(p)[0]).h;
-    let axis = crate::ir::door::field_int(f.ctx(), f.node(p).h, "axis")?.unwrap_or(0);
+    let axis = safe::field_int(f.ctx(), f.node(p).h, "axis")
+        .map_err(refused)?
+        .unwrap_or(0);
     Ok(Out::Value(
         spell::axis_extent(
             &text_field(f.ctx(), leaf, "role")?,
@@ -154,6 +161,7 @@ pub fn axis_extent(f: &Frame, p: usize) -> Result<Out, Refusal> {
             &text_field(f.ctx(), leaf, "name")?,
             axis,
             has_axes(f, leaf)?,
+            &f.node(p).ty.dtype,
         )?,
         None,
     ))
@@ -161,10 +169,11 @@ pub fn axis_extent(f: &Frame, p: usize) -> Result<Out, Refusal> {
 
 /// The launch position of the sample: `hawk_t` under an index map of lanes, else the lane's own
 /// index.
-pub fn sample_position(f: &Frame) -> Result<Out, Refusal> {
+pub fn sample_position(f: &Frame, p: usize) -> Result<Out, Refusal> {
     Ok(Out::Value(
         format!(
-            "static_cast<Int>({})",
+            "static_cast<{}>({})",
+            spell::index_integer(&f.node(p).ty.dtype)?,
             if f.unit.kind.lanes {
                 "hawk_t"
             } else {
@@ -176,8 +185,8 @@ pub fn sample_position(f: &Frame) -> Result<Out, Refusal> {
 }
 
 /// The index of the sample.
-pub fn sample_index() -> Result<Out, Refusal> {
-    Ok(Out::Value(spell::SAMPLE_INDEX.to_string(), None))
+pub fn sample_index(f: &Frame, p: usize) -> Result<Out, Refusal> {
+    Ok(Out::Value(spell::sample_index(&f.node(p).ty.dtype)?, None))
 }
 
 /// The value of a rank-0 real constant at `p`, else none.
@@ -187,8 +196,8 @@ pub(crate) fn real_value(f: &Frame, p: usize) -> Option<f64> {
         return None;
     }
     match literal_of(f.ctx(), n.h).ok()? {
-        door::Scalar::Real(v) => Some(v),
-        door::Scalar::Int(v) => Some(v as f64),
+        safe::Scalar::Real(v) => Some(v),
+        safe::Scalar::Int(v) => Some(v as f64),
         _ => None,
     }
 }
@@ -260,7 +269,7 @@ fn evaluates_freely(f: &Frame, a: u32, b: u32) -> Result<bool, Refusal> {
         ) {
             return Ok(false);
         }
-        stack.extend(door::operands(f.ctx(), h)?);
+        stack.extend(safe::operands(f.ctx(), h).map_err(refused)?);
     }
     Ok(true)
 }
@@ -279,7 +288,8 @@ pub(super) fn reader_kinds(
         let node = &f.node(user);
         if node.class == Class::Loop {
             if slot
-                < door::field_refs(f.ctx(), node.h, "carries")?
+                < safe::field_nodes(f.ctx(), node.h, "carries")
+                    .map_err(refused)?
                     .unwrap_or_default()
                     .len()
             {
@@ -291,14 +301,19 @@ pub(super) fn reader_kinds(
         }
     }
     while let Some(lp) = loops.pop() {
-        for h in door::body_nodes(f.ctx(), lp)? {
+        for h in safe::body_nodes(f.ctx(), lp).map_err(refused)? {
             let class = Class::of(f.ctx(), h)?;
             let kind = kind_of(f.ctx(), h, &class)?;
             if class == Class::Loop {
-                let carries = door::field_refs(f.ctx(), h, "carries")?
+                let carries = safe::field_nodes(f.ctx(), h, "carries")
+                    .map_err(refused)?
                     .unwrap_or_default()
                     .len();
-                for (slot, o) in door::operands(f.ctx(), h)?.into_iter().enumerate() {
+                for (slot, o) in safe::operands(f.ctx(), h)
+                    .map_err(refused)?
+                    .into_iter()
+                    .enumerate()
+                {
                     if o == leaf && slot < carries {
                         uses.push((kind, slot, h))
                     }
@@ -306,7 +321,11 @@ pub(super) fn reader_kinds(
                 loops.push(h);
                 continue;
             }
-            for (slot, o) in door::operands(f.ctx(), h)?.into_iter().enumerate() {
+            for (slot, o) in safe::operands(f.ctx(), h)
+                .map_err(refused)?
+                .into_iter()
+                .enumerate()
+            {
                 if o == leaf {
                     uses.push((kind, slot, h))
                 }
@@ -317,27 +336,27 @@ pub(super) fn reader_kinds(
 }
 
 /// The scalar a node's `literal` field holds (a number, a flag, a tuple of integers or nothing).
-pub(crate) fn literal_of(ctx: *mut door::RxCtx, h: u32) -> Result<door::Scalar, Refusal> {
-    door::field_scalar(ctx, h, "literal")
+pub(crate) fn literal_of(ctx: RxCtxPtr, h: u32) -> Result<safe::Scalar, Refusal> {
+    safe::field_scalar(ctx, h, "literal").map_err(refused)
 }
 
 /// The value of a constant as the spelling takes it: a number, a flag, or the kind of anything
 /// else.
-pub(super) fn held_of(scalar: &door::Scalar) -> spell::Held<'_> {
+pub(super) fn held_of(scalar: &safe::Scalar) -> spell::Held<'_> {
     match scalar {
-        door::Scalar::Int(v) => spell::Held::Int(*v),
-        door::Scalar::Real(v) => spell::Held::Real(*v),
-        door::Scalar::Flag(v) => spell::Held::Flag(*v),
+        safe::Scalar::Int(v) => spell::Held::Int(*v),
+        safe::Scalar::Real(v) => spell::Held::Real(*v),
+        safe::Scalar::Flag(v) => spell::Held::Flag(*v),
         other => spell::Held::Other(other.kind_name()),
     }
 }
 
 /// The static index a `component` node reads: the integers of its `literal` field. A literal that
 /// is not integers is not in this build.
-pub(crate) fn component_index(ctx: *mut door::RxCtx, h: u32) -> Result<Vec<i64>, Refusal> {
+pub fn component_index(ctx: RxCtxPtr, h: u32) -> Result<Vec<i64>, Refusal> {
     match literal_of(ctx, h)? {
-        door::Scalar::Ints(index) => Ok(index),
-        door::Scalar::Int(v) => Ok(vec![v]),
+        safe::Scalar::Ints(index) => Ok(index),
+        safe::Scalar::Int(v) => Ok(vec![v]),
         other => Err(nib(format!("component index of {}", other.kind_name()))),
     }
 }
@@ -345,6 +364,6 @@ pub(crate) fn component_index(ctx: *mut door::RxCtx, h: u32) -> Result<Vec<i64>,
 /// A node's text field (a kind, role, name, label or the like) without quotes, read through the
 /// typed reader; a field that
 /// holds nothing reads as the empty text.
-pub(crate) fn text_field(ctx: *mut door::RxCtx, h: u32, name: &str) -> Result<String, Refusal> {
-    Ok(door::field_text(ctx, h, name)?.unwrap_or_default())
+pub(crate) fn text_field(ctx: RxCtxPtr, h: u32, name: &str) -> Result<String, Refusal> {
+    Ok(crate::ir::spelled_text(ctx, h, name)?.unwrap_or_default())
 }

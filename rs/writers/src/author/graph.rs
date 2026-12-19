@@ -2,15 +2,17 @@
 //! class, the nodes it reads, how many nodes read it, and the loop it varies with. The facts are
 //! read once from the IR core so the emitter asks plain data.
 use crate::ir::analysis::correction_plane;
-use crate::ir::door::{self, CtxPtr};
-use crate::refuse::{fault, not_written, Refusal};
+use crate::ir::refused;
+use aether_contract::refuse::{fault, not_written, Refusal};
+use raptor_door::safe;
+use raptor_door::safe::RxCtxPtr;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 
 /// The kernel as the writer sees it.
 pub(super) struct Graph<'a> {
     /// The IR core context the nodes live in.
-    pub ctx: CtxPtr,
+    pub ctx: RxCtxPtr,
     /// The kernel's name, for the refusals.
     pub name: &'a str,
     /// The class of each node.
@@ -31,7 +33,7 @@ impl<'a> Graph<'a> {
     ///
     /// `stated` are the correction planes the kernel declares, each with the plane it corrects.
     pub fn scan(
-        ctx: CtxPtr,
+        ctx: RxCtxPtr,
         roots: &[u32],
         name: &'a str,
         stated: &[(String, String)],
@@ -84,7 +86,7 @@ impl<'a> Graph<'a> {
         if self.class.contains_key(&node) {
             return Ok(());
         }
-        let class = door::class_name(self.ctx, node)?;
+        let class = safe::class(self.ctx, node).map_err(refused)?;
         let reads = reads_of(self.ctx, node, &class)?;
         self.class.insert(node, class);
         self.order.push(node);
@@ -126,17 +128,19 @@ impl<'a> Graph<'a> {
 
     /// The operands of a node.
     pub fn operands(&self, node: u32) -> Result<Vec<u32>, Refusal> {
-        door::operands(self.ctx, node)
+        safe::operands(self.ctx, node).map_err(refused)
     }
 
     /// A text field of a node.
     pub fn text(&self, node: u32, field: &str) -> Result<String, Refusal> {
-        door::text_field(self.ctx, node, field)
+        crate::ir::spelled_text(self.ctx, node, field)?
+            .ok_or_else(|| fault(format!("node {node} has no {field}")))
     }
 
     /// An integer field of a node that must hold one.
     pub fn int(&self, node: u32, field: &str) -> Result<i64, Refusal> {
-        door::field_int(self.ctx, node, field)?
+        safe::field_int(self.ctx, node, field)
+            .map_err(refused)?
             .ok_or_else(|| fault(format!("kernel {}: node {node} has no {field}", self.name)))
     }
 
@@ -182,16 +186,26 @@ impl<'a> Graph<'a> {
 
 /// The nodes `node` reads: its operands, and for a group its body, for a loop the values it
 /// carries on and the condition it exits on.
-fn reads_of(ctx: CtxPtr, node: u32, class: &str) -> Result<Vec<u32>, Refusal> {
-    let mut reads = door::operands(ctx, node)?;
+fn reads_of(ctx: RxCtxPtr, node: u32, class: &str) -> Result<Vec<u32>, Refusal> {
+    let mut reads = safe::operands(ctx, node).map_err(refused)?;
     match class {
         "Group" => {
-            let body = door::field_node_list(ctx, node, "body_sinks")?.unwrap_or_default();
+            let body = safe::field_node_list(ctx, node, "body_sinks")
+                .map_err(refused)?
+                .unwrap_or_default();
             reads = body.into_iter().chain(reads).collect();
         }
         "Loop" => {
-            reads.extend(door::field_node_list(ctx, node, "nexts")?.unwrap_or_default());
-            reads.extend(door::field_refs(ctx, node, "exit_cond")?.unwrap_or_default());
+            reads.extend(
+                safe::field_node_list(ctx, node, "nexts")
+                    .map_err(refused)?
+                    .unwrap_or_default(),
+            );
+            reads.extend(
+                safe::field_nodes(ctx, node, "exit_cond")
+                    .map_err(refused)?
+                    .unwrap_or_default(),
+            );
         }
         _ => {}
     }

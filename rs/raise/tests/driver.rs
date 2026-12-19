@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use aether_raise::closure::parse_make_rule;
+use aether_raise::closure::{closure, parse_make_rule};
 use aether_raise::mirror::Mirror;
 use aether_raise::pipeline::{first_error, normalize, quoted_includes};
 use aether_raise::request::{expand_response, parse};
@@ -237,4 +237,28 @@ fn a_dependency_file_names_the_target_then_every_file_with_spaces_and_dollars_es
         &[PathBuf::from("/p/a.h"), PathBuf::from("/my dir/b$.h")],
     );
     assert_eq!(text, "/out/k.ir: /p/a.h /my\\ dir/b$$.h\n");
+}
+
+#[test]
+fn the_closure_lists_the_files_its_callers_dependency_list_names() {
+    let roots = [PathBuf::from("/p/project")];
+    let listed = strings(&[
+        "/p/project/a.h",
+        "/p/lib/b.h",
+        "/p/project/a.h",
+        "/p/project/c.h",
+    ]);
+    let files = closure(&roots, &listed);
+    let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+    assert_eq!(
+        files.all,
+        paths(&["/p/project/a.h", "/p/lib/b.h", "/p/project/c.h"])
+    );
+    assert_eq!(files.project, paths(&["/p/project/a.h", "/p/project/c.h"]));
+}
+
+#[test]
+fn an_empty_dependency_list_gives_an_empty_closure() {
+    let files = closure(&[PathBuf::from("/p")], &[]);
+    assert!(files.all.is_empty() && files.project.is_empty());
 }

@@ -3,16 +3,18 @@
 //!
 //! Runs only when RAPTOR_IR_LIB names the IR core's static library (see build.rs).
 #![cfg(raptor_ir_lib)]
+use aether_contract::refuse::RefusalKind;
 use aether_writers::author::kernel_text;
-use aether_writers::door::{self, RxCtx};
-use aether_writers::RefusalKind;
+use raptor_door::decl::rx_ctx;
+use raptor_door::safe;
+use raptor_door::safe::RxCtxPtr;
 use std::ffi::{c_char, CString};
 
 extern "C" {
-    fn rx_ctx_new() -> *mut RxCtx;
-    fn rx_ctx_free(ctx: *mut RxCtx);
+    fn rx_ctx_new() -> *mut rx_ctx;
+    fn rx_ctx_free(ctx: *mut rx_ctx);
     fn rx_make(
-        ctx: *mut RxCtx,
+        ctx: *mut rx_ctx,
         cls: *const c_char,
         dtype: *const c_char,
         shape: *const i64,
@@ -27,13 +29,13 @@ extern "C" {
 }
 
 /// A graph under construction in a context of its own.
-struct Graph(*mut RxCtx);
+struct Graph(RxCtxPtr);
 
 impl Graph {
     /// An empty graph.
     fn new() -> Self {
         // SAFETY: the context is freed when the graph drops.
-        Graph(unsafe { rx_ctx_new() })
+        Graph(unsafe { RxCtxPtr::new(rx_ctx_new()) })
     }
 
     /// A node of the class over the operands.
@@ -55,7 +57,7 @@ impl Graph {
         // SAFETY: the context is live and every pointer is valid for the length given beside it.
         let status = unsafe {
             rx_make(
-                self.0,
+                self.0.raw(),
                 class.as_ptr(),
                 dtype.as_ptr(),
                 shape.as_ptr(),
@@ -68,7 +70,7 @@ impl Graph {
                 &mut out,
             )
         };
-        assert_eq!(status, 0, "{}", door::last_error(self.0));
+        assert_eq!(status, 0, "{}", safe::last_error(self.0));
         out
     }
 
@@ -106,7 +108,7 @@ impl Graph {
 impl Drop for Graph {
     fn drop(&mut self) {
         // SAFETY: the context is live and nothing reads it afterwards.
-        unsafe { rx_ctx_free(self.0) };
+        unsafe { rx_ctx_free(self.0.raw()) };
     }
 }
 
@@ -231,7 +233,7 @@ fn a_vector_computed_by_an_operation_is_one_local_of_the_library_vector_type() {
 }
 
 /// The refusal of a store of the operation `kind` over `operands` planes, of the given result shape.
-fn refusal_of(kind: &str, shape: &[i64], operands: usize) -> aether_writers::Refusal {
+fn refusal_of(kind: &str, shape: &[i64], operands: usize) -> aether_contract::refuse::Refusal {
     let g = Graph::new();
     let planes: Vec<u32> = ["a", "b"][..operands].iter().map(|n| g.plane(n)).collect();
     let value = g.make_shaped(
@@ -398,7 +400,7 @@ fn a_keyed_sum_of_a_value_over_the_literal_count_of_the_summed_lanes_is_written_
 }
 
 /// The text of a kernel that folds `a` into `bins` by the key 3 with the operation `op`, under the order.
-fn fold_text(op: &str, order: &str) -> Result<String, aether_writers::Refusal> {
+fn fold_text(op: &str, order: &str) -> Result<String, aether_contract::refuse::Refusal> {
     let g = Graph::new();
     let key = g.make("Const", "i32", &[], "(('literal', 3),)");
     let fields = format!("(('kind', 'update'), ('role', 'plane_out'), ('name', 'bins'), ('op', '{op}'), ('conflict', 'unique'), ('summation', 'auto'), ('order', '{order}'), ('returns_old', False), ('reduced', None), ('edge', 'unchecked'), ('axes', ()))");
@@ -521,7 +523,7 @@ fn the_element_at_the_rounded_coordinate_is_written_as_the_nearest_sample() {
 fn compensated_text(
     correction: &str,
     stated: &[(String, String)],
-) -> Result<String, aether_writers::Refusal> {
+) -> Result<String, aether_contract::refuse::Refusal> {
     let g = Graph::new();
     let key = g.make("Const", "i32", &[], "(('literal', 3),)");
     let zero = g.make("Const", "f64", &[], "(('literal', 0.0),)");
@@ -555,7 +557,7 @@ fn a_compensated_add_whose_correction_plane_is_not_declared_is_refused_by_name()
 }
 
 /// The text of a kernel whose one sink is the `op` over every sample of `a` stored to the cell `y`, under `contract`.
-fn sample_sum_text(op: &str, contract: &str) -> Result<String, aether_writers::Refusal> {
+fn sample_sum_text(op: &str, contract: &str) -> Result<String, aether_contract::refuse::Refusal> {
     let g = Graph::new();
     let fields = format!("(('kind', 'sample_sum'), ('role', 'plane_out'), ('name', 'y'), ('op', '{op}'), ('cell', 'y'), ('columns', 1), ('contract', '{contract}'))");
     let sink = g.make("SampleSum", "f64", &[g.plane("a")], &fields);

@@ -11,20 +11,22 @@ use crate::body::Buffer;
 use crate::body::Class;
 use crate::body::{Frame, LoopEmitter, Ty};
 use crate::ir::analysis::{loops_flat, speculative_step};
-use crate::ir::door::{self, RxCtx};
+use crate::ir::refused;
 use crate::kind::OpKind;
-use crate::refuse::Refusal;
 use crate::spell::ident;
+use aether_contract::refuse::Refusal;
+use raptor_door::safe;
+use raptor_door::safe::RxCtxPtr;
 use std::collections::BTreeSet;
 
 /// The one top-level loop the split admits: a tail break, counted from 0 by 1 with a static or
 /// runtime bound, no inner
 /// loop, tape or per-iteration commit, and no tape or counter anywhere in the kernel.
-pub fn candidate(ctx: *mut RxCtx, walk: u32) -> Result<Option<u32>, Refusal> {
-    let order = door::walk_order(ctx, walk)?;
+pub fn candidate(ctx: RxCtxPtr, walk: u32) -> Result<Option<u32>, Refusal> {
+    let order = safe::walk_order(ctx, walk).map_err(refused)?;
     let mut loops = vec![];
     for &h in &order {
-        if door::class_is(ctx, h, "Loop")? {
+        if safe::class_is(ctx, h, "Loop").map_err(refused)? {
             loops.push(h)
         }
     }
@@ -33,37 +35,49 @@ pub fn candidate(ctx: *mut RxCtx, walk: u32) -> Result<Option<u32>, Refusal> {
     }
     let lp = loops[0];
     for h in loops_flat(ctx, &order)? {
-        if door::class_is(ctx, h, "TapeRead")? || door::class_is(ctx, h, "LoopCount")? {
+        if safe::class_is(ctx, h, "TapeRead").map_err(refused)?
+            || safe::class_is(ctx, h, "LoopCount").map_err(refused)?
+        {
             return Ok(None);
         }
     }
     let (carries, nexts) = (
-        door::field_node_list(ctx, lp, "carries")?.unwrap_or_default(),
-        door::field_node_list(ctx, lp, "nexts")?.unwrap_or_default(),
+        safe::field_node_list(ctx, lp, "carries")
+            .map_err(refused)?
+            .unwrap_or_default(),
+        safe::field_node_list(ctx, lp, "nexts")
+            .map_err(refused)?
+            .unwrap_or_default(),
     );
-    let exit_values = door::field_node_list(ctx, lp, "exit_values")?.unwrap_or_default();
-    let tail = !door::field_node_list(ctx, lp, "exit_cond")?
+    let exit_values = safe::field_node_list(ctx, lp, "exit_values")
+        .map_err(refused)?
+        .unwrap_or_default();
+    let tail = !safe::field_node_list(ctx, lp, "exit_cond")
+        .map_err(refused)?
         .unwrap_or_default()
         .is_empty()
         && exit_values == nexts
         && exit_values != carries;
     if !tail
-        || !door::field_node_list(ctx, lp, "body_sinks")?
+        || !safe::field_node_list(ctx, lp, "body_sinks")
+            .map_err(refused)?
             .unwrap_or_default()
             .is_empty()
     {
         return Ok(None);
     }
-    let plain = door::field_scalar(ctx, lp, "start")? == door::Scalar::Int(0)
-        && door::field_scalar(ctx, lp, "step")? == door::Scalar::Int(1)
-        && !door::field_flag(ctx, lp, "count_tail")?.unwrap_or(false);
+    let plain = safe::field_scalar(ctx, lp, "start").map_err(refused)? == safe::Scalar::Int(0)
+        && safe::field_scalar(ctx, lp, "step").map_err(refused)? == safe::Scalar::Int(1)
+        && !safe::field_flag(ctx, lp, "count_tail")
+            .map_err(refused)?
+            .unwrap_or(false);
     if !plain {
         return Ok(None);
     }
-    for h in door::body_nodes(ctx, lp)? {
-        if door::class_is(ctx, h, "Loop")?
-            || door::class_is(ctx, h, "TapeRead")?
-            || door::class_is(ctx, h, "LoopCount")?
+    for h in safe::body_nodes(ctx, lp).map_err(refused)? {
+        if safe::class_is(ctx, h, "Loop").map_err(refused)?
+            || safe::class_is(ctx, h, "TapeRead").map_err(refused)?
+            || safe::class_is(ctx, h, "LoopCount").map_err(refused)?
         {
             return Ok(None);
         }
@@ -121,10 +135,11 @@ fn emit_split(f: &mut Frame, cuts: &mut Vec<CutLoop>, lp: u32) -> Result<(), Ref
         .names
         .index(
             pos,
-            &ident(&door::text_field(f.ctx(), head.index_h, "name")?),
+            &ident(&safe::text_field(f.ctx(), head.index_h, "name").map_err(refused)?),
         )
         .text;
-    let count = match door::field_node_list(ctx, lp, "count")?
+    let count = match safe::field_node_list(ctx, lp, "count")
+        .map_err(refused)?
         .unwrap_or_default()
         .first()
     {
@@ -156,6 +171,7 @@ fn emit_split(f: &mut Frame, cuts: &mut Vec<CutLoop>, lp: u32) -> Result<(), Ref
         step,
         carries,
         index,
+        itype: crate::body::loops::index_type(f, &head)?,
         start: 0,
         by: 1,
         trips: trip,
@@ -181,7 +197,9 @@ fn sample_free(f: &Frame, root: u32) -> Result<bool, Refusal> {
             Class::AxisExtent | Class::Const | Class::RoleConst => {}
             Class::Leaf => {
                 if !matches!(
-                    door::text_field(f.ctx(), h, "role")?.as_str(),
+                    safe::text_field(f.ctx(), h, "role")
+                        .map_err(refused)?
+                        .as_str(),
                     "uniform" | "nsamples"
                 ) {
                     return Ok(false);
@@ -194,7 +212,7 @@ fn sample_free(f: &Frame, root: u32) -> Result<bool, Refusal> {
                 ) {
                     return Ok(false);
                 }
-                stack.extend(door::operands(f.ctx(), h)?);
+                stack.extend(safe::operands(f.ctx(), h).map_err(refused)?);
             }
             _ => return Ok(false),
         }
@@ -205,18 +223,24 @@ fn sample_free(f: &Frame, root: u32) -> Result<bool, Refusal> {
 /// `(j, rises)` when the exit condition compares the next value of exactly one scalar real
 /// carry to a sample-free bound.
 fn exit_order(f: &Frame, lp: u32) -> Result<Option<(usize, bool)>, Refusal> {
-    let cond = door::field_node_list(f.ctx(), lp, "exit_cond")?.unwrap_or_default()[0];
-    if !door::class_is(f.ctx(), cond, "Op")? {
+    let cond = safe::field_node_list(f.ctx(), lp, "exit_cond")
+        .map_err(refused)?
+        .unwrap_or_default()[0];
+    if !safe::class_is(f.ctx(), cond, "Op").map_err(refused)? {
         return Ok(None);
     }
     let kind = OpKind::of(f.ctx(), cond)?;
-    let ops = door::operands(f.ctx(), cond)?;
+    let ops = safe::operands(f.ctx(), cond).map_err(refused)?;
     if ops.len() != 2 || !matches!(kind, OpKind::Ge | OpKind::Gt | OpKind::Le | OpKind::Lt) {
         return Ok(None);
     }
     let (nexts, carries) = (
-        door::field_node_list(f.ctx(), lp, "nexts")?.unwrap_or_default(),
-        door::field_node_list(f.ctx(), lp, "carries")?.unwrap_or_default(),
+        safe::field_node_list(f.ctx(), lp, "nexts")
+            .map_err(refused)?
+            .unwrap_or_default(),
+        safe::field_node_list(f.ctx(), lp, "carries")
+            .map_err(refused)?
+            .unwrap_or_default(),
     );
     for first in 0..2 {
         let (value, bound) = (ops[first], ops[1 - first]);
@@ -252,7 +276,11 @@ fn live_values(
 ) -> Result<Option<Vec<(String, Ty)>>, Refusal> {
     let carry_count = cut.carries.len();
     let mut live_ins: Vec<(String, Ty)> = vec![];
-    for &free in door::operands(f.ctx(), lp)?.iter().skip(carry_count) {
+    for &free in safe::operands(f.ctx(), lp)
+        .map_err(refused)?
+        .iter()
+        .skip(carry_count)
+    {
         let name = f.arg(free)?;
         if head.contains(&name) && !live_ins.iter().any(|l| l.0 == name) {
             live_ins.push((name, crate::body::ty_of(f.ctx(), free)?));
@@ -276,7 +304,11 @@ fn sample_free_lines(
     pre: &Buffer,
 ) -> Result<SampleFree, Refusal> {
     let mut free_names: Vec<String> = vec![];
-    for &free in door::operands(f.ctx(), lp)?.iter().skip(carry_count) {
+    for &free in safe::operands(f.ctx(), lp)
+        .map_err(refused)?
+        .iter()
+        .skip(carry_count)
+    {
         if sample_free(f, free)? {
             free_names.push(f.arg(free)?)
         }
@@ -296,8 +328,8 @@ fn sample_free_lines(
 /// The operations of the loop's own body nodes.
 fn count_ops(f: &Frame, lp: u32) -> Result<usize, Refusal> {
     let mut op_count = 0;
-    for h in door::body_nodes(f.ctx(), lp)? {
-        if door::class_is(f.ctx(), h, "Op")? {
+    for h in safe::body_nodes(f.ctx(), lp).map_err(refused)? {
+        if safe::class_is(f.ctx(), h, "Op").map_err(refused)? {
             op_count += 1
         }
     }
@@ -378,6 +410,7 @@ fn assemble(
         count: cut.count.clone(),
         stop: int(f, lp, "stop")?,
         index: cut.index.clone(),
+        index_type: cut.itype.clone(),
         exit: cut.exit.clone(),
         speculative: speculative_step(f.ctx(), lp)?,
         op_count,

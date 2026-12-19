@@ -6,41 +6,11 @@ pub mod group;
 pub mod integers;
 pub mod nesting;
 pub mod vocabulary;
-use crate::kind::{OpKind, KEPT_PLANE, ZEROED_PLANE};
-use crate::refuse::{nib, Refusal};
+use crate::kind::OpKind;
+use aether_contract::names::binding_name;
+use aether_contract::refuse::{nib, Refusal};
 pub use band::{band_literal, literal_op};
-use integers::{index_type, plane_type, Text};
-
-/// The prefix of the names a role's slots are bound under, none for a role that has no binding. A plane read per sample is
-/// named by the rank of its value: scalar, vector, matrix, or a general plane.
-pub fn ident_prefix(role: &str, rank: usize) -> Option<&'static str> {
-    Some(match role {
-        "mutable" => "mut",
-        "out" => "out",
-        KEPT_PLANE => "wout",
-        ZEROED_PLANE => "aout",
-        "plane_in" => match rank {
-            0 => "psc",
-            1 => "vin",
-            2 => "mtx",
-            _ => "pin",
-        },
-        "wide_in" => "win",
-        "lookup" => "lut",
-        "terminated" => "trm",
-        "uniform" => "uni",
-        "nsamples" => "nsm",
-        "extent" => "ext",
-        _ => return None,
-    })
-}
-
-/// The C++ name a slot of `role`, value rank `rank` and `name` is bound under.
-pub fn binding_name(role: &str, rank: usize, name: &str) -> Result<String, Refusal> {
-    ident_prefix(role, rank)
-        .map(|p| format!("{p}_{name}"))
-        .ok_or_else(|| nib(format!("slot role {role}")))
-}
+use integers::{integer_type, Text};
 
 /// The C++ text of a real number: the shortest digits that read back as the value, positional for
 /// decimal exponents in [-4, 16), else scientific with a signed two-digit exponent (`1e-05`,
@@ -94,11 +64,11 @@ pub fn leaf(role: &str, name: &str, rank: usize, dtype: &str) -> Result<String, 
         return Err(nib(format!("leaf of rank {rank} ({role})")));
     }
     if role == "uniform" && int_plane(dtype) {
-        return Ok(format!("static_cast<std::{dtype}_t>({b})"));
+        return Ok(format!("static_cast<{}>({b})", elem(dtype)?));
     }
     Ok(match role {
         "uniform" => b,
-        "nsamples" => format!("static_cast<Int>({b})"),
+        "nsamples" => format!("static_cast<{}>({b})", index_integer(dtype)?),
         "mutable" => format!("{b}[i].get()()"),
         _ => format!("{b}[i].eval()"),
     })
@@ -259,7 +229,9 @@ pub enum Helper {
     SelectItem,
 }
 
-/// The cast of `arg` from `source` to `target`; the helpers its text calls are pushed on `used`.
+/// The cast of `arg` from `source` to `target`; the helpers its text calls are pushed on `used`. A real converted to any integer
+/// dtype goes through the numerics contract's conversion (toward zero, saturating at the dtype's limits, NaN to 0), the one the
+/// C text writes, so no text converts a real the integer cannot hold.
 pub fn cast_op(
     arg: &str,
     target: &str,
@@ -268,7 +240,7 @@ pub fn cast_op(
 ) -> Result<String, Refusal> {
     let (e, float_src) = (elem(target)?, matches!(source, "f64" | "f32"));
     elem(source)?;
-    Ok(if int_plane(target) && float_src {
+    Ok(if integers::row(target).is_some() && float_src {
         used.push(Helper::Integers);
         format!("aether::integer::fromReal<{e}>({arg})")
     } else {
@@ -314,7 +286,9 @@ pub fn constant(dtype: &str, rank: usize, held: &Held) -> Result<String, Refusal
         ("f64" | "f32", Held::Int(v)) => {
             Ok(format!("static_cast<Real>({})", real_literal(*v as f64)))
         }
-        ("i32" | "i64", Held::Int(v)) => Ok(format!("static_cast<Int>({v})")),
+        (d, Held::Int(v)) if !int_plane(d) && index_integer(d).is_ok() => {
+            Ok(format!("static_cast<{}>({v})", index_integer(d)?))
+        }
         (d, Held::Int(v)) if int_plane(d) => Ok(format!(
             "static_cast<{}>({v}LL)",
             elem(d).map_err(|_| refused())?
@@ -328,8 +302,13 @@ pub fn constant(dtype: &str, rank: usize, held: &Held) -> Result<String, Refusal
 
 /// The sample index as the device entry declares it (a `long long`).
 pub const SAMPLE_INDEX_IDENT: &str = "hawk_i";
-/// The sample index as an `Int` expression.
-pub const SAMPLE_INDEX: &str = "static_cast<Int>(hawk_i)";
+/// The sample index as an expression of its integer dtype `dtype`, index or plane, in that row's width (a sample index the
+/// IR types `int32` is a `std::int32_t`).
+pub fn sample_index(dtype: &str) -> Result<String, Refusal> {
+    let integer =
+        integer_type(Text::Unit, dtype).ok_or_else(|| nib(format!("element type {dtype}")))?;
+    Ok(format!("static_cast<{integer}>({SAMPLE_INDEX_IDENT})"))
+}
 
 /// The lane's place in its warp: the team prologue binds it.
 pub const WARP_LANE: &str = "hawk_wl";
@@ -428,22 +407,49 @@ pub fn scalar_op(
 ) -> Result<String, Refusal> {
     if let Some(row) = vocabulary::row(kind, args.len(), vocabulary::ValueClass::of(dtype)) {
         used.extend(row.helper);
-        return row.apply(args);
+        let integer = integer_type(Text::Unit, dtype).unwrap_or_default();
+        return row.apply(args, &integer);
     }
     Err(nib(format!("op {kind}")))
 }
 
-/// The C++ element type of a plane of `dtype`, as a fixed text.
-fn element(dtype: &str) -> Result<&'static str, Refusal> {
+/// The C++ element type of a value of `dtype` other than a plane integer: `Real`, `bool` or an index integer.
+fn element(dtype: &str) -> Result<String, Refusal> {
     match dtype {
-        "f64" | "f32" => Ok("Real"),
-        "bool" => Ok("bool"),
-        d => index_type(Text::Unit, d).ok_or_else(|| nib(format!("element type {d}"))),
+        "f64" | "f32" => Ok("Real".into()),
+        "bool" => Ok("bool".into()),
+        d => index_integer(d),
     }
 }
-/// INT_PLANE_DTYPES (raptor ir core.json consts): the integer plane dtypes, spelled std::<dtype>_t.
+
+/// The unit text's spelling of a counter the writer adds of its own (see `integers::COUNTER`).
+pub fn counter_type() -> String {
+    integer_type(Text::Unit, integers::COUNTER)
+        .expect("the contract has a row for the index integer")
+}
+
+/// The unit text's spelling of a position or a count across samples the writer adds of its own (see `integers::POSITION`).
+pub fn position_type() -> String {
+    integer_type(Text::Unit, integers::POSITION)
+        .expect("the contract has a row for the position integer")
+}
+
+/// The unit text's spelling of a counter the writer adds of its own over `0..=bound` (see `integers::counter_for`).
+pub fn counter_type_for(bound: i64) -> String {
+    integer_type(Text::Unit, integers::counter_for(bound))
+        .expect("the contract has a row for every counter dtype")
+}
+
+/// The unit text's spelling of the index integer `dtype` (`i32`, `i64`), from its row; refused by name for any other dtype.
+pub(crate) fn index_integer(dtype: &str) -> Result<String, Refusal> {
+    integers::row(dtype)
+        .filter(|row| !row.plane)
+        .and_then(|_| integer_type(Text::Unit, dtype))
+        .ok_or_else(|| nib(format!("element type {dtype}")))
+}
+/// Whether `dtype` is a plane integer: a row of the IR's integer table that never mixes with another type without a cast.
 pub fn int_plane(dtype: &str) -> bool {
-    matches!(dtype, "int32" | "uint32")
+    integers::row(dtype).is_some_and(|row| row.plane)
 }
 /// The C++ element type of `dtype`.
 pub fn element_type(dtype: &str) -> Result<String, Refusal> {
@@ -452,11 +458,9 @@ pub fn element_type(dtype: &str) -> Result<String, Refusal> {
 /// The C++ element type of `dtype`, as the spelling helpers take it.
 fn elem(dtype: &str) -> Result<String, Refusal> {
     if int_plane(dtype) {
-        plane_type(Text::Unit, dtype)
-            .map(String::from)
-            .ok_or_else(|| nib(format!("element type {dtype}")))
+        integer_type(Text::Unit, dtype).ok_or_else(|| nib(format!("element type {dtype}")))
     } else {
-        element(dtype).map(String::from)
+        element(dtype)
     }
 }
 /// A cast of `text` to the element type of `dtype`.
@@ -746,14 +750,16 @@ pub fn axis_extent(
     name: &str,
     axis: i64,
     axes: bool,
+    dtype: &str,
 ) -> Result<String, Refusal> {
     let binding = binding_name(role, rank, name)?;
+    let integer = index_integer(dtype)?;
     match (axes, axis) {
         (true, _) => Ok(format!(
-            "static_cast<Int>({binding}.extent({}))",
+            "static_cast<{integer}>({binding}.extent({}))",
             rank as i64 + axis
         )),
-        (false, 0) => Ok(format!("static_cast<Int>({binding}.samples())")),
+        (false, 0) => Ok(format!("static_cast<{integer}>({binding}.samples())")),
         (false, _) => Err(nib("an axis beyond the first of a plane without axes")),
     }
 }
@@ -785,12 +791,6 @@ pub fn ident(name: &str) -> String {
     } else {
         t
     }
-}
-
-/// The symbol the device text exports for the entry of the unit named `name`, as the host text's `_host` does: the one place that
-/// names it, so no unit name can be a keyword or a function of the language the text is written in.
-pub fn device_entry_symbol(name: &str) -> String {
-    format!("{name}_device")
 }
 
 #[cfg(test)]
@@ -852,7 +852,10 @@ mod tests {
             spell("f32", Held::Int(3)).unwrap(),
             "static_cast<Real>(3.0)"
         );
-        assert_eq!(spell("i64", Held::Int(-7)).unwrap(), "static_cast<Int>(-7)");
+        assert_eq!(
+            spell("i64", Held::Int(-7)).unwrap(),
+            "static_cast<std::int64_t>(-7)"
+        );
         assert_eq!(
             spell("int32", Held::Int(4)).unwrap(),
             "static_cast<std::int32_t>(4LL)"
@@ -980,14 +983,14 @@ mod tests {
     #[test]
     fn an_axis_extent_asks_the_view_for_the_axis() {
         assert_eq!(
-            axis_extent("lookup", 0, "p", 1, true).unwrap(),
-            "static_cast<Int>(lut_p.extent(1))"
+            axis_extent("lookup", 0, "p", 1, true, "i32").unwrap(),
+            "static_cast<std::int32_t>(lut_p.extent(1))"
         );
         assert_eq!(
-            axis_extent("lookup", 0, "p", 0, false).unwrap(),
-            "static_cast<Int>(lut_p.samples())"
+            axis_extent("lookup", 0, "p", 0, false, "i32").unwrap(),
+            "static_cast<std::int32_t>(lut_p.samples())"
         );
-        assert!(axis_extent("lookup", 0, "p", 1, false).is_err());
+        assert!(axis_extent("lookup", 0, "p", 1, false, "i32").is_err());
     }
 
     /// The text of the comparison `kind` of two operands of the given ranks.

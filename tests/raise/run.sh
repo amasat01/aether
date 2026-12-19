@@ -19,7 +19,9 @@ reader=$rs/reader/target/release/aether_reader
 arm=$aether/aether/raise/arm
 ir="-I$RAPTOR_IR/rs/ir/include -I$RAPTOR_IR/rs/wings/include"
 lib="$RAPTOR_IR/target/release/libraptor_wings.a $RAPTOR_IR/target/release/libraptor_ir.a ${LDLIBS:-}"
-flags="-std=c++20 -O1 -Wall -Wextra"
+# the IR contract's integer header: the library's address type, read by every build of it
+integers="-I$RAPTOR_IR/rs/core/include"
+flags="-std=c++20 -O1 -Wall -Wextra $integers"
 red=0
 leg() { if [ "$2" = 0 ]; then echo "LEG $1: PASS"; else echo "LEG $1: RED"; red=$((red + 1)); fi; }
 rm -rf out && mkdir -p out/shadow/model
@@ -146,7 +148,7 @@ if [ -n "${NVCC:-}" ]; then
     # and sample index whether the body reads them or not, which the host build only warns about.
     $NVCC -x cu -std=c++20 -O2 -arch=native -Wno-deprecated-gpu-targets -fmad=false \
         -Xcompiler=-ffp-contract=off,-Wall,-Wextra,-Wno-unused-parameter --Werror all-warnings "-ccbin=$CXX" \
-        -DAETHER_HAS_CUDA=1 "-I$aether" -I$example/physics/include group_device.cu -o out/group_device > out/group_device_build.log 2>&1
+        -DAETHER_HAS_CUDA=1 $integers "-I$aether" -I$example/physics/include group_device.cu -o out/group_device > out/group_device_build.log 2>&1
     leg "the six group kernels, unchanged, build for the device with the device launcher and no warning" $?
     ${DEVICE_RUN:-} ./out/group_device out/group_native_values.txt > out/group_device_values.txt \
         && cmp out/group_native_values.txt out/group_device_values.txt
@@ -157,7 +159,7 @@ if [ -n "${NVCC:-}" ]; then
     leg "on the device a table read outside the table and a group's place past its size read zero, and the atomic or equals its definition" $?
     $NVCC -x cu -std=c++20 -O2 -arch=native -Wno-deprecated-gpu-targets -fmad=false \
         -Xcompiler=-ffp-contract=off,-Wall,-Wextra,-Wno-unused-parameter --Werror all-warnings "-ccbin=$CXX" \
-        -DAETHER_HAS_CUDA=1 "-I$aether" -I$example/physics/include break_sample_device.cu -o out/break_sample_device \
+        -DAETHER_HAS_CUDA=1 $integers "-I$aether" -I$example/physics/include break_sample_device.cu -o out/break_sample_device \
         > out/break_sample_device_build.log 2>&1
     leg "the plain-break kernels and the sampled read, unchanged, build for the device and no warning" $?
     ${DEVICE_RUN:-} ./out/break_sample_device > out/break_sample_device.log 2>&1 \
@@ -548,7 +550,7 @@ if [ -n "${PYTHON:-}" ]; then
 fi
 # Factorisations: the library's LU and Cholesky factors, their solves, the determinant and the stored triangle. The
 # library's linalg headers need the facts header of the raptor wing in a normal build.
-$CXX $flags -DAETHER_CPP_MODE -include raptor_facts.h "-I$RAPTOR_IR/rs/wings/cards/cpu" -fsyntax-only "-I$aether" -I$example/physics/include \
+$CXX $flags -DAETHER_CPP_MODE -include raptor_facts.h "-I$aether/tests/facts/cpu" -fsyntax-only "-I$aether" -I$example/physics/include \
     $example/physics/factor_kernels.cpp > out/factors_normal.log 2>&1
 leg "the factorisation kernels, unchanged, build on the library's own linalg headers" $?
 
@@ -616,7 +618,7 @@ if [ -n "${PYTHON:-}" ]; then
 fi
 # Ray intersections and quaternion operations: the library's own calls on an item, the four values of an
 # intersection read by element.
-$CXX $flags -DAETHER_CPP_MODE -include raptor_facts.h "-I$RAPTOR_IR/rs/wings/cards/cpu" -fsyntax-only "-I$aether" -I$example/physics/include \
+$CXX $flags -DAETHER_CPP_MODE -include raptor_facts.h "-I$aether/tests/facts/cpu" -fsyntax-only "-I$aether" -I$example/physics/include \
     $example/physics/geometry_kernels.cpp > out/geometry_normal.log 2>&1
 leg "the ray and quaternion kernels, unchanged, build on the library's own geometry and expression headers" $?
 

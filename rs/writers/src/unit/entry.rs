@@ -1,30 +1,60 @@
-//! The one entry of the crate: the source text of a host or device unit from a walk of the IR core
-//! and the build contract.
-//! The entry reads the contract once into a typed `Unit`, owns what one render adds to it (the body
-//! and whether it draws
-//! random numbers), and hands the recorded contract on to the frame unchanged.
+//! The pipeline every arm's unit is written through: the unit read once into a typed `Unit` with its least-squares nodes
+//! lowered (`lowered`), the body the core writes for it, the arm's text around the body and what the writer decided about
+//! the unit (`written`). The arm is a type parameter: the core reads it only through `ArmView`.
 use crate::body::frame::needs::{Need, Needs, Rendered};
-use crate::contract::types::{Form, Target, Unit};
-use crate::contract::{Contract, Json};
-use crate::ir::door::RxCtx;
-use crate::refuse::{fault, unknown, Refusal};
-use crate::unit::c::{self, ArgumentRecord, CReport, DomainSite, IndexSite};
-use crate::unit::{CompanionFact, Facts, Meta, StepFacts};
+use crate::ir::refused;
+use crate::unit::arm::{ArmView, BodyArm};
+use crate::unit::Meta;
+use aether_contract::answer::{CompanionFact, Facts, StepFacts};
+use aether_contract::json::{Contract, Json};
+use aether_contract::refuse::{fault, unknown, Refusal};
+use aether_contract::types::{Dtype, Form, Unit};
+use raptor_door::safe::{self, RxCtxPtr};
 
-/// The result of a render: the text, the body inside it, the entry name and the rest (target, mode,
-/// vectorised, box) as JSON.
+/// A written unit: the text, the body inside it, the entry name, the facts JSON (`Meta::json`) and what the writer decided.
 #[derive(Debug, Clone, PartialEq)]
-pub struct HostSource {
+pub struct Written {
     /// The unit's whole translation-unit text.
     pub text: String,
     /// The body inside the text.
     pub body: String,
     /// The entry function's name.
     pub entry: String,
-    /// The unit's facts: target, mode, vectorised and the thread box (`Meta::json` writes them as JSON).
+    /// The unit's facts: target word, mode, vectorised and the thread box (`Meta::json` writes them as JSON).
     pub meta: Meta,
     /// What the writer decided about the unit that its caller states.
     pub facts: Facts,
+}
+
+impl Meta {
+    /// The facts as JSON text: target, mode, vectorised and the thread box (null when none).
+    pub fn json(&self) -> String {
+        Json::Obj(self.members()).to_text()
+    }
+
+    /// The facts as the members of a JSON object: `target`, `mode`, `vectorised` and `box` (`{axis, T, stride}`, null when
+    /// none).
+    pub fn members(&self) -> Vec<(String, Json)> {
+        let number = |n: i64| Json::Num(n.to_string());
+        let boxed = match &self.thread_box {
+            Some(aether_contract::types::ThreadBox {
+                axis: Some(axis),
+                t,
+                stride,
+            }) => Json::Obj(vec![
+                ("axis".into(), number(*axis)),
+                ("T".into(), number(*t)),
+                ("stride".into(), number(*stride)),
+            ]),
+            _ => Json::Null,
+        };
+        vec![
+            ("target".into(), Json::Str(self.target.into())),
+            ("mode".into(), Json::Str(self.mode.into())),
+            ("vectorised".into(), Json::Bool(self.vectorised)),
+            ("box".into(), boxed),
+        ]
+    }
 }
 
 /// What one render owns besides the unit: the body it wrote and whether that body draws random
@@ -43,43 +73,44 @@ pub struct Render<'a> {
 }
 
 /// A request read once: the walk handle it loaded and its typed unit.
-struct Prepared {
+pub struct Prepared {
     /// The walk handle the request loaded.
-    walk: u32,
+    pub walk: u32,
     /// The typed unit of the request.
-    unit: Unit,
+    pub unit: Unit,
 }
 
 /// The body of the unit and whether it draws random numbers, written here (a team stage's body is
 /// the stage's, not the walk's), with the needs recorded while the walk's own render wrote it (a
 /// composed body merges those of its parts).
-fn body_of(ctx: *mut RxCtx, prepared: &Prepared) -> Result<(String, bool, Needs), Refusal> {
+fn body_of<A: BodyArm>(
+    ctx: RxCtxPtr,
+    prepared: &Prepared,
+) -> Result<(String, bool, Needs), Refusal> {
     let (walk, unit) = (prepared.walk, &prepared.unit);
+    let arm = ArmView::of::<A>();
     let rendered = if let Some(group) = crate::unit::group::of(ctx, walk, unit)? {
-        match unit.target {
-            Target::Device => crate::unit::device::group::group_body(ctx, walk, unit, group)?,
-            Target::Host => crate::unit::group::group_body(ctx, walk, unit, group)?,
-        }
+        A::group_body(ctx, walk, unit, group)?
     } else if let Form::TeamStage(stage) = &unit.form {
-        crate::unit::team_stage::stage_body(ctx, unit, stage)?
+        crate::unit::team_stage::stage_body(ctx, unit, stage, arm)?
     } else if let Form::Fused(_) = &unit.form {
-        crate::unit::fused::fused_body(ctx, walk, unit, "        ")?
-    } else if let Some(boxed) = crate::unit::boxed::boxed_body(ctx, walk, unit)? {
+        crate::unit::fused::fused_body(ctx, walk, unit, arm, "        ")?
+    } else if let Some(boxed) = crate::unit::boxed::boxed_body(ctx, walk, unit, arm)? {
         boxed
-    } else if let Some(parts) = crate::unit::two_path::two_path_body(ctx, walk, unit)? {
+    } else if let Some(parts) = crate::unit::two_path::two_path_body(ctx, walk, unit, arm)? {
         Rendered {
             text: parts.joined(),
             needs: parts.needs,
         }
     } else {
-        crate::body::render_body_with_needs(ctx, walk, unit, "        ")?
+        crate::body::render_body_with_needs(ctx, walk, unit, arm, "        ")?
     };
     let random = rendered.needs.has(Need::Random);
     Ok((rendered.text, random, rendered.needs))
 }
 
 /// The unit a request describes: its typed JSON, which carries `"v"`; the old shape is refused by name.
-fn read_unit(json: &str, target: Target) -> Result<Unit, Refusal> {
+fn read_unit(json: &str) -> Result<Unit, Refusal> {
     let parsed = Contract::parse(json)?;
     if parsed.get("v").is_none() {
         return Err(unknown(
@@ -87,8 +118,15 @@ fn read_unit(json: &str, target: Target) -> Result<Unit, Refusal> {
         ));
     }
     let unit = Unit::from_value(&parsed.0)?;
-    if unit.target != target {
-        return Err(unknown("a unit for the other target"));
+    for slot in unit.walk.iter().flat_map(|w| &w.slots) {
+        if let Dtype::Integer(name) = &slot.dtype {
+            if crate::spell::integers::row(name).is_none() {
+                return Err(unknown(format!(
+                    "slot {} of dtype {name}, which the IR's integer table has no row for",
+                    slot.name
+                )));
+            }
+        }
     }
     Ok(unit)
 }
@@ -98,13 +136,11 @@ fn read_unit(json: &str, target: Target) -> Result<Unit, Refusal> {
 /// renders: the walk taken again over the lowered sinks (with the unit's declared slots) and the
 /// unit and the contract
 /// naming them. Nothing changes without such a node.
-fn lowered(
-    ctx: *mut RxCtx,
-    walk: u32,
-    contract_json: &str,
-    target: Target,
-) -> Result<Prepared, Refusal> {
-    let mut unit = read_unit(contract_json, target)?;
+///
+/// # Errors
+/// A refusal when the text is not a unit or its least-squares nodes are not lowered.
+pub fn lowered(ctx: RxCtxPtr, walk: u32, contract_json: &str) -> Result<Prepared, Refusal> {
+    let mut unit = read_unit(contract_json)?;
     let unchanged = |walk, unit| Prepared { walk, unit };
     if walk == u32::MAX {
         return Ok(unchanged(walk, unit));
@@ -113,19 +149,16 @@ fn lowered(
     let Some(new_sinks) = crate::ir::analysis::lowered_sinks(ctx, &unit.sinks, max_dim)? else {
         return Ok(unchanged(walk, unit));
     };
-    let walk = crate::ir::door::canonical_over(ctx, &new_sinks, walk)?;
+    let walk = safe::canonical_like(ctx, &new_sinks, walk).map_err(refused)?;
     unit.sinks = new_sinks;
     Ok(unchanged(walk, unit))
 }
 
-/// The text of a unit from what `lowered` read, for the arm `render` writes.
-fn render_with(
-    ctx: *mut RxCtx,
-    prepared: Prepared,
-    render: fn(*mut RxCtx, u32, &Render) -> Result<HostSource, Refusal>,
-) -> Result<HostSource, Refusal> {
-    let (body, needs_random, mut needs) = body_of(ctx, &prepared)?;
-    let (functions, function_needs) = crate::body::function::definitions(ctx, &prepared.unit)?;
+/// The written unit of what `lowered` read, by the arm `A`.
+pub(crate) fn written<A: BodyArm>(ctx: RxCtxPtr, prepared: Prepared) -> Result<Written, Refusal> {
+    let (body, needs_random, mut needs) = body_of::<A>(ctx, &prepared)?;
+    let (functions, function_needs) =
+        crate::body::function::definitions(ctx, &prepared.unit, ArmView::of::<A>())?;
     needs.merge(&function_needs);
     let walk = prepared.walk;
     let render_input = Render {
@@ -135,61 +168,65 @@ fn render_with(
         needs,
         functions,
     };
-    let mut source = render(ctx, walk, &render_input)?;
-    source.facts = facts_of(ctx, walk, &prepared.unit, &source)?;
+    let mut source = A::render(ctx, walk, &render_input)?;
+    source.facts = facts_of::<A>(ctx, walk, &prepared.unit, &source)?;
     Ok(source)
 }
 
-/// What the writer decided about a rendered unit: the exported symbol (an entry carries its writer's suffix, `_host` or `_device`), the row planes of its sample sums and its
-/// companion planes.
-fn facts_of(
-    ctx: *mut RxCtx,
+/// What the writer decided about a rendered unit: the exported symbol (an entry carries its arm's suffix), the row planes
+/// of its sample sums and its companion planes.
+fn facts_of<A: BodyArm>(
+    ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
-    source: &HostSource,
+    source: &Written,
 ) -> Result<Facts, Refusal> {
-    let host = source.meta.target == Target::Host;
     let slots = &unit
         .walk
         .as_ref()
         .ok_or_else(|| fault("a unit without a walk"))?
         .slots;
     Ok(Facts {
-        symbol: if host {
-            crate::unit::host::render::exported(&source.entry)
-        } else {
-            crate::spell::device_entry_symbol(&source.entry)
-        },
+        symbol: A::symbol(&source.entry),
         row_planes: crate::unit::sums::row_planes(ctx, &unit.sinks, slots)?,
         companions: crate::ir::analysis::companions(ctx, walk)?
             .into_iter()
             .map(|(plane, target)| CompanionFact {
-                fold_entry: if host {
-                    crate::unit::host::render::fold_entry(&source.entry, &target)
-                } else {
-                    crate::unit::device::render::fold_entry(&source.entry, &target)
-                },
+                fold_entry: A::fold_entry(&source.entry, &target),
                 plane,
                 target,
             })
             .collect(),
-        step: step_of(ctx, walk, unit)?,
+        step: step_of(ctx, walk, unit, ArmView::of::<A>())?,
         mix_planes: mix_planes(ctx, walk)?,
         // the device render knows whether it cut the fast entries and names them
         persist_function: source.facts.persist_function.clone(),
         range_function: source.facts.range_function.clone(),
+        persist_gate: source.facts.persist_gate.clone(),
+        range_gate: source.facts.range_gate.clone(),
+        fault_slot: fault_slot(unit),
     })
+}
+
+/// The map slot of the fault plane the unit's range-checked map reads claim a bad word in: the unit's active set states it, and
+/// every arm that writes a unit over such a set writes its reads checked (or refuses the unit).
+fn fault_slot(unit: &Unit) -> Option<i64> {
+    unit.active.as_ref()?.fault.as_ref().map(|f| f.map_slot)
 }
 
 /// The branch-mix plane of each auto dispatch group of the walk, by the group's name (`dispatch<n>`, n its place among the walk's
 /// dispatches).
-fn mix_planes(ctx: *mut RxCtx, walk: u32) -> Result<Vec<(String, String)>, Refusal> {
+///
+/// # Errors
+/// A refusal when the IR is not read.
+pub fn mix_planes(ctx: RxCtxPtr, walk: u32) -> Result<Vec<(String, String)>, Refusal> {
     let mut out = vec![];
-    for (index, &node) in crate::ir::door::dispatch_nodes(ctx, walk)?
+    for (index, &node) in safe::dispatch_nodes(ctx, walk)
+        .map_err(refused)?
         .iter()
         .enumerate()
     {
-        if crate::ir::door::is_a(ctx, node, "auto_dispatch")? {
+        if safe::is_a(ctx, node, "auto_dispatch").map_err(refused)? {
             let group = format!("dispatch{index}");
             out.push((group.clone(), crate::ir::runtime_names::mix_plane(&group)));
         }
@@ -199,178 +236,70 @@ fn mix_planes(ctx: *mut RxCtx, walk: u32) -> Result<Vec<(String, String)>, Refus
 
 /// The step of a finishing unit, from the lane split of its body; none when the unit does not
 /// finish or its body is not that shape.
-fn step_of(ctx: *mut RxCtx, walk: u32, unit: &Unit) -> Result<Option<StepFacts>, Refusal> {
+fn step_of(
+    ctx: RxCtxPtr,
+    walk: u32,
+    unit: &Unit,
+    arm: ArmView,
+) -> Result<Option<StepFacts>, Refusal> {
     let finishes = unit.walk.as_ref().is_some_and(|w| w.finish.is_some());
     if !finishes {
         return Ok(None);
     }
     Ok(
-        crate::lanes::lane_split(ctx, walk, unit, "        ")?.map(|(split, _)| StepFacts {
+        crate::lanes::lane_split(ctx, walk, unit, arm, "        ")?.map(|(split, _)| StepFacts {
             ops: split.op_count as i64,
             entry_counts: split.guard.is_some(),
         }),
     )
 }
 
-/// The host unit of a walk and a build contract.
-pub fn host_render(ctx: *mut RxCtx, walk: u32, contract_json: &str) -> Result<HostSource, Refusal> {
-    let prepared = lowered(ctx, walk, contract_json, Target::Host)?;
-    render_with(ctx, prepared, crate::unit::host::render::render)
-}
+#[cfg(test)]
+mod tests {
+    //! What a written unit states about its range-checked map reads.
+    use super::fault_slot;
+    use aether_contract::types::{Dtype, Unit};
 
-/// The plain-C unit of a walk and a build contract. Its text is the document the C library builds from: the source, the header
-/// and the report the writer started, as one JSON object.
-pub fn c_render(ctx: *mut RxCtx, walk: u32, contract_json: &str) -> Result<HostSource, Refusal> {
-    let prepared = lowered(ctx, walk, contract_json, Target::Host)?;
-    let written = crate::unit::c::write(ctx, prepared.walk, &prepared.unit)?;
-    let name = prepared.unit.name.clone();
-    let document = Json::Obj(vec![
-        ("c".into(), Json::Str(written.source.clone())),
-        ("h".into(), Json::Str(written.header)),
-        ("report".into(), c_report_json(&written.report)),
-    ]);
-    Ok(HostSource {
-        text: document.to_text(),
-        body: written.source,
-        meta: Meta {
-            target: Target::Host,
-            mode: "float64",
-            vectorised: false,
-            thread_box: None,
-        },
-        facts: Facts {
-            symbol: format!("{name}_c"),
-            mix_planes: mix_planes(ctx, prepared.walk)?,
-            ..Facts::default()
-        },
-        entry: name,
-    })
-}
+    /// A host unit of no slots, over the active set given as JSON (`null` for none).
+    fn unit_over(active: &str) -> Unit {
+        Unit::from_json(&format!(
+            r#"{{"v":2,"name":"k","scalar":"Float64","kind":{{"guard":"Default","lanes":true,"sink":"Plain"}},"form":"Plain","sinks":[],"walk":{{"access":"SampleLocal","slots":[]}},"active":{active},"planed_scratch":[],"rows":1,"build":{{"form":{{"lazy_leaf_width":8,"rolled_fold_min":4,"uniform_run":2}},"fold_form":"Auto","lanes":{{"run_max":8,"tile":[4,64]}},"cells_row":0,"blend":true,"warps":1}},"machine":{{"isa":"Arm64","vector_isa":"neon","exact_libm":true,"routed_pow":false,"caches":{{"l1d_bytes":65536,"l2_bytes":4194304,"source":"probe"}},"select_weight":{{"float64":1.5}}}},"exports":{{"Sizes":[1,2,3,4,5]}},"literal_table":false}}"#
+        ))
+        .expect("a unit")
+    }
 
-/// The report the plain-C writer started, as the document's JSON object.
-fn c_report_json(report: &CReport) -> Json {
-    let number = |n: i64| Json::Num(n.to_string());
-    let text = |t: &str| Json::Str(t.into());
-    let argument = |a: &ArgumentRecord| {
-        let mut members = vec![
-            ("field".into(), text(&a.field)),
-            ("role".into(), text(a.role)),
-            ("dir".into(), text(a.dir)),
-            ("dtype".into(), text(a.dtype)),
-            (
-                "shape".into(),
-                Json::Arr(a.shape.iter().map(|&d| number(d)).collect()),
-            ),
-        ];
-        if let Some(length) = &a.length {
-            members.push(("length".into(), text(length)));
-        }
-        Json::Obj(members)
-    };
-    let loop_row = |(i, trips): (usize, &i64)| {
-        Json::Obj(vec![
-            ("node".into(), Json::Str(format!("loop{i}"))),
-            ("trips".into(), number(*trips)),
-        ])
-    };
-    let index_row = |site: &IndexSite| {
-        let (status, reason) = if site.proven {
-            ("proven", "literal indices inside the plane's stated axes")
-        } else {
-            ("clamped", "a run-time index into a plane")
-        };
-        Json::Obj(vec![
-            ("node".into(), number(site.node)),
-            ("kind".into(), text("table_read")),
-            ("status".into(), text(status)),
-            ("reason".into(), text(reason)),
-            ("length".into(), Json::Null),
-        ])
-    };
-    let domain_row = |site: &DomainSite| {
-        Json::Obj(vec![
-            ("node".into(), number(site.node)),
-            ("op".into(), text(site.op)),
-            (
-                "status".into(),
-                text(if site.safe { "safe" } else { "unknown" }),
-            ),
-            ("reason".into(), text(&site.reason)),
-        ])
-    };
-    let budgets = Json::Obj(vec![
-        ("max_trips".into(), number(report.loop_trips.iter().sum())),
-        (
-            "loops".into(),
-            Json::Arr(report.loop_trips.iter().enumerate().map(loop_row).collect()),
-        ),
-        (
-            "ops".into(),
-            Json::Obj(
-                report
-                    .ops
-                    .iter()
-                    .map(|(k, n)| (k.to_string(), number(*n)))
-                    .collect(),
-            ),
-        ),
-        ("fp64_ops".into(), number(report.fp64_ops)),
-        (
-            "static_bytes".into(),
-            Json::Obj(vec![
-                ("tapes".into(), number(0)),
-                ("carries".into(), number(report.carried_bytes)),
-                ("temporaries".into(), number(report.temporary_bytes)),
-                (
-                    "estimate".into(),
-                    number(report.temporary_bytes + report.carried_bytes),
-                ),
-                ("total".into(), Json::Null),
-            ]),
-        ),
-    ]);
-    let words = |words: &[&str]| Json::Arr(words.iter().map(|w| text(w)).collect());
-    Json::Obj(vec![
-        ("kernel".into(), text(&report.kernel)),
-        ("generator".into(), text(c::GENERATOR)),
-        ("walk_digest".into(), text(&report.walk_digest)),
-        (
-            "scalar_mode".into(),
-            Json::Str(format!("float{}", report.float_bits)),
-        ),
-        (
-            "interface".into(),
-            Json::Arr(report.interface.iter().map(argument).collect()),
-        ),
-        ("budgets".into(), budgets),
-        (
-            "indices".into(),
-            Json::Arr(report.index_sites.iter().map(index_row).collect()),
-        ),
-        (
-            "fp_domain".into(),
-            Json::Arr(report.domain_sites.iter().map(domain_row).collect()),
-        ),
-        (
-            "fp_equality_sites".into(),
-            Json::Arr(report.equality_sites.iter().map(|&at| number(at)).collect()),
-        ),
-        ("int_division_sites".into(), Json::Arr(vec![])),
-        ("int_ub_sites".into(), Json::Arr(vec![])),
-        ("literal_specials".into(), Json::Arr(vec![])),
-        (
-            "libm".into(),
-            Json::Arr(report.libm.iter().map(|n| text(n)).collect()),
-        ),
-        ("helpers".into(), Json::Arr(vec![])),
-        ("core".into(), Json::Arr(vec![])),
-        ("core_version".into(), text(c::GENERATOR)),
-        ("unsupported_checked".into(), words(&c::REFUSED)),
-    ])
-}
+    /// Oracle: the map slot the unit's active set names, read by hand from the JSON.
+    #[test]
+    fn a_unit_over_a_range_checked_map_states_its_fault_slot_and_any_other_none() {
+        let checked = unit_over(
+            r#"{"map_binding":"lk_map","count_binding":"lk_count","group":2,"map_bits":"B64","lane_set":false,"fault":{"binding":"lk_fault","map_slot":3}}"#,
+        );
+        assert_eq!(fault_slot(&checked), Some(3));
+        let unchecked = unit_over(
+            r#"{"map_binding":"lk_map","count_binding":"lk_count","group":2,"map_bits":"B64","lane_set":false}"#,
+        );
+        assert_eq!(fault_slot(&unchecked), None);
+        assert_eq!(fault_slot(&unit_over("null")), None);
+    }
 
-/// The device unit of a walk and a build contract.
-pub fn cuda_render(ctx: *mut RxCtx, walk: u32, contract_json: &str) -> Result<HostSource, Refusal> {
-    let prepared = lowered(ctx, walk, contract_json, Target::Device)?;
-    render_with(ctx, prepared, crate::unit::device::render::render)
+    /// A unit whose walk has one plane slot `w` of the wire dtype `dtype`.
+    fn slot_of(dtype: &str) -> String {
+        format!(
+            r#"{{"v":2,"name":"k","scalar":"Float64","kind":{{"guard":"Default","lanes":true,"sink":"Plain"}},"form":"Plain","sinks":[],"walk":{{"access":"SampleLocal","slots":[{{"role":"PlaneOut","name":"w","dtype":"{dtype}","shape":[],"index":0,"axes":null,"zeroed":false}}]}},"planed_scratch":[],"rows":1,"build":{{"form":{{"lazy_leaf_width":8,"rolled_fold_min":4,"uniform_run":2}},"fold_form":"Auto","lanes":{{"run_max":8,"tile":[4,64]}},"cells_row":0,"blend":true,"warps":1}},"machine":{{"isa":"Arm64","vector_isa":"neon","exact_libm":true,"routed_pow":false,"caches":{{"l1d_bytes":65536,"l2_bytes":4194304,"source":"probe"}},"select_weight":{{"float64":1.5}}}},"exports":{{"Sizes":[1,2,3,4,5]}},"literal_table":false}}"#
+        )
+    }
+
+    /// Oracle: the IR's integer table (`rx_integer`) has rows `uint64` and `uint32` and none for `int16`.
+    #[test]
+    fn a_slot_integer_is_one_of_the_ir_table_and_any_other_is_refused_by_name() {
+        let wide = super::read_unit(&slot_of("Uint64")).expect("a uint64 plane");
+        let slots = &wide.walk.as_ref().unwrap().slots;
+        assert_eq!(slots[0].dtype, Dtype::integer("uint64"));
+        assert!(super::read_unit(&slot_of("Uint32")).is_ok());
+        let why = super::read_unit(&slot_of("Int16")).unwrap_err();
+        assert_eq!(
+            why.reason,
+            "not in this build: slot w of dtype int16, which the IR's integer table has no row for"
+        );
+    }
 }

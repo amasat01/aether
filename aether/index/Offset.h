@@ -58,7 +58,6 @@
  */
 
 #include <cstddef>
-#include <cstdint>
 #include <type_traits>
 
 #include "aether/macros.h"
@@ -73,11 +72,12 @@ namespace aether {
 using offset_t = index_base_t;
 
 /** @brief Invariant: `offset_t` and `idx_t` are the same type — one
- *  switch (`AETHER_INDEX_T`, `aether/typedefs.h`) controls both. */
+ *  switch (`RAPTOR_ADDRESS_BITS`, read by `aether/typedefs.h`) controls both. */
 static_assert(std::is_same_v<offset_t, idx_t>, "offset_t must track idx_t/index_base_t (aether/typedefs.h)");
 
-/** @brief Largest element offset an `offset_t` can address; the `make_view` guard's bound. */
-inline constexpr std::size_t offset_max = static_cast<std::size_t>(UINT32_MAX);
+/** @brief Largest element offset an `offset_t` can address; the `make_view` guard's bound. Taken from the unsigned
+ *  type itself (all bits set), not from `<limits>`, which a runtime-compiled device text does not have. */
+inline constexpr std::size_t offset_max = static_cast<std::size_t>(static_cast<offset_t>(~offset_t{0}));
 
 /**
  * @brief `true` when `span` (an element count, computed wide) is addressable

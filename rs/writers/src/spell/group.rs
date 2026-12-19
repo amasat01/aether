@@ -1,16 +1,22 @@
 //! The spelling of what only a group has: the lane's place and size, and the scratch arrays with their elements. A scratch
 //! plane is local to one group; a value of rank above zero is held one array per component (structure of arrays), so the
 //! loop over the lanes of a phase reads and writes unit-stride arrays.
-use super::integers::{index_type, Text};
-use super::{binding_name, edged, element, ext, guarded, vocabulary};
+use super::{edged, element, ext, guarded, index_integer, vocabulary};
 use crate::kind::OpKind;
-use crate::refuse::{nib, Refusal};
+use aether_contract::names::{
+    binding_name, key_order_slot, key_starts_slot, scratch_slot, work_array,
+};
+use aether_contract::refuse::{nib, Refusal};
 
-/// The lane's place in its group, as an index value.
-pub const GROUP_RANK: &str = "static_cast<Int>(hawk_rank)";
+/// The lane's place in its group, as a value of the index dtype `dtype`.
+pub fn group_rank(dtype: &str) -> Result<String, Refusal> {
+    Ok(format!("static_cast<{}>(hawk_rank)", index_integer(dtype)?))
+}
 
-/// The number of lanes of the lane's group, as an index value.
-pub const GROUP_SIZE: &str = "static_cast<Int>(hawk_size)";
+/// The number of lanes of the lane's group, as a value of the index dtype `dtype`.
+pub fn group_size(dtype: &str) -> Result<String, Refusal> {
+    Ok(format!("static_cast<{}>(hawk_size)", index_integer(dtype)?))
+}
 
 /// The extent a scratch array is indexed against: the lanes of this group.
 pub const GROUP_EXTENT: &str = "static_cast<std::size_t>(hawk_size)";
@@ -102,12 +108,13 @@ pub fn scratch_array(name: &str, component: Option<usize>) -> String {
 }
 
 /// The C++ element type of a scratch scalar.
-pub(crate) fn scratch_type(dtype: &str) -> Result<&'static str, Refusal> {
+pub fn scratch_type(dtype: &str) -> Result<String, Refusal> {
     match dtype {
-        "f64" | "f32" => Ok("Real"),
-        "bool" => Ok("bool"),
-        other => index_type(Text::Unit, other)
-            .ok_or_else(|| nib(format!("a scratch of element type {other}"))),
+        "f64" | "f32" => Ok("Real".into()),
+        "bool" => Ok("bool".into()),
+        other => {
+            index_integer(other).map_err(|_| nib(format!("a scratch of element type {other}")))
+        }
     }
 }
 
@@ -126,23 +133,6 @@ pub fn scratch_declare(
             format!("{element} {array}[{bound}];")
         })
         .collect())
-}
-
-/// The name of the slot the runtime makes for the scratch plane `name` when the plane is held outside the unit's text.
-pub fn scratch_slot(name: &str) -> String {
-    format!("group_scratch_{name}")
-}
-
-/// The name of the slot the runtime makes for the order of the lanes of a launch by their keys, for a group by key: the lane at
-/// each place of the stable sort of the lanes by key (32-bit whole numbers).
-pub fn key_order_slot() -> String {
-    "group_key_order".to_string()
-}
-
-/// The name of the slot the runtime makes for the first place of each key's run in the order, for a group by key: one more place
-/// than the group has keys, the last being the number of lanes (32-bit whole numbers).
-pub fn key_starts_slot() -> String {
-    "group_key_starts".to_string()
 }
 
 /// The pointer a group by key reads the order of the lanes through.
@@ -194,7 +184,7 @@ pub fn scratch_slice(
     Ok((0..components)
         .map(|k| {
             let array = scratch_array(name, (!shape.is_empty()).then_some(k));
-            plane_slice(&array, element, &plane, (group, stride, k as i64 * bound))
+            plane_slice(&array, &element, &plane, (group, stride, k as i64 * bound))
         })
         .collect())
 }
@@ -219,12 +209,6 @@ pub enum Association {
     Tree,
     /// One by one in rank order.
     Lane,
-}
-
-/// The array that holds the operand of the group-wide reduce or scan node `node`, one element per lane of the group. The name is
-/// also the one of the work entry the unit's group record states for the array.
-pub fn work_array(node: u32) -> String {
-    format!("hawk_work_{node}")
 }
 
 /// The name the value of the group-wide reduce `node` is read under, after the reduction.
@@ -254,7 +238,7 @@ pub fn work_slice(node: u32, dtype: &str, (bound, group): (i64, &str)) -> Result
     let plane = binding_name("lookup", 0, &scratch_slot(&work_array(node)))?;
     Ok(plane_slice(
         &work_array(node),
-        scratch_type(dtype)?,
+        &scratch_type(dtype)?,
         &plane,
         (group, bound, 0),
     ))
@@ -279,7 +263,7 @@ fn fold(op: &str, dtype: &str, a: &str, b: &str) -> Result<String, Refusal> {
             };
             let row = vocabulary::row(kind, 2, vocabulary::ValueClass::Any)
                 .ok_or_else(|| nib(format!("a group reduce {op}")))?;
-            row.apply(&[a.to_string(), b.to_string()])?
+            row.apply(&[a.to_string(), b.to_string()], "")?
         }
         ("min", false) => format!("{a} < {b} ? {a} : {b}"),
         ("max", false) => format!("{a} > {b} ? {a} : {b}"),
@@ -451,12 +435,16 @@ mod tests {
         );
         assert_eq!(
             scratch_declare("v", "i32", &[3], 8).unwrap(),
-            vec!["Int scr_v_0[8];", "Int scr_v_1[8];", "Int scr_v_2[8];"]
+            vec![
+                "std::int32_t scr_v_0[8];",
+                "std::int32_t scr_v_1[8];",
+                "std::int32_t scr_v_2[8];"
+            ]
         );
     }
 
     /// Oracle: the view the runtime binds a scratch plane through. A scratch the runtime holds is read through a pointer into a
-    /// view of the plane, so its element type is the view's element type, of whatever width the unit's `Int` is.
+    /// view of the plane, so its element type is the view's element type, the one spelling of its dtype.
     #[test]
     fn a_scratch_element_is_the_element_of_the_view_that_holds_it() {
         for dtype in ["f64", "f32", "i32", "i64", "bool"] {
@@ -495,7 +483,7 @@ mod tests {
         assert_eq!(planed.len(), 3);
         assert_eq!(
             planed[2],
-            "Int* __restrict scr_v_2 = reinterpret_cast<Int*>(lut_group_scratch_v.data()) + (hawk_base / 8) * 24 + 16;"
+            "std::int32_t* __restrict scr_v_2 = reinterpret_cast<std::int32_t*>(lut_group_scratch_v.data()) + (hawk_base / 8) * 24 + 16;"
         );
     }
 

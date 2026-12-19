@@ -112,7 +112,7 @@ def ordered_refusal(directory: str, name: str, arguments: dict) -> str:
 
 def sample_values() -> list[str]:
     """samplePlace on ten samples: the oracle is `np.arange`, and the sample count."""
-    index, position, count = (np.zeros(SAMPLES, dtype=np.int64) for _ in range(3))
+    index, position, count = (np.zeros(SAMPLES, dtype=np.int32) for _ in range(3))
     raised("samples_driver", "samplePlace")(index=index, position=position, count=count)
     same = (np.array_equal(index, np.arange(SAMPLES)) and np.array_equal(position, np.arange(SAMPLES))
             and np.array_equal(count, np.full(SAMPLES, SAMPLES)))

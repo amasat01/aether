@@ -4,10 +4,13 @@
 //! are made through the door and the unit renders over the new canonical walk.
 use crate::body::values::literal_of;
 use crate::body::Class;
-use crate::ir::door::Scalar;
-use crate::ir::door::{self, rx_make_op_like, rx_rebuild, rx_substitute, RxCtx};
+use crate::ir::refused;
 use crate::kind::OpKind;
-use crate::refuse::{fault, Refusal};
+use aether_contract::refuse::{fault, Refusal};
+use raptor_door::decl::{rx_make_op_like, rx_rebuild, rx_substitute};
+use raptor_door::safe;
+use raptor_door::safe::RxCtxPtr;
+use safe::Scalar;
 use std::collections::HashMap;
 use std::ffi::c_int;
 
@@ -73,17 +76,17 @@ fn is_elementwise(kind: OpKind) -> bool {
 /// The rewrite of reads over element-wise values: the nodes made so far (by value and index).
 struct Pusher {
     /// The IR context the rewrite builds nodes in.
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     /// Nodes already rewritten, by (node, read) pair.
     memo: HashMap<(u32, u32), u32>,
 }
 
 /// Turns a door status code into the door's message when it is not OK.
-fn status(ctx: *mut RxCtx, code: c_int) -> Result<(), Refusal> {
+fn status(ctx: RxCtxPtr, code: c_int) -> Result<(), Refusal> {
     if code == 0 {
         Ok(())
     } else {
-        Err(door::failed(ctx, code))
+        Err(refused(safe::failed(ctx, code)))
     }
 }
 
@@ -106,7 +109,7 @@ impl Pusher {
         if OpKind::of_op(self.ctx, node)? != Some(OpKind::ComponentAt) {
             return Ok(false);
         }
-        let operands = door::operands(self.ctx, node)?;
+        let operands = safe::operands(self.ctx, node).map_err(refused)?;
         let plain = literal_of(self.ctx, node)? == Scalar::Absent;
         Ok(plain && operands.len() == 2 && self.is_elementwise_vector(operands[0])?)
     }
@@ -118,7 +121,7 @@ impl Pusher {
         let mut out = 0u32;
         let code = unsafe {
             rx_make_op_like(
-                self.ctx,
+                self.ctx.raw(),
                 kind.as_ptr(),
                 operands.as_ptr(),
                 operands.len(),
@@ -142,7 +145,7 @@ impl Pusher {
         }
         let made = if self.is_elementwise_vector(value)? {
             let mut parts = vec![];
-            for operand in door::operands(self.ctx, value)? {
+            for operand in safe::operands(self.ctx, value).map_err(refused)? {
                 parts.push(self.element(operand, index)?);
             }
             let kind = OpKind::of(self.ctx, value)?;
@@ -159,11 +162,12 @@ impl Pusher {
         for &sink in sinks {
             let class = Class::of(self.ctx, sink)?;
             let known = VALUE_SINKS.contains(&class.as_str())
-                || door::field_names(self.ctx, sink, "feathers")?
+                || safe::field_names(self.ctx, sink, "feathers")
+                    .map_err(refused)?
                     .unwrap_or_default()
                     .iter()
                     .any(|feather| feather == "elementwise_sink");
-            let operands = door::operands(self.ctx, sink)?.len();
+            let operands = safe::operands(self.ctx, sink).map_err(refused)?.len();
             if !known || !(operands == 1 || class == Class::AccumUpdate) {
                 return Ok(false);
             }
@@ -175,7 +179,7 @@ impl Pusher {
 /// The unit's sinks with every pushable read replaced, and the canonical walk over them (keeping
 /// the unit's slots); the walk and sinks come back unchanged when nothing is pushable.
 pub(crate) fn push_reads(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     walk: u32,
     sinks: &[u32],
 ) -> Result<(u32, Vec<u32>), Refusal> {
@@ -184,7 +188,7 @@ pub(crate) fn push_reads(
         memo: HashMap::new(),
     };
     let mut reads = vec![];
-    for node in door::walk_order(ctx, walk)? {
+    for node in safe::walk_order(ctx, walk).map_err(refused)? {
         if pusher.is_pushable(node)? {
             reads.push(node);
         }
@@ -194,17 +198,17 @@ pub(crate) fn push_reads(
     }
     let mut targets = vec![];
     for &read in &reads {
-        let operands = door::operands(ctx, read)?;
+        let operands = safe::operands(ctx, read).map_err(refused)?;
         targets.push(pusher.element(operands[0], operands[1])?);
     }
     let mut roots = vec![];
     for &sink in sinks {
-        roots.extend(door::operands(ctx, sink)?);
+        roots.extend(safe::operands(ctx, sink).map_err(refused)?);
     }
     let (mut done, mut count) = (vec![0u32; roots.len()], 0usize);
     let code = unsafe {
         rx_substitute(
-            ctx,
+            ctx.raw(),
             roots.as_ptr(),
             roots.len(),
             reads.as_ptr(),
@@ -218,16 +222,19 @@ pub(crate) fn push_reads(
     status(ctx, code)?;
     let (mut rebuilt, mut at) = (vec![], 0usize);
     for &sink in sinks {
-        let width = door::operands(ctx, sink)?.len();
+        let width = safe::operands(ctx, sink).map_err(refused)?.len();
         let part = &done[at..at + width];
         at += width;
         let mut out = sink;
         if part != &roots[at - width..at] {
             status(ctx, unsafe {
-                rx_rebuild(ctx, sink, part.as_ptr(), part.len(), &mut out)
+                rx_rebuild(ctx.raw(), sink, part.as_ptr(), part.len(), &mut out)
             })?;
         }
         rebuilt.push(out);
     }
-    Ok((door::canonical_over(ctx, &rebuilt, walk)?, rebuilt))
+    Ok((
+        safe::canonical_like(ctx, &rebuilt, walk).map_err(refused)?,
+        rebuilt,
+    ))
 }

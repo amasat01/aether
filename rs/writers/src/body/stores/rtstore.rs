@@ -2,10 +2,11 @@
 use crate::body::values::{literal_of, text_field};
 use crate::body::Class;
 use crate::body::{linalg, Frame, Out};
-use crate::ir::door;
-use crate::ir::door::Scalar;
-use crate::refuse::{nib, Refusal};
-use crate::spell::binding_name;
+use crate::ir::refused;
+use aether_contract::names::binding_name;
+use aether_contract::refuse::{nib, Refusal};
+use raptor_door::safe;
+use safe::Scalar;
 
 /// A component read at runtime indices, one per axis of the value: `plane[i].at(k)` straight from the view of a
 /// read-only input row of rank one, else
@@ -99,10 +100,13 @@ fn stored_inside_a_loop(f: &Frame, name: &str) -> Result<bool, Refusal> {
         .map(|n| n.h)
         .collect();
     for h in crate::ir::analysis::loops_flat(f.ctx(), &loops)? {
-        if !door::class_is(f.ctx(), h, "Loop")? {
+        if !safe::class_is(f.ctx(), h, "Loop").map_err(refused)? {
             continue;
         }
-        for sink in door::field_refs(f.ctx(), h, "body_sinks")?.unwrap_or_default() {
+        for sink in safe::field_nodes(f.ctx(), h, "body_sinks")
+            .map_err(refused)?
+            .unwrap_or_default()
+        {
             if text_field(f.ctx(), sink, "role")? == "mutable"
                 && text_field(f.ctx(), sink, "name")? == name
             {

@@ -5,8 +5,8 @@
 //! This file is the frame (the contract, the node table, fan-out, naming, the dispatch over node
 //! classes); each class of node has its own file.
 pub(crate) mod dispatch;
-pub(crate) mod frame;
-pub(crate) mod function;
+pub mod frame;
+pub mod function;
 mod linalg;
 pub(crate) mod loops;
 mod ops;
@@ -17,19 +17,24 @@ pub mod stores;
 mod team;
 mod values;
 
-use crate::contract::types::{Form, Guard, SinkPolicy, Unit};
-use crate::ir::door::{self, RxCtx};
+use crate::ir::refused;
+use crate::unit::arm::ArmView;
+
+use raptor_door::safe::RxCtxPtr;
+
 pub(crate) use crate::kind::OpKind;
-use crate::refuse::{fault, nib, Refusal};
-use crate::spell::binding_name;
-pub(crate) use frame::buffer::{Buffer, Mark};
-pub(crate) use frame::class::Class;
+use aether_contract::names::binding_name;
+use aether_contract::refuse::{fault, nib, Refusal};
+use aether_contract::types::{Form, Guard, SinkPolicy, Unit};
+pub use frame::buffer::{Buffer, Mark};
+pub use frame::class::Class;
 use frame::disp::ScopeKind;
 use frame::namer::{Name, NameKind, Namer};
 use frame::table::Disp;
 pub(crate) use frame::table::Span;
 use frame::table::{Positions, Table};
-pub(crate) use values::component_index;
+use raptor_door::safe;
+pub use values::component_index;
 
 /// The type of a node: its element type name and its shape.
 #[derive(Clone)]
@@ -42,19 +47,20 @@ pub struct Ty {
 
 /// The canonical position of a node in the walk; a node inside a loop body has none, which is
 /// refused by name.
-fn walk_position(ctx: *mut RxCtx, walk: u32, h: u32) -> Result<usize, Refusal> {
-    door::position(ctx, walk, h).map_err(|e| {
-        if door::in_loop_body(ctx, walk, h).unwrap_or(false) {
+fn walk_position(ctx: RxCtxPtr, walk: u32, h: u32) -> Result<usize, Refusal> {
+    let position = safe::walk_position(ctx, walk, h).map_err(|e| {
+        if safe::in_loop_body(ctx, walk, h).unwrap_or(false) {
             nib("an operand inside a loop body")
         } else {
-            e
+            refused(e)
         }
-    })
+    })?;
+    Ok(position as usize)
 }
 
 /// The type of a node, as the door's typed reader answers it.
-pub(crate) fn ty_of(ctx: *mut RxCtx, h: u32) -> Result<Ty, Refusal> {
-    let t = door::ttype_of(ctx, h)?;
+pub fn ty_of(ctx: RxCtxPtr, h: u32) -> Result<Ty, Refusal> {
+    let t = safe::ttype_of(ctx, h).map_err(refused)?;
     Ok(Ty {
         dtype: t.dtype,
         shape: t.shape.iter().map(|&d| d as usize).collect(),
@@ -62,12 +68,12 @@ pub(crate) fn ty_of(ctx: *mut RxCtx, h: u32) -> Result<Ty, Refusal> {
 }
 
 /// The text a node's field holds, without quotes; empty when the field holds nothing.
-pub(crate) fn field_text(ctx: *mut RxCtx, h: u32, f: &str) -> Result<String, Refusal> {
-    Ok(door::field_text(ctx, h, f)?.unwrap_or_default())
+pub(crate) fn field_text(ctx: RxCtxPtr, h: u32, f: &str) -> Result<String, Refusal> {
+    Ok(crate::ir::spelled_text(ctx, h, f)?.unwrap_or_default())
 }
 
 /// The kind of a node of class `class`: read for an operation, none for any other class.
-pub(crate) fn kind_of(ctx: *mut RxCtx, h: u32, class: &Class) -> Result<Option<OpKind>, Refusal> {
+pub(crate) fn kind_of(ctx: RxCtxPtr, h: u32, class: &Class) -> Result<Option<OpKind>, Refusal> {
     (*class == Class::Op)
         .then(|| OpKind::of(ctx, h))
         .transpose()
@@ -201,6 +207,8 @@ pub struct Frame<'e> {
     pub pointer_outputs: Vec<String>,
     /// Whether the walk is a function's: its one sink is the returned value, written as `return <value>;`.
     pub returns: bool,
+    /// The arm the unit is written for, as the core reads it.
+    arm: ArmView,
     /// The banded `sincos` pairs bound so far, by the position of the shared operand: the names of the sine and the cosine.
     sincos: Vec<(usize, String, String)>,
 }
@@ -233,6 +241,10 @@ impl<'e> Frame<'e> {
 }
 
 impl Frame<'_> {
+    /// The arm the unit is written for.
+    pub fn arm(&self) -> ArmView {
+        self.arm
+    }
     /// The text a node's field holds, without quotes; empty when the field holds nothing.
     pub fn field_text(&self, h: u32, f: &str) -> Result<String, Refusal> {
         field_text(self.ctx(), h, f)
@@ -436,6 +448,7 @@ pub(crate) fn name_value(
         let held = f.fanout(p) >= 2 && !leaf_valued;
         let raw = f.flows_raw(p, &f.sink_values()?);
         f.declare(name.clone(), &ty.dtype, &ty.shape, &text, held, raw)?;
+        f.mark_written(p);
         f.set_text(p, name.text);
     } else {
         f.set_text(p, text)
@@ -457,11 +470,11 @@ pub(crate) fn node_out(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
         Class::Leaf => values::leaf(f, p)?,
         Class::At => values::at(f, p)?,
         Class::AxisExtent => values::axis_extent(f, p)?,
-        Class::SampleIndex => values::sample_index()?,
-        Class::SamplePosition => values::sample_position(f)?,
+        Class::SampleIndex => values::sample_index(f, p)?,
+        Class::SamplePosition => values::sample_position(f, p)?,
         Class::Select => values::select(f, p)?,
-        Class::GroupRank => scratch::rank(),
-        Class::GroupSize => scratch::size(),
+        Class::GroupRank => scratch::rank(f, p)?,
+        Class::GroupSize => scratch::size(f, p)?,
         Class::GroupReduce | Class::GroupScan => scratch::combined(f, p),
         // a scratch plane is a name for its arrays; only the reads and stores of it write text
         Class::Scratch => {
@@ -496,22 +509,24 @@ pub(crate) fn node_out(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
 /// The body of the unit: one statement per line, each led by `indent`. The walk handle `u32::MAX`
 /// stands for a record with no walk.
 pub fn render_body(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
+    arm: ArmView,
     indent: &str,
 ) -> Result<String, Refusal> {
-    Ok(render_body_with_needs(ctx, walk, unit, indent)?.text)
+    Ok(render_body_with_needs(ctx, walk, unit, arm, indent)?.text)
 }
 
 /// `render_body` with the needs recorded while its text was written.
 pub fn render_body_with_needs(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
+    arm: ArmView,
     indent: &str,
 ) -> Result<frame::needs::Rendered, Refusal> {
-    let frame = render::render_frame_over(ctx, walk, unit, indent, &[], None, None)?.0;
+    let frame = render::render_frame_over(ctx, walk, (unit, arm), indent, &[], None, None)?.0;
     Ok(frame::needs::Rendered {
         text: frame.buf.lines.join("\n"),
         needs: frame.recorded_needs(),
@@ -523,27 +538,29 @@ pub fn render_body_with_needs(
 /// body, a single step), whose sinks are not the contract's: a box or a single step in the
 /// contract is not refused here.
 pub fn render_body_over(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
+    arm: ArmView,
     indent: &str,
     sinks: &[u32],
 ) -> Result<String, Refusal> {
-    Ok(render_body_over_with_needs(ctx, walk, unit, indent, sinks)?.text)
+    Ok(render_body_over_with_needs(ctx, walk, unit, arm, indent, sinks)?.text)
 }
 
 /// `render_body_over` with the needs recorded while its text was written.
 pub fn render_body_over_with_needs(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
+    arm: ArmView,
     indent: &str,
     sinks: &[u32],
 ) -> Result<frame::needs::Rendered, Refusal> {
     let frame = render::render_frame_over(
         ctx,
         walk,
-        unit,
+        (unit, arm),
         indent,
         &[],
         None,
@@ -563,9 +580,10 @@ pub fn render_body_over_with_needs(
 /// The body of a function: a walk over its one result sink, written as statements ending in `return <value>;`, each led by
 /// `indent`.
 pub(crate) fn render_function_body(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
+    arm: ArmView,
     indent: &str,
     sink: u32,
 ) -> Result<frame::needs::Rendered, Refusal> {
@@ -573,7 +591,7 @@ pub(crate) fn render_function_body(
     let frame = render::render_frame_over(
         ctx,
         walk,
-        unit,
+        (unit, arm),
         indent,
         &[],
         None,
@@ -603,9 +621,10 @@ pub struct PhaseForm<'a> {
 /// The body of one phase of a group over the given sinks, over the walk of the whole group: it writes only what its sinks reach,
 /// for the interior lanes of the phase loop or for its edge lanes.
 pub fn render_phase_with_needs(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
+    arm: ArmView,
     indent: &str,
     sinks: &[u32],
     form: PhaseForm<'_>,
@@ -613,7 +632,7 @@ pub fn render_phase_with_needs(
     let frame = render::render_frame_over(
         ctx,
         walk,
-        unit,
+        (unit, arm),
         indent,
         &[],
         None,
@@ -633,14 +652,16 @@ pub fn render_phase_with_needs(
 /// One render of the body with a loop emitter: the walk hands each loop of `cut` to it, and at the end it gets the finished
 /// frame (its lines are the body) and the guard's condition.
 pub(crate) fn render_cut(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
+    arm: ArmView,
     indent: &str,
     cut: &[u32],
     emit: &mut dyn LoopEmitter,
 ) -> Result<(), Refusal> {
-    let (mut f, guard) = render::render_frame_over(ctx, walk, unit, indent, cut, Some(emit), None)?;
+    let (mut f, guard) =
+        render::render_frame_over(ctx, walk, (unit, arm), indent, cut, Some(emit), None)?;
     if let Some(emit) = f.loop_emitter.take() {
         emit.finish(&f, guard)?;
     }
@@ -664,13 +685,14 @@ fn guard_and_policy(unit: &Unit) -> (Vec<String>, Option<String>) {
 
 /// Whether the plain frame turns the block fold on: no segment, active set, box, team, two-path
 /// entry, sample sum, staged rows or mask.
-fn block_fold_of(ctx: *mut RxCtx, walk: u32, unit: &Unit, sums: bool) -> Result<bool, Refusal> {
+fn block_fold_of(ctx: RxCtxPtr, walk: u32, unit: &Unit, sums: bool) -> Result<bool, Refusal> {
     let keyed = unit.segment.is_some()
         || unit.active.is_some()
         || unit.thread_box.is_some()
         || unit.one_step.is_some()
         || unit.team.is_some();
-    let masked = door::walk_args(ctx, walk)?
+    let masked = safe::walk_args(ctx, walk)
+        .map_err(refused)?
         .iter()
         .any(|(role, _)| role == "terminated");
     Ok(!(keyed || sums || unit.rows > 1 || masked))

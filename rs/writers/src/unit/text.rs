@@ -276,8 +276,8 @@ template <class ViewT>
     // The finish epilogue's count (hawk.ir.nodes.FINISHED_PLANE): ONE
     // relaxed increment of a uint32 cell per NEWLY finished sample, at most N
     // over a whole run. Read only after the launch, in stream / team order.
-    auto* cell = const_cast<std::uint32_t*>(
-        reinterpret_cast<const std::uint32_t*>(counter.data()));
+    auto* cell = const_cast<@COUNT@*>(
+        reinterpret_cast<const @COUNT@*>(counter.data()));
 @ARM@
 }
 "####;

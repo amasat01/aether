@@ -4,10 +4,11 @@
 //! so do their declarations); a buffer scope puts both aside together.
 use super::namer::Name;
 use crate::body::{Class, Frame};
-use crate::contract::types::Scalar;
-use crate::ir::door;
-use crate::refuse::Refusal;
+use crate::ir::refused;
 use crate::spell;
+use aether_contract::refuse::Refusal;
+use aether_contract::types::Scalar;
+use raptor_door::safe;
 use std::collections::BTreeSet;
 
 /// One declaration the frame wrote: what it named, its C++ type, where it sits and what it holds.
@@ -182,7 +183,7 @@ impl Buffer {
 }
 
 /// The words of a text.
-pub(crate) fn tokens(text: &str) -> impl Iterator<Item = &str> {
+pub fn tokens(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
         .filter(|w| !w.is_empty())
 }
@@ -211,7 +212,7 @@ impl Frame<'_> {
     pub(crate) fn sink_values(&self) -> Result<Vec<u32>, Refusal> {
         let mut out = vec![];
         for &s in self.sinks() {
-            out.extend(door::operands(self.ctx(), s)?);
+            out.extend(safe::operands(self.ctx(), s).map_err(refused)?);
         }
         Ok(out)
     }

@@ -6,12 +6,14 @@ use super::stores::sinks::{component_of, flat_indices};
 use super::values::text_field;
 use super::{Class, Frame, OpKind, Out};
 use crate::body::values::literal_of;
-use crate::ir::door::{self, RxCtx, Scalar};
-use crate::refuse::{nib, Refusal};
+use crate::ir::refused;
 use crate::spell::group::{
-    reduce_value, scan_value, scratch_cell, scratch_read, work_store, Fold, GROUP_EXTENT,
-    GROUP_RANK, GROUP_SIZE,
+    group_rank, group_size, reduce_value, scan_value, scratch_cell, scratch_read, work_store, Fold,
+    GROUP_EXTENT,
 };
+use aether_contract::refuse::{nib, Refusal};
+use raptor_door::safe::RxCtxPtr;
+use raptor_door::safe::{self, Scalar};
 
 /// Where a scratch element is: the lane's place moved by a whole number, or a place that does not depend on the lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,7 +28,7 @@ pub(crate) enum Place {
 const RANK: &str = "hawk_rank";
 
 /// The place the index node `index` states, or the refusal that a place of another shape is not written.
-pub(crate) fn place_of(ctx: *mut RxCtx, index: u32, kernel: &str) -> Result<Place, Refusal> {
+pub(crate) fn place_of(ctx: RxCtxPtr, index: u32, kernel: &str) -> Result<Place, Refusal> {
     let refuse = || {
         nib(format!(
             "{kernel:?}: a scratch place that is not the group rank moved by a whole number"
@@ -40,7 +42,7 @@ pub(crate) fn place_of(ctx: *mut RxCtx, index: u32, kernel: &str) -> Result<Plac
         },
         Class::Op => {
             let kind = OpKind::of(ctx, index)?;
-            let ops = door::operands(ctx, index)?;
+            let ops = safe::operands(ctx, index).map_err(refused)?;
             let [a, b] = ops.as_slice() else {
                 return Err(refuse());
             };
@@ -69,13 +71,13 @@ fn index_text(place: Place) -> String {
 }
 
 /// The text of the lane's place in its group.
-pub(crate) fn rank() -> Out {
-    Out::Value(GROUP_RANK.to_string(), None)
+pub(crate) fn rank(f: &Frame, p: usize) -> Result<Out, Refusal> {
+    Ok(Out::Value(group_rank(&f.node(p).ty.dtype)?, None))
 }
 
 /// The text of the number of lanes of the lane's group.
-pub(crate) fn size() -> Out {
-    Out::Value(GROUP_SIZE.to_string(), None)
+pub(crate) fn size(f: &Frame, p: usize) -> Result<Out, Refusal> {
+    Ok(Out::Value(group_size(&f.node(p).ty.dtype)?, None))
 }
 
 /// A read of a scratch plane (an `At` over a scratch leaf), written for the interior lanes of a phase or for its edge lanes

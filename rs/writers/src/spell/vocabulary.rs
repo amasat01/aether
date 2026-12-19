@@ -3,7 +3,7 @@
 //! the writer spells from it and another module can read the same rows.
 use super::{int_plane, Helper};
 use crate::kind::OpKind;
-use crate::refuse::{nib, Refusal};
+use aether_contract::refuse::{nib, Refusal};
 
 /// How a row's operation is written in C++.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +16,9 @@ pub enum Spelling {
     Template(&'static str),
     /// `<helper>(args)`, the qualified helper name given (with its template arguments, if any).
     Helper(&'static str),
+    /// `<helper><T>(args)`, the qualified integer helper given, instantiated at the text's spelling `T` of the operation's own
+    /// integer type, so that operands of two index dtypes meet in one type.
+    Typed(&'static str),
     /// `(<operator>a)`, the operator text given.
     Prefix(&'static str),
     /// `aether::math::<function>(args)`, the function name given.
@@ -29,7 +32,7 @@ pub enum ValueClass {
     Any,
     /// An integer plane (`int32`, `uint32`), whose arithmetic wraps.
     IntegerPlane,
-    /// The wide integer scalar `Int` (`i32`, `i64`).
+    /// An index integer (`i32`, `i64`).
     WideInteger,
 }
 
@@ -38,7 +41,7 @@ impl ValueClass {
     pub fn of(dtype: &str) -> ValueClass {
         if int_plane(dtype) {
             ValueClass::IntegerPlane
-        } else if matches!(dtype, "i32" | "i64") {
+        } else if super::integers::row(dtype).is_some_and(|row| !row.plane) {
             ValueClass::WideInteger
         } else {
             ValueClass::Any
@@ -63,8 +66,9 @@ pub struct Row {
 
 impl Row {
     /// The C++ text of the operation over operand texts, one per operand of the row; the refusal
-    /// of a row that is not written.
-    pub fn apply(&self, args: &[String]) -> Result<String, Refusal> {
+    /// of a row that is not written. `integer` is the text's spelling of the operation's integer type, which only a `Typed` row
+    /// reads.
+    pub fn apply(&self, args: &[String], integer: &str) -> Result<String, Refusal> {
         Ok(match self.spelling {
             Spelling::Refused(what) => return Err(nib(what)),
             Spelling::Template(text) => {
@@ -73,6 +77,7 @@ impl Row {
                 })
             }
             Spelling::Helper(f) => format!("{f}({})", args.join(", ")),
+            Spelling::Typed(f) => format!("{f}<{integer}>({})", args.join(", ")),
             Spelling::Infix(op) => format!("({} {op} {})", args[0], args[1]),
             Spelling::Prefix(op) => format!("({op}{})", args[0]),
             Spelling::Call(f) => format!("aether::math::{f}({})", args.join(", ")),
@@ -124,6 +129,29 @@ const fn integer(kind: OpKind, arity: usize, class: ValueClass, name: &'static s
     }
 }
 
+/// A row for the integer helper `aether::integer::<name>` over `arity` operands of `class`, instantiated at the operation's own
+/// type: for a helper of one type parameter whose operands may be of two widths (a shift's count), which deduces no type.
+const fn typed_integer(kind: OpKind, arity: usize, class: ValueClass, name: &'static str) -> Row {
+    Row {
+        kind,
+        arity,
+        class,
+        spelling: Spelling::Typed(name),
+        helper: Some(Helper::Integers),
+    }
+}
+
+/// A row for the integer helper `aether::integer::<name>` over `arity` index integers, instantiated at the operation's own type.
+const fn index_integer(kind: OpKind, arity: usize, name: &'static str) -> Row {
+    Row {
+        kind,
+        arity,
+        class: ValueClass::WideInteger,
+        spelling: Spelling::Typed(name),
+        helper: Some(Helper::Integers),
+    }
+}
+
 /// A row for an operation this build refuses, with the text its refusal names.
 const fn refused(kind: OpKind, arity: usize, what: &'static str) -> Row {
     Row {
@@ -168,13 +196,13 @@ pub static VOCABULARY: &[Row] = &[
     integer(OpKind::Band, 2, ValueClass::Any, "aether::integer::bitAnd"),
     integer(OpKind::Bor, 2, ValueClass::Any, "aether::integer::bitOr"),
     integer(OpKind::Bxor, 2, ValueClass::Any, "aether::integer::bitXor"),
-    integer(
+    typed_integer(
         OpKind::Shl,
         2,
         ValueClass::Any,
         "aether::integer::shiftLeft",
     ),
-    integer(
+    typed_integer(
         OpKind::Shr,
         2,
         ValueClass::Any,
@@ -228,18 +256,14 @@ pub static VOCABULARY: &[Row] = &[
         ValueClass::IntegerPlane,
         "aether::integer::max",
     ),
-    integer(
-        OpKind::Min,
-        2,
-        ValueClass::WideInteger,
-        "aether::integer::min<Int>",
-    ),
-    integer(
-        OpKind::Max,
-        2,
-        ValueClass::WideInteger,
-        "aether::integer::max<Int>",
-    ),
+    index_integer(OpKind::Min, 2, "aether::integer::min"),
+    index_integer(OpKind::Max, 2, "aether::integer::max"),
+    // signed `+ - *` and negation of an index integer wrap at its width instead of overflowing
+    index_integer(OpKind::Add, 2, "aether::integer::add"),
+    index_integer(OpKind::Sub, 2, "aether::integer::sub"),
+    index_integer(OpKind::Mul, 2, "aether::integer::mul"),
+    index_integer(OpKind::Neg, 1, "aether::integer::neg"),
+    index_integer(OpKind::Abs, 1, "aether::integer::abs"),
     with_helper(
         OpKind::RandomUniform,
         2,
@@ -343,6 +367,19 @@ pub fn is_call(kind: OpKind) -> bool {
         .any(|r| r.kind == kind && matches!(r.spelling, Spelling::Call(_)))
 }
 
+/// The row the author text spells an operation by: the row of its class, except that an index integer's operation the language
+/// writes as an operator stays the operator. The author text is the form an author writes and the reader reads back; the
+/// library's `aether::Int` states how its operators behave, so the unit texts' wrapping helpers are not spelled there.
+pub fn author_row(kind: OpKind, arity: usize, class: ValueClass) -> Option<&'static Row> {
+    let own = row(kind, arity, class)?;
+    let operator = row(kind, arity, ValueClass::Any)
+        .filter(|any| matches!(any.spelling, Spelling::Infix(_) | Spelling::Prefix(_)));
+    match (own.spelling, operator) {
+        (Spelling::Typed(_), Some(any)) => Some(any),
+        _ => Some(own),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,6 +414,7 @@ mod tests {
         for r in VOCABULARY {
             let args = &args[..r.arity];
             let dtype = match r.class {
+                ValueClass::Any if matches!(r.spelling, Spelling::Typed(_)) => "i64",
                 ValueClass::Any => "f64",
                 ValueClass::IntegerPlane => "int32",
                 ValueClass::WideInteger => "i64",
@@ -395,12 +433,15 @@ mod tests {
                 Spelling::Template(t) => t.replace("{0}", "a").replace("{1}", "b"),
                 Spelling::Helper(f) if r.arity == 1 => format!("{f}(a)"),
                 Spelling::Helper(f) => format!("{f}(a, b)"),
+                Spelling::Typed(f) if r.arity == 1 => format!("{f}<std::int64_t>(a)"),
+                Spelling::Typed(f) => format!("{f}<std::int64_t>(a, b)"),
                 Spelling::Call(f) if r.arity == 1 => format!("aether::math::{f}(a)"),
                 Spelling::Call(f) if r.arity == 2 => format!("aether::math::{f}(a, b)"),
                 Spelling::Call(f) => format!("aether::math::{f}(a, b, c)"),
             };
             assert_eq!(spelled.unwrap(), expected, "{}", r.kind);
-            assert_eq!(r.apply(args).unwrap(), expected);
+            let integer = if dtype == "i64" { "std::int64_t" } else { "" };
+            assert_eq!(r.apply(args, integer).unwrap(), expected);
         }
     }
 }

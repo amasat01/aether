@@ -290,12 +290,14 @@ inline Int bitXor(const Int& a, const Int& b)
     return Int(trace::makeOp("bxor", { a.node(), b.node() }));
 }
 
-inline Int shiftLeft(const Int& a, const Int& b)
+template<>
+inline Int shiftLeft<Int>(Int a, Int b)
 {
     return Int(trace::makeOp("shl", { a.node(), b.node() }));
 }
 
-inline Int shiftRight(const Int& a, const Int& b)
+template<>
+inline Int shiftRight<Int>(Int a, Int b)
 {
     return Int(trace::makeOp("shr", { a.node(), b.node() }));
 }
@@ -315,6 +317,12 @@ template<>
 inline Int max<Int>(Int a, Int b)
 {
     return Int(trace::makeOp("max", { a.node(), b.node() }));
+}
+
+template<>
+inline Int abs<Int>(Int a)
+{
+    return Int(trace::makeOp("abs", { a.node() }));
 }
 } // namespace integer
 } // namespace aether

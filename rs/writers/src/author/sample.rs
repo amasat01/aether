@@ -6,9 +6,10 @@
 //! nodes are compared by identity, which the IR core's deduplication makes exact: anything that
 //! is not the expansion exactly is written as the reads and arithmetic it is.
 use super::graph::Graph;
-use crate::ir::door;
+use crate::ir::refused;
 use crate::kind::OpKind;
-use crate::refuse::Refusal;
+use aether_contract::refuse::Refusal;
+use raptor_door::safe;
 
 /// A read at a real coordinate: the plane, the coordinate, the filter and the edge rule.
 pub(super) struct Sampled {
@@ -55,11 +56,13 @@ fn is_number(g: &Graph, node: u32, value: f64) -> Result<bool, Refusal> {
     if g.class(node)? != "Const" {
         return Ok(false);
     }
-    Ok(match door::field_scalar(g.ctx, node, "literal")? {
-        door::Scalar::Int(v) => v as f64 == value,
-        door::Scalar::Real(v) => v == value,
-        _ => false,
-    })
+    Ok(
+        match safe::field_scalar(g.ctx, node, "literal").map_err(refused)? {
+            safe::Scalar::Int(v) => v as f64 == value,
+            safe::Scalar::Real(v) => v == value,
+            _ => false,
+        },
+    )
 }
 
 /// `whole(floor(x))`: the whole index an expansion reads at, with the node of `x` and of the floor.

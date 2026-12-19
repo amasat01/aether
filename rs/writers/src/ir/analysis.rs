@@ -2,8 +2,11 @@
 //! declared here and resolved
 //! when the final binary is linked; the arm ports none of them. Handles are those of the walk's
 //! context.
-use crate::ir::door::{CtxPtr, RxCtx, RX_OK, RX_TRUNC};
-use crate::refuse::{fault, nib, Refusal, RefusalKind};
+use crate::ir::refused;
+use aether_contract::refuse::{fault, nib, Refusal, RefusalKind};
+use raptor_door::decl::rx_ctx;
+use raptor_door::decl::{RX_OK, RX_TRUNC};
+use raptor_door::safe::{self, RxCtxPtr};
 use std::ffi::{c_char, c_int, CString};
 
 pub use super::runtime_names;
@@ -35,17 +38,17 @@ pub struct KeyRun {
 }
 
 /// The name a node carries, as plain text.
-fn name_of(ctx: *mut RxCtx, node: u32) -> Result<String, Refusal> {
-    let name = crate::ir::door::field_text(ctx, node, "name")?;
+fn name_of(ctx: RxCtxPtr, node: u32) -> Result<String, Refusal> {
+    let name = crate::ir::spelled_text(ctx, node, "name")?;
     name.ok_or_else(|| fault(format!("node {node} has no name")))
 }
 
 extern "C" {
     /// Whether the lanes of a tile may run side by side over the walk (`*out` is 0 or 1).
-    pub fn rw_cpu_lane_form_access(ctx: *mut RxCtx, walk: u32, out: *mut c_int) -> c_int;
+    pub fn rw_cpu_lane_form_access(ctx: *mut rx_ctx, walk: u32, out: *mut c_int) -> c_int;
     /// The top-level loops the host runs interchanged, in walk order.
     pub fn rw_cpu_interchanged_loops(
-        ctx: *mut RxCtx,
+        ctx: *mut rx_ctx,
         walk: u32,
         unroll_limit: i64,
         buf: *mut u32,
@@ -53,16 +56,16 @@ extern "C" {
         n: *mut usize,
     ) -> c_int;
     /// Whether the node is a call of a library function (`*out` is 0 or 1).
-    pub fn rw_cost_is_library_call(ctx: *mut RxCtx, node: u32, out: *mut c_int) -> c_int;
+    pub fn rw_cost_is_library_call(ctx: *mut rx_ctx, node: u32, out: *mut c_int) -> c_int;
     /// Whether the node is a linear-algebra node of any kind (`*out` is 0 or 1); which kinds branch
     /// per lane is the writer's.
-    pub fn rw_linalg_is_linalg(ctx: *mut RxCtx, node: u32, out: *mut c_int) -> c_int;
+    pub fn rw_linalg_is_linalg(ctx: *mut rx_ctx, node: u32, out: *mut c_int) -> c_int;
     /// Whether a dispatch node renders as a switch (`*out` is 0 or 1).
-    pub fn rw_dispatch_switch_form(ctx: *mut RxCtx, node: u32, out: *mut c_int) -> c_int;
+    pub fn rw_dispatch_switch_form(ctx: *mut rx_ctx, node: u32, out: *mut c_int) -> c_int;
     /// Whether the walk promotes the lookup plane of that name to a parameter cell (`*out` is 0 or
     /// 1).
     pub fn rw_ir_param_plane(
-        ctx: *mut RxCtx,
+        ctx: *mut rx_ctx,
         walk: u32,
         name: *const c_char,
         out: *mut c_int,
@@ -72,7 +75,7 @@ extern "C" {
     /// The key run of one keyed sink of the kernel with the given sinks: "none" or "<form> <width>
     /// <block 0|1>".
     fn rw_lanes_key_run_in_kernel(
-        ctx: *mut RxCtx,
+        ctx: *mut rx_ctx,
         sinks: *const u32,
         nsinks: usize,
         sink: u32,
@@ -82,24 +85,24 @@ extern "C" {
     ) -> c_int;
     /// Whether one trip of the loop is safe to run and discard for a stopped lane (`*out` is 0 or
     /// 1).
-    pub fn rw_loops_speculative_step(ctx: *mut RxCtx, lp: u32, out: *mut c_int) -> c_int;
+    pub fn rw_loops_speculative_step(ctx: *mut rx_ctx, lp: u32, out: *mut c_int) -> c_int;
     /// Whether the node places a value in a plane (`*out` is 0 or 1).
-    pub fn rw_wide_is_resident(ctx: *mut RxCtx, node: u32, out: *mut c_int) -> c_int;
+    pub fn rw_wide_is_resident(ctx: *mut rx_ctx, node: u32, out: *mut c_int) -> c_int;
     /// Whether the node names a scratch plane the runtime made (`*out` is 0 or 1).
-    pub fn rw_wide_is_tiled(ctx: *mut RxCtx, node: u32, out: *mut c_int) -> c_int;
+    pub fn rw_wide_is_tiled(ctx: *mut rx_ctx, node: u32, out: *mut c_int) -> c_int;
     /// Whether the node names a plane a placement writes (`*out` is 0 or 1).
-    pub fn rw_wide_is_scratch(ctx: *mut RxCtx, node: u32, out: *mut c_int) -> c_int;
+    pub fn rw_wide_is_scratch(ctx: *mut rx_ctx, node: u32, out: *mut c_int) -> c_int;
     /// Whether the node is the launch-start value of a vector mutable (`*out` is 0 or 1).
-    pub fn rw_wide_is_prior(ctx: *mut RxCtx, node: u32, out: *mut c_int) -> c_int;
+    pub fn rw_wide_is_prior(ctx: *mut rx_ctx, node: u32, out: *mut c_int) -> c_int;
     /// How element k of a rank-1 node is read: "proxy", "input", "parts", "splat", "elementwise" or
     /// "none".
-    pub fn rw_wide_element_kind(ctx: *mut RxCtx, node: u32, kind: *mut c_int) -> c_int;
+    pub fn rw_wide_element_kind(ctx: *mut rx_ctx, node: u32, kind: *mut c_int) -> c_int;
     /// Whether a vector is reads of one plane at lead.., base + start + k * step (`found` is 0 or 1).
-    pub fn rw_wide_gather(ctx: *mut RxCtx, node: u32, out: *mut GatherAnswer) -> c_int;
+    pub fn rw_wide_gather(ctx: *mut rx_ctx, node: u32, out: *mut GatherAnswer) -> c_int;
     /// The placements of the given nodes (loop bodies included) as lines `plane resident layout
     /// width`, by plane name.
     pub fn rw_wide_record(
-        ctx: *mut RxCtx,
+        ctx: *mut rx_ctx,
         order: *const u32,
         n: usize,
         rows: *mut PlaneRow,
@@ -109,7 +112,7 @@ extern "C" {
     /// Whether each node is proven equal over every aligned run of `warp` lanes (`flags` holds one
     /// int per node).
     pub fn rw_lanes_warp_uniform(
-        ctx: *mut RxCtx,
+        ctx: *mut rx_ctx,
         sinks: *const u32,
         nsinks: usize,
         warp: *const i64,
@@ -120,7 +123,7 @@ extern "C" {
     /// Whether the node is spelled as its runtime twin; `form` is "auto", "rolled" or "static"
     /// (`*out` is 0 or 1).
     pub fn rw_fold_rolled(
-        ctx: *mut RxCtx,
+        ctx: *mut rx_ctx,
         node: u32,
         fold_min: *const i64,
         form: *const c_char,
@@ -128,7 +131,7 @@ extern "C" {
     ) -> c_int;
     /// The nodes and everything inside their loop bodies, in order.
     pub fn rw_loops_flat(
-        ctx: *mut RxCtx,
+        ctx: *mut rx_ctx,
         nodes: *const u32,
         n: usize,
         buf: *mut u32,
@@ -138,7 +141,7 @@ extern "C" {
     /// The target of a compensated sink: a struct (found, own column) and its name by the caller-
     /// buffer protocol.
     fn rw_split_compensated_target(
-        ctx: *mut RxCtx,
+        ctx: *mut rx_ctx,
         sink_id: *const c_char,
         compensation: *const c_char,
         returned_slot: *const c_char,
@@ -156,7 +159,7 @@ extern "C" {
     /// context (which must declare
     /// the box_store kind). `buf` holds `nsinks * lanes` nodes.
     fn rw_box_boxed_sinks(
-        ctx: *mut RxCtx,
+        ctx: *mut rx_ctx,
         sinks: *const u32,
         nsinks: usize,
         axis: usize,
@@ -171,7 +174,7 @@ extern "C" {
     /// `*changed` is 0 when the sinks come back as given). `max_dim` is null when the target states
     /// none.
     fn rw_lstsq_lowered(
-        ctx: *mut RxCtx,
+        ctx: *mut rx_ctx,
         sinks: *const u32,
         nsinks: usize,
         max_dim: *const i64,
@@ -183,15 +186,15 @@ extern "C" {
 }
 
 /// The refusal a non-OK status stands for: the reason is the text the context holds.
-fn refusal(ctx: *mut RxCtx, what: &str, st: c_int) -> Refusal {
-    let mut refused = crate::ir::door::failed(ctx, st);
+fn refusal(ctx: RxCtxPtr, what: &str, st: c_int) -> Refusal {
+    let mut refused = refused(safe::failed(ctx, st));
     refused.reason = format!("analysis {what} refused ({st}): {}", refused.reason);
     refused
 }
 
 /// How a slot of this role crosses the launch boundary: "GRefMirror", "ScalarHandle" or "value".
 pub fn mirror_of(role: &str, _dtype: &str, rank: usize) -> Result<String, Refusal> {
-    runtime_names::mirror_of(role, rank).map(String::from)
+    aether_contract::names::mirror_of(role, rank).map(String::from)
 }
 
 /// The layout of `rw_compensated_target` in raptor_wings.h.
@@ -205,7 +208,7 @@ struct CompensatedTarget {
 
 /// The text a two-call text export answers (the length first, then the text), or the refusal.
 fn text(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     what: &str,
     call: impl Fn(*mut c_char, usize, *mut usize) -> c_int,
 ) -> Result<String, Refusal> {
@@ -227,7 +230,7 @@ fn text(
 }
 
 /// A yes-or-no answer of the analyses, or the refusal.
-fn flag(ctx: *mut RxCtx, what: &str, f: impl Fn(*mut c_int) -> c_int) -> Result<bool, Refusal> {
+fn flag(ctx: RxCtxPtr, what: &str, f: impl Fn(*mut c_int) -> c_int) -> Result<bool, Refusal> {
     let mut out: c_int = 0;
     let st = f(&mut out);
     if st == RX_OK {
@@ -239,7 +242,7 @@ fn flag(ctx: *mut RxCtx, what: &str, f: impl Fn(*mut c_int) -> c_int) -> Result<
 
 /// A list answer of the analyses, or the refusal.
 fn list<T: Copy + Default>(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     what: &str,
     f: impl Fn(*mut T, usize, *mut usize) -> c_int,
 ) -> Result<Vec<T>, Refusal> {
@@ -261,72 +264,62 @@ fn list<T: Copy + Default>(
 }
 
 /// Whether the walk is written in lane form.
-pub fn lane_form_access(ctx: impl Into<CtxPtr>, walk: u32) -> Result<bool, Refusal> {
-    let ctx = ctx.into().raw();
+pub fn lane_form_access(ctx: RxCtxPtr, walk: u32) -> Result<bool, Refusal> {
     flag(ctx, "lane_form_access", |o| unsafe {
-        rw_cpu_lane_form_access(ctx, walk, o)
+        rw_cpu_lane_form_access(ctx.raw(), walk, o)
     })
 }
 /// The top-level loops the host runs interchanged.
-pub fn interchanged_loops(ctx: impl Into<CtxPtr>, walk: u32) -> Result<Vec<u32>, Refusal> {
-    let ctx = ctx.into().raw();
+pub fn interchanged_loops(ctx: RxCtxPtr, walk: u32) -> Result<Vec<u32>, Refusal> {
     list(ctx, "interchanged_loops", |b, c, n| unsafe {
-        rw_cpu_interchanged_loops(ctx, walk, runtime_names::UNROLL_LIMIT, b, c, n)
+        rw_cpu_interchanged_loops(ctx.raw(), walk, runtime_names::UNROLL_LIMIT, b, c, n)
     })
 }
 /// The whole kernel's nodes and everything inside their loop bodies, in order.
-pub fn kernel_nodes(ctx: impl Into<CtxPtr>, walk: u32) -> Result<Vec<u32>, Refusal> {
-    let ctx = ctx.into().raw();
-    loops_flat(ctx, &crate::ir::door::walk_order(ctx, walk)?)
+pub fn kernel_nodes(ctx: RxCtxPtr, walk: u32) -> Result<Vec<u32>, Refusal> {
+    loops_flat(ctx, &safe::walk_order(ctx, walk).map_err(refused)?)
 }
 /// Whether the node is a call into the math library.
-pub fn is_library_call(ctx: impl Into<CtxPtr>, node: u32) -> Result<bool, Refusal> {
-    let ctx = ctx.into().raw();
+pub fn is_library_call(ctx: RxCtxPtr, node: u32) -> Result<bool, Refusal> {
     flag(ctx, "is_library_call", |o| unsafe {
-        rw_cost_is_library_call(ctx, node, o)
+        rw_cost_is_library_call(ctx.raw(), node, o)
     })
 }
 /// Whether the loop's step is speculative.
-pub fn speculative_step(ctx: impl Into<CtxPtr>, lp: u32) -> Result<bool, Refusal> {
-    let ctx = ctx.into().raw();
+pub fn speculative_step(ctx: RxCtxPtr, lp: u32) -> Result<bool, Refusal> {
     flag(ctx, "speculative_step", |o| unsafe {
-        rw_loops_speculative_step(ctx, lp, o)
+        rw_loops_speculative_step(ctx.raw(), lp, o)
     })
 }
 /// Whether the node's value stays resident.
-pub fn is_resident(ctx: impl Into<CtxPtr>, node: u32) -> Result<bool, Refusal> {
-    let ctx = ctx.into().raw();
+pub fn is_resident(ctx: RxCtxPtr, node: u32) -> Result<bool, Refusal> {
     flag(ctx, "is_resident", |o| unsafe {
-        rw_wide_is_resident(ctx, node, o)
+        rw_wide_is_resident(ctx.raw(), node, o)
     })
 }
 /// Whether the node is tiled.
-pub fn is_tiled(ctx: impl Into<CtxPtr>, node: u32) -> Result<bool, Refusal> {
-    let ctx = ctx.into().raw();
+pub fn is_tiled(ctx: RxCtxPtr, node: u32) -> Result<bool, Refusal> {
     flag(ctx, "is_tiled", |o| unsafe {
-        rw_wide_is_tiled(ctx, node, o)
+        rw_wide_is_tiled(ctx.raw(), node, o)
     })
 }
 /// Whether the node is a scratch plane.
-pub fn is_scratch(ctx: impl Into<CtxPtr>, node: u32) -> Result<bool, Refusal> {
-    let ctx = ctx.into().raw();
+pub fn is_scratch(ctx: RxCtxPtr, node: u32) -> Result<bool, Refusal> {
     flag(ctx, "is_scratch", |o| unsafe {
-        rw_wide_is_scratch(ctx, node, o)
+        rw_wide_is_scratch(ctx.raw(), node, o)
     })
 }
 /// Whether the node is a prior read.
-pub fn is_prior(ctx: impl Into<CtxPtr>, node: u32) -> Result<bool, Refusal> {
-    let ctx = ctx.into().raw();
+pub fn is_prior(ctx: RxCtxPtr, node: u32) -> Result<bool, Refusal> {
     flag(ctx, "is_prior", |o| unsafe {
-        rw_wide_is_prior(ctx, node, o)
+        rw_wide_is_prior(ctx.raw(), node, o)
     })
 }
 /// How element k of a rank-1 node is read: "proxy", "input", "parts", "splat", "elementwise" or
 /// "none".
-pub fn element_kind(ctx: impl Into<CtxPtr>, node: u32) -> Result<String, Refusal> {
-    let ctx = ctx.into().raw();
+pub fn element_kind(ctx: RxCtxPtr, node: u32) -> Result<String, Refusal> {
     let mut kind: c_int = 0;
-    let st = unsafe { rw_wide_element_kind(ctx, node, &mut kind) };
+    let st = unsafe { rw_wide_element_kind(ctx.raw(), node, &mut kind) };
     if st != RX_OK {
         return Err(refusal(ctx, "element_kind", st));
     }
@@ -335,13 +328,9 @@ pub fn element_kind(ctx: impl Into<CtxPtr>, node: u32) -> Result<String, Refusal
 }
 /// The width of each plane the placements of the given nodes (loop bodies included) write, by plane
 /// name.
-pub fn plane_widths(
-    ctx: impl Into<CtxPtr>,
-    nodes: &[u32],
-) -> Result<Vec<(String, usize)>, Refusal> {
-    let ctx = ctx.into().raw();
+pub fn plane_widths(ctx: RxCtxPtr, nodes: &[u32]) -> Result<Vec<(String, usize)>, Refusal> {
     let rows: Vec<PlaneRow> = list(ctx, "plane_widths", |b, c, n| unsafe {
-        rw_wide_record(ctx, nodes.as_ptr(), nodes.len(), b, c, n)
+        rw_wide_record(ctx.raw(), nodes.as_ptr(), nodes.len(), b, c, n)
     })?;
     rows.iter()
         .map(|row| Ok((name_of(ctx, row.plane)?, row.width as usize)))
@@ -351,17 +340,16 @@ pub fn plane_widths(
 /// Whether each of the nodes is proven equal over every aligned run of `warp` lanes of the kernel
 /// with these sinks.
 pub fn warp_uniform(
-    ctx: impl Into<CtxPtr>,
+    ctx: RxCtxPtr,
     sinks: &[u32],
     warp: Option<i64>,
     nodes: &[u32],
 ) -> Result<Vec<bool>, Refusal> {
-    let ctx = ctx.into().raw();
     let mut flags = vec![0 as c_int; nodes.len()];
     let run = warp.unwrap_or(0);
     let st = unsafe {
         rw_lanes_warp_uniform(
-            ctx,
+            ctx.raw(),
             sinks.as_ptr(),
             sinks.len(),
             if warp.is_some() {
@@ -382,16 +370,10 @@ pub fn warp_uniform(
 
 /// Whether a fold or product is spelled as its runtime twin under the form setting and the fold
 /// threshold.
-pub fn fold_rolled(
-    ctx: impl Into<CtxPtr>,
-    node: u32,
-    fold_min: i64,
-    form: &str,
-) -> Result<bool, Refusal> {
-    let ctx = ctx.into().raw();
+pub fn fold_rolled(ctx: RxCtxPtr, node: u32, fold_min: i64, form: &str) -> Result<bool, Refusal> {
     let form = CString::new(form).map_err(fault)?;
     flag(ctx, "fold_rolled", |o| unsafe {
-        rw_fold_rolled(ctx, node, &fold_min, form.as_ptr(), o)
+        rw_fold_rolled(ctx.raw(), node, &fold_min, form.as_ptr(), o)
     })
 }
 
@@ -433,10 +415,9 @@ pub struct Gather {
     pub clamped: bool,
 }
 /// The run of reads a vector is, when it is one.
-pub fn gather(ctx: impl Into<CtxPtr>, node: u32) -> Result<Option<Gather>, Refusal> {
-    let ctx = ctx.into().raw();
+pub fn gather(ctx: RxCtxPtr, node: u32) -> Result<Option<Gather>, Refusal> {
     let mut answer = GatherAnswer::default();
-    let st = unsafe { rw_wide_gather(ctx, node, &mut answer) };
+    let st = unsafe { rw_wide_gather(ctx.raw(), node, &mut answer) };
     if st != RX_OK {
         return Err(refusal(ctx, "gather", st));
     }
@@ -450,37 +431,33 @@ pub fn gather(ctx: impl Into<CtxPtr>, node: u32) -> Result<Option<Gather>, Refus
     }))
 }
 /// The nodes and everything inside their loop bodies, in order.
-pub fn loops_flat(ctx: impl Into<CtxPtr>, nodes: &[u32]) -> Result<Vec<u32>, Refusal> {
-    let ctx = ctx.into().raw();
+pub fn loops_flat(ctx: RxCtxPtr, nodes: &[u32]) -> Result<Vec<u32>, Refusal> {
     list(ctx, "loops_flat", |b, c, n| unsafe {
-        rw_loops_flat(ctx, nodes.as_ptr(), nodes.len(), b, c, n)
+        rw_loops_flat(ctx.raw(), nodes.as_ptr(), nodes.len(), b, c, n)
     })
 }
 /// Whether the node is a linear-algebra call.
-pub fn is_linalg(ctx: impl Into<CtxPtr>, node: u32) -> Result<bool, Refusal> {
-    let ctx = ctx.into().raw();
+pub fn is_linalg(ctx: RxCtxPtr, node: u32) -> Result<bool, Refusal> {
     flag(ctx, "is_linalg", |o| unsafe {
-        rw_linalg_is_linalg(ctx, node, o)
+        rw_linalg_is_linalg(ctx.raw(), node, o)
     })
 }
 /// Whether the node's switch is written as a switch.
-pub fn switch_form(ctx: impl Into<CtxPtr>, node: u32) -> Result<bool, Refusal> {
-    let ctx = ctx.into().raw();
+pub fn switch_form(ctx: RxCtxPtr, node: u32) -> Result<bool, Refusal> {
     flag(ctx, "switch_form", |o| unsafe {
-        rw_dispatch_switch_form(ctx, node, o)
+        rw_dispatch_switch_form(ctx.raw(), node, o)
     })
 }
 /// Whether the walk has a parameter plane of that name.
-pub fn param_plane(ctx: impl Into<CtxPtr>, walk: u32, name: &str) -> Result<bool, Refusal> {
-    let ctx = ctx.into().raw();
+pub fn param_plane(ctx: RxCtxPtr, walk: u32, name: &str) -> Result<bool, Refusal> {
     let n = CString::new(name).map_err(fault)?;
     flag(ctx, "param_plane", |o| unsafe {
-        rw_ir_param_plane(ctx, walk, n.as_ptr(), o)
+        rw_ir_param_plane(ctx.raw(), walk, n.as_ptr(), o)
     })
 }
 /// The companion pairs of the walk: (the correction plane, the plane it corrects), as the IR states them.
-pub fn companions(ctx: impl Into<CtxPtr>, walk: u32) -> Result<Vec<(String, String)>, Refusal> {
-    crate::ir::door::walk_accum_companions(ctx, walk)
+pub fn companions(ctx: RxCtxPtr, walk: u32) -> Result<Vec<(String, String)>, Refusal> {
+    super::companion_pairs(safe::walk_accum_companions(ctx, walk))
 }
 
 /// The correction plane of the compensated accumulate into `plane`, among the `pairs` the walk states: the plane the declaration
@@ -499,17 +476,16 @@ pub fn correction_plane(pairs: &[(String, String)], plane: &str) -> Result<Strin
 
 /// The key run of a sink: its form, or none when keys are not proven to run.
 pub fn key_run(
-    ctx: impl Into<CtxPtr>,
+    ctx: RxCtxPtr,
     sinks: &[u32],
     sink: u32,
     run_max: i64,
     block_run: i64,
 ) -> Result<Option<(String, u32, bool)>, Refusal> {
-    let ctx = ctx.into().raw();
     let mut run = KeyRun::default();
     let st = unsafe {
         rw_lanes_key_run_in_kernel(
-            ctx,
+            ctx.raw(),
             sinks.as_ptr(),
             sinks.len(),
             sink,
@@ -519,7 +495,7 @@ pub fn key_run(
         )
     };
     if st != RX_OK {
-        return Err(crate::refuse::nib("needs analysis lanes.key_run"));
+        return Err(aether_contract::refuse::nib("needs analysis lanes.key_run"));
     }
     let form = ["none", "proven", "sorted", "tested"]
         .get(run.form as usize)
@@ -537,13 +513,12 @@ pub fn key_run(
 /// `None` when there is
 /// none. Refuses (the door's message) when the outputs do not name exactly one target.
 pub fn compensated_target(
-    ctx: impl Into<CtxPtr>,
+    ctx: RxCtxPtr,
     compensation: &str,
     slot: Option<&str>,
     names: &[String],
     sinks: &[u32],
 ) -> Result<Option<(String, bool)>, Refusal> {
-    let ctx = ctx.into().raw();
     let (id, comp) = (
         CString::new("compensated").map_err(fault)?,
         CString::new(compensation).map_err(fault)?,
@@ -556,7 +531,7 @@ pub fn compensated_target(
     });
     let name = text(ctx, "compensated_target", |b, c, n| unsafe {
         rw_split_compensated_target(
-            ctx,
+            ctx.raw(),
             id.as_ptr(),
             comp.as_ptr(),
             slot_c.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
@@ -576,18 +551,17 @@ pub fn compensated_target(
 /// The sinks of a boxed entry for a box of `lanes` lanes along lane axis `axis`, `stride` flat
 /// lanes apart.
 pub fn boxed_sinks(
-    ctx: impl Into<CtxPtr>,
+    ctx: RxCtxPtr,
     sinks: &[u32],
     axis: usize,
     lanes: usize,
     stride: i64,
 ) -> Result<Vec<u32>, Refusal> {
-    let ctx = ctx.into().raw();
     let mut buf = vec![0u32; sinks.len() * lanes];
     let mut count = 0usize;
     let st = unsafe {
         rw_box_boxed_sinks(
-            ctx,
+            ctx.raw(),
             sinks.as_ptr(),
             sinks.len(),
             axis,
@@ -599,7 +573,7 @@ pub fn boxed_sinks(
         )
     };
     if st != RX_OK {
-        return Err(crate::ir::door::failed(ctx, st));
+        return Err(refused(safe::failed(ctx, st)));
     }
     buf.truncate(count);
     Ok(buf)
@@ -609,17 +583,16 @@ pub fn boxed_sinks(
 /// lower. `max_dim` is the
 /// target's largest dimension one lane factors alone.
 pub fn lowered_sinks(
-    ctx: impl Into<CtxPtr>,
+    ctx: RxCtxPtr,
     sinks: &[u32],
     max_dim: Option<i64>,
 ) -> Result<Option<Vec<u32>>, Refusal> {
-    let ctx = ctx.into().raw();
     let mut buf = vec![0u32; sinks.len()];
     let (mut count, mut changed) = (0usize, 0 as c_int);
     let limit = max_dim.unwrap_or(0);
     let st = unsafe {
         rw_lstsq_lowered(
-            ctx,
+            ctx.raw(),
             sinks.as_ptr(),
             sinks.len(),
             if max_dim.is_some() {
@@ -634,9 +607,9 @@ pub fn lowered_sinks(
         )
     };
     if st != RX_OK {
-        let reason = format!("least squares ({})", crate::ir::door::last_error(ctx));
-        return Err(match crate::ir::door::failed(ctx, st).kind {
-            RefusalKind::NotWritten => crate::refuse::nib(reason),
+        let reason = format!("least squares ({})", safe::last_error(ctx));
+        return Err(match refused(safe::failed(ctx, st)).kind {
+            RefusalKind::NotWritten => aether_contract::refuse::nib(reason),
             kind => Refusal { kind, reason },
         });
     }

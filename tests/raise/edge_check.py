@@ -51,7 +51,7 @@ def values_checks() -> list[str]:
     inside = RNG.integers(0, LENGTH, SIZE, dtype=np.int32)
     table = RNG.normal(size=LENGTH)
     clamped, wrapped, raw = (np.zeros(SIZE) for _ in range(3))
-    size = np.zeros(SIZE, dtype=np.int64)
+    size = np.zeros(SIZE, dtype=np.int32)
     common.raised(out, "tableEdges")(row, inside, table, clamped, wrapped, raw, size)   # planes written are the arrays given
     want_clamped, want_wrapped, want_raw, length = reference(row, inside, table)
     same = (np.array_equal(clamped, want_clamped) and np.array_equal(wrapped, want_wrapped)

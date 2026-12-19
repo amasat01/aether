@@ -1,19 +1,24 @@
 #!/bin/sh
 # The Rust legs of the gate. Usage: sh ci/gate_rs.sh [leg ...]   (no argument: every leg, in this order)
 #   fmt deps globals test clippy modules
-# The fmt, test and clippy legs examine the three crates of rs/ (writers, reader, raise) and print what each examined; deps, globals and
-# modules examine the writers alone.
+# The fmt, test and clippy legs examine the seven crates of rs/ (contract, the writer core, its three arms, reader, raise) and print what
+# each examined; deps examines the writer core and each arm, globals the core and the arms, modules the core alone.
 # RAPTOR_IR_LIB names the built raptor_ir static library (default: the sibling raptor checkout's release build).
 # The raise crate's tests run the real compiler: CXX names it (the test leg is RED without it) and RAPTOR_IR names the raptor checkout (default: the sibling).
+# The writers' tests build a host unit with CXX against HAWK_EAGLE_INCLUDE, the eagle checkout (default: the sibling).
 # Each leg prints what it examined and is RED when it examined nothing. The exit status is non-zero when any leg is red.
 cd "$(dirname "$0")/.." || exit 2
 JOBS=${JOBS:-2}
 CRATE=rs/writers
-CRATES="rs/writers rs/reader rs/raise"
+ARMS="rs/writer_host rs/writer_device rs/writer_c"
+CRATES="rs/contract rs/writers $ARMS rs/reader rs/raise"
 RAPTOR_IR_LIB=${RAPTOR_IR_LIB:-$(cd .. && pwd)/raptor/target/release/libraptor_ir.a}
 export RAPTOR_IR_LIB
 RAPTOR_IR=${RAPTOR_IR:-$(cd .. && pwd)/raptor}
 export RAPTOR_IR
+# the writers' tests build a generated host unit against eagle's plugin headers (default: the sibling checkout)
+HAWK_EAGLE_INCLUDE=${HAWK_EAGLE_INCLUDE:-$(cd .. && pwd)/eagle}
+export HAWK_EAGLE_INCLUDE
 out=$(mktemp "${TMPDIR:-/tmp}/gate_rs.XXXXXX")
 trap 'rm -f "$out" "$out".*' EXIT
 
@@ -26,19 +31,37 @@ leg_fmt() {
   done
 }
 
-# the crate names no raptor crate: its [dependencies] table is empty and no dependency table mentions raptor
+# The names of the entries of a manifest's table `table` ("dependencies" or "dev-dependencies"), sorted, one line.
+entries() {
+  awk -v want="[$2]" '/^\[/ { sec = $0; next } sec == want && $0 !~ /^(#|[ \t]*$)/ { sub(/[ \t]*=.*/, ""); print }' "$1" | sort | tr '\n' ' '
+}
+
+# The writer core depends on exactly the contract crate (`aether_contract`) and raptor's door crate (`raptor_door`), and its tests
+# on exactly the three arms; each arm depends on exactly the core, the contract crate and the door crate. No other crate is named.
 leg_deps() {
-  n=$(awk '/^\[/ { sec = $0 } sec ~ /dependencies\]$/ && $0 !~ /^(\[|#|[ \t]*$)/ { c++ } END { print c + 0 }' $CRATE/Cargo.toml)
-  r=$(awk '/^\[/ { sec = $0 } sec ~ /dependencies\]$/ && /raptor/ { c++ } END { print c + 0 }' $CRATE/Cargo.toml)
-  has=$(grep -c '^\[dependencies\]' $CRATE/Cargo.toml)
-  echo "examined: Cargo.toml with $has [dependencies] table, $n dependency entries, $r naming raptor"
-  need deps "$has" || return 1
-  [ "$n" -eq 0 ] && [ "$r" -eq 0 ] || { echo "RED: the dependency tables are not empty"; return 1; }
+  n=0
+  for want in "$CRATE|dependencies|aether_contract raptor_door " "$CRATE|dev-dependencies|writer_c writer_device writer_host " \
+    "rs/writer_host|dependencies|aether_contract aether_writers raptor_door " \
+    "rs/writer_device|dependencies|aether_contract aether_writers raptor_door " \
+    "rs/writer_c|dependencies|aether_contract aether_writers raptor_door "; do
+    crate=${want%%|*}; rest=${want#*|}; table=${rest%%|*}; names=${rest#*|}
+    got=$(entries $crate/Cargo.toml "$table")
+    n=$((n + 1))
+    echo "examined: [$table] of $crate: $got"
+    [ "$got" = "$names" ] || { echo "RED: [$table] of $crate names '$got', not '$names'"; return 1; }
+  done
+  # an arm's tests name only the core, with the fixtures it shares (feature `testing`)
+  for crate in $ARMS; do
+    other=$(entries $crate/Cargo.toml dev-dependencies)
+    [ -z "$other" ] || [ "$other" = "aether_writers " ] || { echo "RED: $crate has dev-dependencies: $other"; return 1; }
+  done
+  need deps "$n"
 }
 
 leg_globals() {
-  files=$(git ls-files $CRATE/src | grep '\.rs$'); n=$(echo "$files" | grep -c .)
-  echo "examined: $n rust files in $CRATE/src"; need globals "$n" || return 1
+  # shellcheck disable=SC2086
+  files=$(for crate in $CRATE $ARMS; do git ls-files $crate/src; done | grep '\.rs$'); n=$(echo "$files" | grep -c .)
+  echo "examined: $n rust files in the src of $CRATE $ARMS"; need globals "$n" || return 1
   # shellcheck disable=SC2086
   hits=$(grep -nE 'static +mut|thread_local!|OnceLock|LazyLock|OnceCell|lazy_static|static +[A-Za-z_0-9]+ *: *[A-Za-z_:]*(Mutex|RwLock|Atomic[A-Za-z0-9]*)' $files)
   [ -z "$hits" ] || { echo "$hits" | head -10; echo "RED: global mutable state: $(echo "$hits" | wc -l | tr -d ' ') site(s)"; return 1; }
@@ -65,10 +88,10 @@ leg_test() {
   done
 }
 
-# clippy with every warning denied: the writers, the reader and the raise crate
+# clippy with every warning denied: the contract, the writer core and its arms, the reader and the raise crate
 leg_clippy() {
   n=0
-  for run in "$CRATE|" "rs/reader|" "rs/raise|"; do
+  for run in "rs/contract|" "$CRATE|" "rs/writer_host|" "rs/writer_device|" "rs/writer_c|" "rs/reader|" "rs/raise|"; do
     crate=${run%%|*}; feats=${run#*|}
     (cd $crate && cargo clippy --release -j "$JOBS" --all-targets ${feats:+--features "$feats"} -- -D warnings) >"$out" 2>&1
     rc=$?
@@ -80,51 +103,43 @@ leg_clippy() {
 }
 
 # The edges between the crate's modules (see WRITERS_DESIGN.md section 1): one line per `crate::` path in code, as
-# "file line from to". `from` and `to` are top-level modules; `unit/host` and `unit/device` are their own modules, and the
-# contract's reader is told apart from its typed `types` (target `contract::<name>`).
+# "file line from to". `from` and `to` are top-level modules; `unit/arm` (the arm a unit is written for) is its own module.
 module_edges() {
   for f in $(git ls-files $CRATE/src | grep '\.rs$'); do
     rel=${f#$CRATE/src/}
     [ "$rel" = lib.rs ] && continue
     awk -v file="$rel" '
-      BEGIN { n = split(file, p, "/"); from = p[1]; sub(/\.rs$/, "", from)
-              if (from == "unit" && (p[2] == "host" || p[2] == "device")) from = "unit/" p[2] }
+      BEGIN { split(file, p, "/"); from = p[1]; sub(/\.rs$/, "", from); if (file == "unit/arm.rs") from = "unit/arm" }
       /^[ \t]*\/\// { next }
       { code = $0; sub(/\/\/.*/, "", code)
         while (match(code, /crate::[A-Za-z_0-9]+(::[A-Za-z_0-9]+)?/)) {
           path = substr(code, RSTART + 7, RLENGTH - 7); code = substr(code, RSTART + RLENGTH)
           split(path, q, "::"); to = q[1]
-          if (to == "contract") to = "contract::" q[2]
-          else if (to == "unit" && (q[2] == "host" || q[2] == "device")) to = "unit/" q[2]
+          if (to == "unit" && q[2] == "arm") to = "unit/arm"
           print file, NR, from, to } }' "$f"
   done
 }
 
-# whether `from` may use `to`: refuse and kind use nothing; contract, ir and spell use only refuse and kind; body uses the leaves (the
-# contract only through its typed `types`); lanes uses body and the leaves; unit uses all; unit/host and unit/device
-# never use each other. A module may always use itself, and unit/host and unit/device their parent.
+# whether `from` may use `to`: kind uses nothing; ir and spell use only kind; body uses the leaves and reads the arm (`unit/arm`); lanes uses
+# body, the arm and the leaves; unit and unit/arm use all. A module may always use itself.
 leg_modules() {
   module_edges >"$out.edges"
   n=$(grep -c . "$out.edges"); echo "examined: $n crate:: paths in $CRATE/src"
   need modules "$n" || return 1
   awk '{ c[$3 " -> " $4]++ } END { for (k in c) printf "  %-32s %d\n", k, c[k] }' "$out.edges" | sort
   awk '
-    function leaf(t) { return t == "refuse" || t == "kind" || t == "ir" || t == "spell" || t == "contract::types" }
-    function json(t) { return t ~ /^contract::(Contract|Json|json|wire)/ }
-    function ok(f, t,   top) { top = f; sub(/\/.*/, "", top)
-      if (f == t || (top == "unit" && t == "unit") ) return 1
-      if (f == "refuse" || f == "kind") return 0
-      if (f == "contract" || f == "ir" || f == "spell") return t == "refuse" || t == "kind"
-      if (json(t)) return top == "unit" && f == "unit"
-      if (f == "body") return leaf(t)
-      if (f == "lanes") return leaf(t) || t == "body"
-      if (f == "unit/host") return t != "unit/device"
-      if (f == "unit/device") return t != "unit/host"
+    function leaf(t) { return t == "kind" || t == "ir" || t == "spell" }
+    function ok(f, t) {
+      if (f == t) return 1
+      if (f == "kind") return 0
+      if (f == "ir" || f == "spell") return t == "kind"
+      if (f == "body") return leaf(t) || t == "unit/arm"
+      if (f == "lanes") return leaf(t) || t == "body" || t == "unit/arm"
       return 1 }
     { if (!ok($3, $4)) c[$1 ":" $3 ">" $4]++ }
     END { for (k in c) print k ":" c[k] }' "$out.edges" | sort >"$out.now"
   # a bare mention of the JSON reader below the unit entry is as bad as a path to it
-  for f in $(git ls-files $CRATE/src | grep '\.rs$' | grep -vE "/(contract/|unit/entry.rs|lib.rs)"); do
+  for f in $(git ls-files $CRATE/src | grep '\.rs$' | grep -vE "/(unit/entry.rs|door.rs|lib.rs)"); do
     grep -nE '\b(Json|Contract)\b' "$f" | grep -vE '^[0-9]+: *//' | sed -E "s|^([0-9]+):.*|${f#$CRATE/src/}:\1|" ; done >"$out.json"
   [ ! -s "$out.json" ] || { head -5 "$out.json"; echo "RED: the JSON reader is named below the unit entry"; return 1; }
   # the lane model and its entry points belong to lanes/: a file under body/ that names one of them knows the lanes

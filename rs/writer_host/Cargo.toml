@@ -1,0 +1,15 @@
+[package]
+name = "writer_host"
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+
+# The arm depends on the writer core, the contract the core reads and raptor's door crate only.
+[dependencies]
+aether_contract = { path = "../contract" }
+aether_writers = { path = "../writers" }
+raptor_door = { path = "../../../raptor/rs/door" }
+
+# The arm's tests read the fixtures they share with the core's.
+[dev-dependencies]
+aether_writers = { path = "../writers", features = ["testing"] }

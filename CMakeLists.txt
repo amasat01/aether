@@ -209,12 +209,18 @@ set(AETHER_FACTS_DIR "" CACHE PATH "Directory holding the raptor wing's generate
 if (NOT EXISTS "${AETHER_FACTS_DIR}/raptor_facts.h")
   message(FATAL_ERROR "set AETHER_FACTS_DIR to the directory holding the raptor wing's generated raptor_facts.h (got '${AETHER_FACTS_DIR}')")
 endif()
+# The IR contract's integer header (raptor_integers.h: the address type and RAPTOR_ADDRESS_BITS) is the other named
+# input: the directory that holds it, <raptor>/rs/core/include. aether's index family reads its address type there.
+set(AETHER_INTEGERS_DIR "" CACHE PATH "Directory holding the IR contract's raptor_integers.h")
+if (NOT EXISTS "${AETHER_INTEGERS_DIR}/raptor_integers.h")
+  message(FATAL_ERROR "set AETHER_INTEGERS_DIR to the directory holding the IR contract's raptor_integers.h (got '${AETHER_INTEGERS_DIR}')")
+endif()
 
 # Header only library
 set(AETHER_LIB aether)
 add_library(${AETHER_LIB} INTERFACE)
 add_library(${AETHER_LIB}::${AETHER_LIB} ALIAS ${AETHER_LIB})
-target_include_directories(${AETHER_LIB} INTERFACE $<BUILD_INTERFACE:${AETHER_FACTS_DIR}>)
+target_include_directories(${AETHER_LIB} INTERFACE $<BUILD_INTERFACE:${AETHER_FACTS_DIR}> $<BUILD_INTERFACE:${AETHER_INTEGERS_DIR}>)
 target_compile_options(${AETHER_LIB} INTERFACE
   "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include raptor_facts.h>"
   "$<$<COMPILE_LANGUAGE:CUDA>:SHELL:--pre-include raptor_facts.h>")
@@ -311,7 +317,7 @@ endif()
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/aether" DESTINATION "include")
 # The facts header this build was configured with goes with the headers: the installed target forces its include, so a
 # consumer of the installed package finds it in the package's own include directory and names no wing.
-install(FILES "${AETHER_FACTS_DIR}/raptor_facts.h" DESTINATION "include")
+install(FILES "${AETHER_FACTS_DIR}/raptor_facts.h" "${AETHER_INTEGERS_DIR}/raptor_integers.h" DESTINATION "include")
 # Configure targets to be exported (in this case just our header lib)
 install(TARGETS ${AETHER_LIB}
     EXPORT ${PROJECT_NAME}_Targets

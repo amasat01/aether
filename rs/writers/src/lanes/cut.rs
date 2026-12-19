@@ -12,9 +12,11 @@ use crate::body::loops::{
 };
 use crate::body::{Frame, LoopEmitter, Ty};
 use crate::ir::analysis::{is_resident, is_scratch, speculative_step};
-use crate::ir::door::{self, RxCtx};
-use crate::refuse::{nib, Refusal};
+use crate::ir::refused;
 use crate::spell::ident;
+use aether_contract::refuse::{nib, Refusal};
+use raptor_door::safe;
+use raptor_door::safe::RxCtxPtr;
 
 /// Refuses a loop the cut cannot write: one with a counter, a tape or sinks of its own.
 fn check_cut_loop(f: &Frame, lp: u32, pos: usize) -> Result<(), Refusal> {
@@ -22,7 +24,8 @@ fn check_cut_loop(f: &Frame, lp: u32, pos: usize) -> Result<(), Refusal> {
     if f.count_names().iter().any(|c| c.0 == pos) || f.tape_names().iter().any(|t| (t.0).0 == pos) {
         return Err(nib("a cut loop with a counter or a tape"));
     }
-    if !door::field_node_list(ctx, lp, "body_sinks")?
+    if !safe::field_node_list(ctx, lp, "body_sinks")
+        .map_err(refused)?
         .unwrap_or_default()
         .is_empty()
     {
@@ -33,7 +36,7 @@ fn check_cut_loop(f: &Frame, lp: u32, pos: usize) -> Result<(), Refusal> {
 
 /// Which carried slots live in a plane (no local of their own: the carry is the plane's proxy, written in place); refuses a
 /// planed carry under a head or middle break.
-fn planed_carries(ctx: *mut RxCtx, head: &LoopHead) -> Result<Vec<bool>, Refusal> {
+fn planed_carries(ctx: RxCtxPtr, head: &LoopHead) -> Result<Vec<bool>, Refusal> {
     // a carried slot that lives in a plane has no local of its own: the carry is the plane's proxy, written in place
     let mut planed = vec![];
     for &init in &head.inits {
@@ -74,7 +77,8 @@ fn cut_bounds(
     let (ctx, lp, start, step) = (f.ctx(), head.lp, head.start, head.step);
     let index = index.to_string();
     let mut bounds = None;
-    if let Some(&count) = door::field_node_list(ctx, lp, "count")?
+    if let Some(&count) = safe::field_node_list(ctx, lp, "count")
+        .map_err(refused)?
         .unwrap_or_default()
         .first()
     {
@@ -84,8 +88,13 @@ fn cut_bounds(
             int(f, lp, "stop")?,
             step,
             trip,
-            door::field_flag(f.ctx(), lp, "count_tail")?.unwrap_or(false),
-            Some(&f.arg(count)?),
+            Some((
+                &f.arg(count)?,
+                safe::field_flag(f.ctx(), lp, "count_tail")
+                    .map_err(refused)?
+                    .unwrap_or(false),
+            )),
+            &crate::body::loops::index_type(f, head)?,
         );
         let recorded = (header.itype, header.begin, header.cmp, header.end);
         bounds = Some(recorded);
@@ -304,7 +313,9 @@ fn push_cut(
     } else {
         t.flag.clone()
     };
-    let count_node = door::field_node_list(f.ctx(), head.lp, "count")?.unwrap_or_default();
+    let count_node = safe::field_node_list(f.ctx(), head.lp, "count")
+        .map_err(refused)?
+        .unwrap_or_default();
     let bounds_reads = match (&bounds, count_node.first()) {
         (Some(_), Some(&count)) => f.reads_of(count)?,
         _ => Default::default(),
@@ -314,6 +325,7 @@ fn push_cut(
         step: step_text,
         carries,
         index,
+        itype: crate::body::loops::index_type(f, head)?,
         start: head.start,
         by: head.step,
         trips: trip,
@@ -350,7 +362,7 @@ fn emit_cut(f: &mut Frame, cuts: &mut Vec<CutLoop>, lp: u32) -> Result<(), Refus
         .names
         .index(
             pos,
-            &ident(&door::text_field(f.ctx(), head.index_h, "name")?),
+            &ident(&safe::text_field(f.ctx(), head.index_h, "name").map_err(refused)?),
         )
         .text;
     let trip = int(f, lp, "trip")?;

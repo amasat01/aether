@@ -5,7 +5,7 @@
 //! To regenerate after a change of the table: `cargo test --test trace_overloads -- --ignored`.
 use aether_writers::kind::OpKind;
 use aether_writers::spell::vocabulary::{
-    Row, Spelling, ValueClass, VOCABULARY, WHOLE_SECOND_OPERAND,
+    author_row, Row, Spelling, ValueClass, VOCABULARY, WHOLE_SECOND_OPERAND,
 };
 use std::fmt::Write;
 
@@ -122,18 +122,17 @@ fn generated() -> String {
             // an integer-plane row spells the arithmetic of an int32 plane value; a traced `Int` is
             // the wide scalar, whose class has no such row
             Spelling::Helper(_) if row.class == ValueClass::IntegerPlane => continue,
-            Spelling::Helper(f) if f.starts_with("aether::integer::") => (
+            // a row the author text does not spell (it writes the operator instead) needs no overload
+            _ if author_row(row.kind, row.arity, row.class) != Some(row) => continue,
+            Spelling::Helper(f) | Spelling::Typed(f) if f.starts_with("aether::integer::") => (
                 "Int",
                 f["aether::integer::".len()..].to_string(),
                 &mut integer,
             ),
             _ => continue,
         };
-        // `min<Int>` names the library's template with its scalar given
-        let (name, specialization) = match text.strip_suffix("<Int>") {
-            Some(bare) => (bare.to_string(), true),
-            None => (text, false),
-        };
+        // a typed row (`min<Int>`) names the library's template with its scalar given
+        let (name, specialization) = (text, matches!(row.spelling, Spelling::Typed(_)));
         let signature = format!("{scalar} {name} {} {specialization}", row.arity);
         assert!(!seen.contains(&signature), "two rows spell {signature}");
         seen.push(signature);

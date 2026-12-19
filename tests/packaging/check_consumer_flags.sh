@@ -10,11 +10,12 @@
 # -Wextra, -Wpedantic and -Werror must be absent, the consumer's -march present exactly once, and the language standard,
 # the definitions and OpenMP present. Needs cmake and a C++23 compiler only.
 #
-# Usage: AETHER_FACTS_DIR=<dir holding raptor_facts.h> tests/packaging/check_consumer_flags.sh
+# Usage: AETHER_FACTS_DIR=<dir holding raptor_facts.h> AETHER_INTEGERS_DIR=<dir holding raptor_integers.h> tests/packaging/check_consumer_flags.sh
 # Override the two -march values with LIB_MARCH and CONSUMER_MARCH (the defaults suit arm64 and x86-64).
 set -eu -o pipefail
 
 : "${AETHER_FACTS_DIR:?set AETHER_FACTS_DIR to the directory holding raptor_facts.h}"
+: "${AETHER_INTEGERS_DIR:?set AETHER_INTEGERS_DIR to the directory holding raptor_integers.h}"
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 
 case "$(uname -m)" in
@@ -29,7 +30,7 @@ consumer_march=${CONSUMER_MARCH:-$default_consumer}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-cmake -S "$repo" -B "$work/lib" -DAETHER_CPP_MODE=ON -DAETHER_FACTS_DIR="$AETHER_FACTS_DIR" \
+cmake -S "$repo" -B "$work/lib" -DAETHER_CPP_MODE=ON -DAETHER_FACTS_DIR="$AETHER_FACTS_DIR" -DAETHER_INTEGERS_DIR="$AETHER_INTEGERS_DIR" \
     -DAETHER_MARCH="$lib_march" -DAETHER_WARN_AS_ERR=ON -DCMAKE_INSTALL_PREFIX="$work/prefix" > "$work/lib.log"
 cmake --install "$work/lib" > "$work/install.log"
 

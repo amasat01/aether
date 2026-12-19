@@ -6,7 +6,10 @@
 //! positions, the commit of the
 //! sinks and the guard's close. The steps run in this order; the text depends on it.
 use super::*;
-use crate::refuse::{nib, Refusal};
+use crate::ir::refused;
+use crate::unit::arm::ArmView;
+use aether_contract::refuse::{nib, Refusal};
+use raptor_door::safe::{self, RxCtxPtr};
 
 /// The node table of a walk before a frame owns it: nodes in walk order, the operand positions of
 /// each, how many readers each has, who they are and the clamped spans.
@@ -48,7 +51,7 @@ struct Plans {
 }
 
 /// The position of node `h` in the walk.
-fn at(ctx: *mut RxCtx, walk: u32, h: u32) -> Result<usize, Refusal> {
+fn at(ctx: RxCtxPtr, walk: u32, h: u32) -> Result<usize, Refusal> {
     walk_position(ctx, walk, h)
 }
 
@@ -66,9 +69,9 @@ pub(super) struct Given<'a> {
 /// `render_frame` over the given sinks when there are any (and then with no refusal of a box or a
 /// single step), else over the contract's own: the whole pipeline.
 pub(super) fn render_frame_over<'e>(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     walk: u32,
-    unit: &Unit,
+    (unit, arm): (&Unit, ArmView),
     indent: &str,
     cut: &[u32],
     emit: Option<&'e mut dyn LoopEmitter>,
@@ -99,6 +102,7 @@ pub(super) fn render_frame_over<'e>(
         ctx,
         walk,
         unit,
+        arm,
         cut,
         emit,
         (rows, outside, forced),
@@ -149,7 +153,7 @@ pub(super) fn render_frame_over<'e>(
 /// only what its own sinks read. A group-wide reduce or scan that is read, and not itself one of the sinks, is a value bound
 /// by the phase that evaluated it: what its operand reads belongs to that phase.
 fn reached_only(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     walk: u32,
     rows: &WalkRows,
     sinks: &[u32],
@@ -203,8 +207,8 @@ fn check_unit(
 }
 
 /// The walk's nodes with their operand positions, fan-out, readers and clamped spans.
-fn load_rows(ctx: *mut RxCtx, walk: u32) -> Result<WalkRows, Refusal> {
-    let order = door::walk_order(ctx, walk)?;
+fn load_rows(ctx: RxCtxPtr, walk: u32) -> Result<WalkRows, Refusal> {
+    let order = safe::walk_order(ctx, walk).map_err(refused)?;
     let mut nodes = Vec::with_capacity(order.len());
     for &h in &order {
         let class = Class::of(ctx, h)?;
@@ -213,7 +217,7 @@ fn load_rows(ctx: *mut RxCtx, walk: u32) -> Result<WalkRows, Refusal> {
             kind: crate::body::kind_of(ctx, h, &class)?,
             class,
             ty: crate::body::ty_of(ctx, h)?,
-            ops: door::operands(ctx, h)?,
+            ops: safe::operands(ctx, h).map_err(refused)?,
         })
     }
     let mut opp: Vec<Vec<usize>> = vec![];
@@ -245,7 +249,7 @@ fn load_rows(ctx: *mut RxCtx, walk: u32) -> Result<WalkRows, Refusal> {
 /// `terminated` role; the commit is
 /// skipped when any is set. Opens an `if` and indents the body when there is one.
 fn plan_guard(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     walk: u32,
     guard_names: &[String],
     indent: &str,
@@ -254,7 +258,7 @@ fn plan_guard(
     let mut head: Vec<String> = vec![];
     let mut bound_names = vec![];
     for m in guard_names {
-        if door::walk_binds(ctx, walk, "terminated", m)? {
+        if safe::walk_binds(ctx, walk, "terminated", m).map_err(refused)? {
             bound_names.push(m);
         }
     }
@@ -285,7 +289,7 @@ fn plan_guard(
 /// own conditions (see
 /// `block_fold_of`).
 fn block_fold_for(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
     nodes: &[Node],
@@ -299,7 +303,7 @@ fn block_fold_for(
 
 /// The correction planes of the compensated accumulates among the sinks.
 fn companion_planes(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     walk: u32,
     nodes: &[Node],
     sinks: &[u32],
@@ -308,7 +312,7 @@ fn companion_planes(
     let mut companions: Vec<String> = vec![];
     for &q in sinks {
         let n = &nodes[at(ctx, walk, q)?];
-        if n.class == Class::AccumUpdate && door::compensates(ctx, n.h)? {
+        if n.class == Class::AccumUpdate && safe::compensates(ctx, n.h).map_err(refused)? {
             companions.push(crate::ir::analysis::correction_plane(
                 &stated,
                 &field_text(ctx, n.h, "name")?,
@@ -320,7 +324,7 @@ fn companion_planes(
 
 /// The (role, name) of every leaf among the top-level nodes: the planes the body reads outside
 /// loop bodies.
-fn top_level_reads(ctx: *mut RxCtx, nodes: &[Node]) -> Result<Vec<(String, String)>, Refusal> {
+fn top_level_reads(ctx: RxCtxPtr, nodes: &[Node]) -> Result<Vec<(String, String)>, Refusal> {
     nodes
         .iter()
         .filter(|n| n.class == Class::Leaf)
@@ -333,7 +337,7 @@ fn top_level_reads(ctx: *mut RxCtx, nodes: &[Node]) -> Result<Vec<(String, Strin
 /// top level only: this is the first phase of the read list) reads the plane. Each is (position of
 /// the value, sink).
 fn early_stores(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     walk: u32,
     rows: &WalkRows,
     sinks: &[u32],
@@ -360,7 +364,7 @@ fn early_stores(
 
 /// The positions a loop reads from outside: each is named once, before the loop (a plane read
 /// through At excepted).
-fn forced_reads(ctx: *mut RxCtx, nodes: &[Node], opp: &[Vec<usize>]) -> Result<Vec<bool>, Refusal> {
+fn forced_reads(ctx: RxCtxPtr, nodes: &[Node], opp: &[Vec<usize>]) -> Result<Vec<bool>, Refusal> {
     let mut forced = vec![false; nodes.len()];
     for (u, n) in nodes.iter().enumerate() {
         if n.class != Class::Loop {
@@ -384,9 +388,10 @@ fn forced_reads(ctx: *mut RxCtx, nodes: &[Node], opp: &[Vec<usize>]) -> Result<V
 /// the guard and the unit's settings; no plan is in it yet.
 #[allow(clippy::too_many_arguments)]
 fn new_frame<'e>(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
+    arm: ArmView,
     cut: &[u32],
     emit: Option<&'e mut dyn LoopEmitter>,
     rows: (WalkRows, Vec<bool>, Vec<bool>),
@@ -426,13 +431,13 @@ fn new_frame<'e>(
         pointer_outputs: vec![],
         returns: false,
         compensated: None,
-        placed: unit.target == crate::contract::types::Target::Device
-            || (!cut.is_empty() && !one_trip),
+        placed: arm.facts.sample_per_thread || (!cut.is_empty() && !one_trip),
         absorbed: Default::default(),
         proxies: vec![],
         stores: Default::default(),
         mutable_carries: Default::default(),
         unit: unit.clone(),
+        arm,
     }
 }
 
@@ -447,10 +452,10 @@ fn add_loop_body_reads(f: &Frame, read: &mut Vec<(String, String)>) -> Result<()
     {
         let mut stack = vec![lp];
         while let Some(l) = stack.pop() {
-            for h in door::body_nodes(ctx, l)? {
-                if door::is_a(ctx, h, "leaf")? {
+            for h in safe::body_nodes(ctx, l).map_err(refused)? {
+                if safe::is_a(ctx, h, "leaf").map_err(refused)? {
                     read.push((field_text(ctx, h, "role")?, field_text(ctx, h, "name")?))
-                } else if door::is_a(ctx, h, "loop")? {
+                } else if safe::is_a(ctx, h, "loop").map_err(refused)? {
                     stack.push(h)
                 }
             }
@@ -517,7 +522,8 @@ fn emit_zero_lines(f: &mut Frame, plans: &mut Plans) {
     }
     for (target, width) in f.stores.accumulated.clone() {
         f.emit(format!(
-            "for (Int hk = 0; hk < {width}; ++hk) {target}[i].at(hk) = static_cast<Real>(0);"
+            "for ({} hk = 0; hk < {width}; ++hk) {target}[i].at(hk) = static_cast<Real>(0);",
+            crate::spell::counter_type()
         ))
     }
 }

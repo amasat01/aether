@@ -3,7 +3,7 @@
 //! scope are kept apart, appended after the table's, and dropped with the scope. `Pos` is what
 //! rendering records for one position. The fields are private: everything goes through methods.
 use crate::body::Node;
-use crate::ir::door::RxCtx;
+use raptor_door::safe::RxCtxPtr;
 use std::collections::BTreeSet;
 
 /// What a position is, decided once before it renders; the first rule that matches wins. (A
@@ -165,7 +165,7 @@ pub struct LoopNames {
 /// `Positions`.
 pub struct Table {
     /// The IR context the walk lives in.
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     /// The walk's handle.
     walk: u32,
     /// The rows and the per-position state.
@@ -180,7 +180,7 @@ pub struct Table {
 
 impl Table {
     /// The table of a walk from its context, handle, rows and sinks; no loop is indexed yet.
-    pub fn build(ctx: *mut RxCtx, walk: u32, rows: Positions, sinks: Vec<u32>) -> Self {
+    pub fn build(ctx: RxCtxPtr, walk: u32, rows: Positions, sinks: Vec<u32>) -> Self {
         Table {
             ctx,
             walk,
@@ -191,7 +191,7 @@ impl Table {
         }
     }
     /// The IR context.
-    pub fn ctx(&self) -> *mut RxCtx {
+    pub fn ctx(&self) -> RxCtxPtr {
         self.ctx
     }
     /// The walk's handle.
@@ -407,6 +407,12 @@ impl Positions {
     /// Records the helpers the spelled text of the node at `p` calls.
     pub fn hold_needs(&mut self, p: usize, used: &[crate::spell::Helper]) {
         self.pos[p].needs.record_spelled(used)
+    }
+
+    /// Marks the text of the node at `p` as written into the unit by its own declaration: the line stands whether or not a
+    /// later text reads the name, so the helpers the text calls count among the needs as a read text's do.
+    pub fn mark_written(&self, p: usize) {
+        self.pos[p].read.set(true);
     }
 
     /// The needs of the texts something has read, in position order.

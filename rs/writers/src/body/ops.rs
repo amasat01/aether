@@ -3,10 +3,11 @@ use super::{linalg, Frame, Node, Out, Span};
 use crate::body::frame::needs::Need;
 use crate::body::values::{component_index, literal_of, real_value, text_field};
 use crate::body::{Class, OpKind};
-use crate::ir::door::Scalar;
-use crate::ir::door::{self, RxCtx};
-use crate::refuse::{nib, Refusal};
 use crate::spell::{self};
+use aether_contract::refuse::{nib, Refusal};
+use raptor_door::safe;
+use raptor_door::safe::RxCtxPtr;
+use safe::Scalar;
 
 /// The text of the operation at position `p`: a statement bound ahead of the line (`Out::Bound`) or
 /// the expression that
@@ -255,7 +256,7 @@ fn scalar_text(
     let rank = f.node(p).rank();
     let dtype = f.node(p).ty.dtype.clone();
     if kind == OpKind::ClampIndex && rank == 0 {
-        return Ok(Some(clamp_index_text(f, p, args)));
+        return Ok(Some(clamp_index_text(f, p, args)?));
     }
     if kind == OpKind::Sign && rank == 0 && ranks == [0] {
         return Ok(Some(sign_text(f, &args[0])));
@@ -285,16 +286,20 @@ fn scalar_text(
 /// An index clamp of a scalar: the library call, or, where one range test of the group's span
 /// proves every read of the group
 /// in range, the plain read guarded by that test.
-fn clamp_index_text(f: &mut Frame, p: usize, args: &[String]) -> String {
+fn clamp_index_text(f: &mut Frame, p: usize, args: &[String]) -> Result<String, Refusal> {
     f.need(Need::Integers);
-    let held = format!("aether::integer::clampIndex<Int>({})", args.join(", "));
-    match f.span(p) {
+    let integer = crate::spell::index_integer(&f.node(p).ty.dtype)?;
+    let held = format!(
+        "aether::integer::clampIndex<{integer}>({})",
+        args.join(", ")
+    );
+    Ok(match f.span(p) {
         None => held,
         Some(Span { base, lo, hi }) => {
-            let b = format!("static_cast<Int>({})", f.text(base));
-            format!("(__builtin_expect(({b} >= static_cast<Int>({})) & ({b} < {} - static_cast<Int>({hi})), 1) ? {} : {held})", -lo, args[1], args[0])
+            let b = format!("static_cast<{integer}>({})", f.text(base));
+            format!("(__builtin_expect(({b} >= static_cast<{integer}>({})) & ({b} < {} - static_cast<{integer}>({hi})), 1) ? {} : {held})", -lo, args[1], args[0])
         }
-    }
+    })
 }
 
 /// The sign of a scalar: it maps NaN to itself (the argument is read twice, so it is held in a name
@@ -445,7 +450,7 @@ struct ClampGroup {
 /// or more per group: each maps to
 /// (base position, min c, max c) of its group, by its own position.
 pub fn clamp_spans(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     nodes: &[Node],
     opp: &[Vec<usize>],
 ) -> Result<Vec<Option<Span>>, Refusal> {
@@ -622,7 +627,7 @@ fn assembled(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
 /// Whether an operation (by handle) is a product or a fold the threshold and the form spell as its
 /// `aether::rt` twin.
 pub(super) fn is_rolled_handle(f: &Frame, h: u32) -> bool {
-    if !door::class_is(f.ctx(), h, "Op").unwrap_or(false) {
+    if !safe::class_is(f.ctx(), h, "Op").unwrap_or(false) {
         return false;
     }
     if !OpKind::of(f.ctx(), h).is_ok_and(|kind| {

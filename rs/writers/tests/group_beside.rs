@@ -4,17 +4,19 @@
 //!
 //! Runs only when RAPTOR_IR_LIB names the IR core's static library (see build.rs): the body is written from a built graph.
 #![cfg(raptor_ir_lib)]
-use aether_writers::contract::types::{Access, Dtype, Role, Slot, Unit, Walk};
-use aether_writers::door::{self, RxCtx};
+use aether_contract::refuse::RefusalKind;
+use aether_contract::types::{Access, Dtype, Role, Slot, Unit, Walk};
 use aether_writers::unit::group;
-use aether_writers::RefusalKind;
+use raptor_door::decl::rx_ctx;
+use raptor_door::safe;
+use raptor_door::safe::RxCtxPtr;
 use std::ffi::{c_char, CString};
 
 extern "C" {
-    fn rx_ctx_new() -> *mut RxCtx;
-    fn rx_ctx_free(ctx: *mut RxCtx);
+    fn rx_ctx_new() -> *mut rx_ctx;
+    fn rx_ctx_free(ctx: *mut rx_ctx);
     fn rx_make(
-        ctx: *mut RxCtx,
+        ctx: *mut rx_ctx,
         cls: *const c_char,
         dtype: *const c_char,
         shape: *const i64,
@@ -27,7 +29,7 @@ extern "C" {
         out: *mut u32,
     ) -> i32;
     fn rx_canonical(
-        ctx: *mut RxCtx,
+        ctx: *mut rx_ctx,
         sinks: *const u32,
         n: usize,
         declared_kt: *const c_char,
@@ -38,16 +40,16 @@ extern "C" {
 }
 
 /// A unit as the contract writes it (the host, 64-bit floats), written from its walk.
-const UNIT: &str = r#"{"v":1,"name":"k","target":"Host","scalar":"Float64","kind":{"guard":{"Masks":[]},"lanes":false,"sink":"Plain"},"form":"Plain","sinks":[],"segment":null,"thread_box":null,"planed_scratch":[],"rows":1,"team":null,"build":{"form":{"lazy_leaf_width":8,"rolled_fold_min":4,"uniform_run":2},"fold_form":"Auto","lanes":{"run_max":8,"tile":[4,64]},"cells_row":0,"blend":true,"warps":1},"machine":{"isa":"Arm64","vector_isa":"neon","exact_libm":true,"routed_pow":false,"caches":{"l1d_bytes":65536,"l2_bytes":4194304,"source":"probe"},"select_weight":{"float64":1.5}},"exports":{"Sizes":[1,2,3,4,5]},"literal_table":false}"#;
+const UNIT: &str = r#"{"v":2,"name":"k","scalar":"Float64","kind":{"guard":{"Masks":[]},"lanes":false,"sink":"Plain"},"form":"Plain","sinks":[],"segment":null,"thread_box":null,"planed_scratch":[],"rows":1,"team":null,"build":{"form":{"lazy_leaf_width":8,"rolled_fold_min":4,"uniform_run":2},"fold_form":"Auto","lanes":{"run_max":8,"tile":[4,64]},"cells_row":0,"blend":true,"warps":1},"machine":{"isa":"Arm64","vector_isa":"neon","exact_libm":true,"routed_pow":false,"caches":{"l1d_bytes":65536,"l2_bytes":4194304,"source":"probe"},"select_weight":{"float64":1.5}},"exports":{"Sizes":[1,2,3,4,5]},"literal_table":false}"#;
 
 /// A node of the class over the operands.
-fn make(c: *mut RxCtx, class: &str, dtype: &str, ops: &[u32], fields: &str) -> u32 {
+fn make(c: RxCtxPtr, class: &str, dtype: &str, ops: &[u32], fields: &str) -> u32 {
     let (class, dtype) = (CString::new(class).unwrap(), CString::new(dtype).unwrap());
     let mut out = u32::MAX;
     // SAFETY: `c` is a live context and every pointer is valid for the length given beside it.
     let status = unsafe {
         rx_make(
-            c,
+            c.raw(),
             class.as_ptr(),
             dtype.as_ptr(),
             [].as_ptr(),
@@ -60,12 +62,12 @@ fn make(c: *mut RxCtx, class: &str, dtype: &str, ops: &[u32], fields: &str) -> u
             &mut out,
         )
     };
-    assert_eq!(status, 0, "{}", door::last_error(c));
+    assert_eq!(status, 0, "{}", safe::last_error(c));
     out
 }
 
 /// A plane leaf the unit reads: `role` is its role in the walk, `name` its name.
-fn plane(c: *mut RxCtx, role: &str, name: &str) -> u32 {
+fn plane(c: RxCtxPtr, role: &str, name: &str) -> u32 {
     let fields = format!(
         "(('kind', 'vocab_read'), ('role', '{role}'), ('name', '{name}'), ('quantity', None), ('wire_index', 0), ('sorted', False), ('axes', ()))"
     );
@@ -83,9 +85,9 @@ enum Beside {
 
 /// The refusal of the host writer for a count group of 8 lanes that stores `y = t[rank]` (after filling `t` from `x`) beside
 /// which the sinks of `beside` stand.
-fn refusal_of(beside: Beside) -> aether_writers::Refusal {
+fn refusal_of(beside: Beside) -> aether_contract::refuse::Refusal {
     // SAFETY: the context is made here, used only through the calls below and freed at the end.
-    let c = unsafe { rx_ctx_new() };
+    let c = unsafe { RxCtxPtr::new(rx_ctx_new()) };
     let x = plane(c, "plane_in", "x");
     let scratch = make(
         c,
@@ -154,7 +156,7 @@ fn refusal_of(beside: Beside) -> aether_writers::Refusal {
     // SAFETY: the sink list holds live handles and `walk` receives the handle of the walk.
     let status = unsafe {
         rx_canonical(
-            c,
+            c.raw(),
             sinks.as_ptr(),
             sinks.len(),
             std::ptr::null(),
@@ -163,7 +165,7 @@ fn refusal_of(beside: Beside) -> aether_writers::Refusal {
             &mut walk,
         )
     };
-    assert_eq!(status, 0, "{}", door::last_error(c));
+    assert_eq!(status, 0, "{}", safe::last_error(c));
     let slot = |role, name: &str, index| Slot {
         role,
         name: name.into(),
@@ -186,11 +188,11 @@ fn refusal_of(beside: Beside) -> aether_writers::Refusal {
     });
     let found = group::of(c, walk, &unit).expect("the unit's sinks are read");
     let node = found.expect("the unit holds a group");
-    let why = group::group_body(c, walk, &unit, node)
+    let why = writer_host::group::group_body(c, walk, &unit, node)
         .map(|_| ())
         .expect_err("the document is refused");
     // SAFETY: the context is live and nothing reads it after this.
-    unsafe { rx_ctx_free(c) };
+    unsafe { rx_ctx_free(c.raw()) };
     why
 }
 

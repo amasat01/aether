@@ -100,7 +100,7 @@ else value_red=$((value_red + 1)); echo "VALUE scatter and ordered fold kernels 
 # hawk's derivatives of the factorisation kernels (the LU solve's reverse, the Cholesky solve's and the triangular
 # solves' reverse and forward) are written back by the writers, built natively and checked against hawk's run and NumPy.
 mkdir -p "$trips/derivative"
-if PYTHONPATH="$here:${PYTHONPATH:-}" "$PYTHON" derivative_check.py "$writer" "$here/$trips/derivative" "$aether" "$RAPTOR_IR/rs/wings/cards/cpu" \
+if PYTHONPATH="$here:${PYTHONPATH:-}" "$PYTHON" derivative_check.py "$writer" "$here/$trips/derivative" "$aether" "$aether/tests/facts/cpu" "$RAPTOR_IR/rs/core/include" \
     > "$trips/derivative/values.log" 2>&1 && [ "$(grep -c 'within the bound$' "$trips/derivative/values.log")" = 20 ] \
     && ! grep -q 'OUTSIDE' "$trips/derivative/values.log"; then
     echo "VALUE derivatives written back and built natively: equal to hawk's run and NumPy's (derivative_check.py)"
@@ -112,7 +112,7 @@ else value_red=$((value_red + 1)); echo "VALUE ray and quaternion kernels on the
 
 # The written texts of a clamped gather and of the edge-rule kernel, built in a normal build: a clamped read
 # must clamp there too, not read outside the table.
-if $CXX -std=c++20 -O1 -DAETHER_CPP_MODE "-I$aether" -DROUND_TRIP_GATHER="\"$here/$trips/gather/source.h\"" \
+if $CXX -std=c++20 -O1 -DAETHER_CPP_MODE "-I$RAPTOR_IR/rs/core/include" "-I$aether" -DROUND_TRIP_GATHER="\"$here/$trips/gather/source.h\"" \
     -DROUND_TRIP_EDGES="\"$here/$trips/tableEdges/source.h\"" round_trip_native.cpp -o "$trips/native" > "$trips/native_build.log" 2>&1 \
     && "$trips/native" > "$trips/native_values.txt" && "$PYTHON" round_trip_native_check.py "$trips/native_values.txt" > "$trips/native_check.log" 2>&1 \
     && [ "$(grep -c 'written natively: equal to the reference$' "$trips/native_check.log")" = 2 ]; then
@@ -124,7 +124,7 @@ else value_red=$((value_red + 1)); echo "VALUE written kernels built natively: R
 linalg_kernels="luSolve2 luSolve3 luSolve4 choleskySolve2 choleskySolve3 choleskySolve4 choleskyFromSolve factorStatus3 eighParts transposedSolve3 triangularSolve3 rayHits quaternionOps vectorChoices"
 status=0
 for kernel in $linalg_kernels; do
-    $CXX -std=c++20 -DAETHER_CPP_MODE -include raptor_facts.h "-I$RAPTOR_IR/rs/wings/cards/cpu" "-I$aether" -x c++ -fsyntax-only \
+    $CXX -std=c++20 -DAETHER_CPP_MODE -include raptor_facts.h "-I$aether/tests/facts/cpu" "-I$RAPTOR_IR/rs/core/include" "-I$aether" -x c++ -fsyntax-only \
         "$trips/$kernel/source.h" > "$trips/$kernel/normal_build.log" 2>&1 || status=1
 done
 if [ $status = 0 ]; then echo "VALUE written linear algebra, ray, quaternion and vector-choice kernels build in a normal build"

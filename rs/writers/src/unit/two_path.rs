@@ -3,9 +3,12 @@
 //! eight spaces. The entry joins them under a branch on the fused-steps word.
 use crate::body::frame::needs::{Needs, Rendered};
 use crate::body::render_body_over_with_needs;
-use crate::contract::types::{Form, OneStep, SinkPolicy, Unit};
-use crate::ir::door::{self, RxCtx};
-use crate::refuse::{bad, nib, Refusal};
+use crate::ir::refused;
+use crate::unit::arm::ArmView;
+use aether_contract::refuse::{bad, nib, Refusal};
+use aether_contract::types::{Form, OneStep, SinkPolicy, Unit};
+use raptor_door::safe;
+use raptor_door::safe::RxCtxPtr;
 
 /// The single step of a unit written as two paths: not for a team stage or a fused group (each has a body of its own), nor
 /// when a segment is given, nor for a compensated kind.
@@ -23,23 +26,28 @@ pub fn step_of(unit: &Unit) -> Option<&OneStep> {
 /// The single step's body, or `None` when the unit has no single step. Its walk is taken over the
 /// step's sinks with the
 /// slots the unit's own walk declares.
-pub fn single_body(ctx: *mut RxCtx, walk: u32, unit: &Unit) -> Result<Option<Rendered>, Refusal> {
+pub fn single_body(
+    ctx: RxCtxPtr,
+    walk: u32,
+    unit: &Unit,
+    arm: ArmView,
+) -> Result<Option<Rendered>, Refusal> {
     let Some(step) = step_of(unit) else {
         return Ok(None);
     };
-    let step_walk = door::canonical_over(ctx, &step.sinks, walk)?;
-    render_body_over_with_needs(ctx, step_walk, unit, &" ".repeat(8), &step.sinks).map(Some)
+    let step_walk = safe::canonical_like(ctx, &step.sinks, walk).map_err(refused)?;
+    render_body_over_with_needs(ctx, step_walk, unit, arm, &" ".repeat(8), &step.sinks).map(Some)
 }
 
 /// The single step's walk handle and the walk record the unit holds for it.
-pub fn step_walk(ctx: *mut RxCtx, walk: u32, unit: &Unit) -> Result<(u32, super::Walk), Refusal> {
+pub fn step_walk(ctx: RxCtxPtr, walk: u32, unit: &Unit) -> Result<(u32, super::Walk), Refusal> {
     let step = step_of(unit).ok_or_else(|| nib("a two-path unit without a single step"))?;
     let record = step
         .walk
         .as_ref()
         .ok_or_else(|| bad("contract: one_step without a walk"))?;
     Ok((
-        door::canonical_over(ctx, &step.sinks, walk)?,
+        safe::canonical_like(ctx, &step.sinks, walk).map_err(refused)?,
         super::walk_from(record),
     ))
 }
@@ -63,14 +71,15 @@ impl BodyParts {
 
 /// The two bodies of a two-path unit, or `None` when the unit has no single step.
 pub fn two_path_body(
-    ctx: *mut RxCtx,
+    ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
+    arm: ArmView,
 ) -> Result<Option<BodyParts>, Refusal> {
-    let Some(single) = single_body(ctx, walk, unit)? else {
+    let Some(single) = single_body(ctx, walk, unit, arm)? else {
         return Ok(None);
     };
-    let fused = render_body_over_with_needs(ctx, walk, unit, &" ".repeat(8), &unit.sinks)?;
+    let fused = render_body_over_with_needs(ctx, walk, unit, arm, &" ".repeat(8), &unit.sinks)?;
     let mut needs = single.needs.clone();
     needs.merge(&fused.needs);
     Ok(Some(BodyParts {
@@ -81,8 +90,8 @@ pub fn two_path_body(
 }
 
 /// The two bodies of a two-path unit that has a single step; a refusal when it has none.
-pub fn parts(ctx: *mut RxCtx, walk: u32, unit: &Unit) -> Result<BodyParts, Refusal> {
-    let parts = two_path_body(ctx, walk, unit)?
+pub fn parts(ctx: RxCtxPtr, walk: u32, unit: &Unit, arm: ArmView) -> Result<BodyParts, Refusal> {
+    let parts = two_path_body(ctx, walk, unit, arm)?
         .ok_or_else(|| nib("a two-path unit without a single step"))?;
     Ok(parts)
 }

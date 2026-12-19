@@ -41,10 +41,10 @@ struct Traits<std::uint32_t> {
     static constexpr unsigned bits = 32u;
 };
 template<>
-struct Traits<long long> {
-    using U                         = unsigned long long;
+struct Traits<std::int64_t> {
+    using U                         = std::uint64_t;
     static constexpr bool is_signed = true;
-    static constexpr long long lo = -9223372036854775807LL - 1, hi = 9223372036854775807LL;
+    static constexpr std::int64_t lo = -9223372036854775807LL - 1, hi = 9223372036854775807LL;
     static constexpr unsigned bits = 64u;
 };
 

@@ -37,6 +37,8 @@ fi
 
 CXX="${CXX:-g++}"
 FACTS_DIR="${AETHER_FACTS_DIR:-}"
+# AETHER_INTEGERS_DIR names the directory holding the IR contract's raptor_integers.h (the address type).
+INTEGERS_DIR="${AETHER_INTEGERS_DIR:-}"
 WORK=$(mktemp -d)
 trap 'rm -rf "${WORK}"' EXIT
 
@@ -49,6 +51,11 @@ fi
 if [[ ! -f "${FACTS_DIR}/raptor_facts.h" ]]; then
     echo "WARNING [fatal]: set AETHER_FACTS_DIR to the directory holding the raptor" \
          "wing's raptor_facts.h (got '${FACTS_DIR}')" >&2
+    exit 1
+fi
+if [[ ! -f "${INTEGERS_DIR}/raptor_integers.h" ]]; then
+    echo "WARNING [fatal]: set AETHER_INTEGERS_DIR to the directory holding the" \
+         "contract's raptor_integers.h (got '${INTEGERS_DIR}')" >&2
     exit 1
 fi
 
@@ -77,7 +84,7 @@ arm() {
     # LC_ALL=C: the patterns below are the compiler's untranslated wording, and a UTF-8 locale makes gcc quote with
     # typographic marks they do not contain.
     LC_ALL=C "${CXX}" -std=c++23 -DAETHER_CPP_MODE=1 -I"${REPO_ROOT}" \
-        -I"${FACTS_DIR}" -include raptor_facts.h -c "${gen}" \
+        -I"${INTEGERS_DIR}" -I"${FACTS_DIR}" -include raptor_facts.h -c "${gen}" \
         -o "${WORK}/${tag}.o" > "${log}" 2>&1 || rc=$?
 
     if [[ "${expect}" == "fail" ]]; then

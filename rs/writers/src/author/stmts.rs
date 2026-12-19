@@ -1,12 +1,13 @@
 //! The statements of an author-form kernel: stores to the planes, updates, the mask, the group
 //! and its body, loops, and the stores of a vector's components.
+use crate::ir::refused;
 use std::collections::HashSet;
 
 use super::emit::{unparen, Emitter};
 use super::params::Form;
-use crate::ir::door::{self, Scalar};
 use crate::kind::OpKind;
-use crate::refuse::{fault, Refusal};
+use aether_contract::refuse::{fault, Refusal};
+use raptor_door::safe::{self, Scalar};
 
 /// The lines of a nested block, indented one level.
 fn indented(lines: Vec<String>) -> Vec<String> {
@@ -84,7 +85,7 @@ impl Emitter<'_> {
     fn sample_sum(&mut self, node: u32) -> Result<Vec<String>, Refusal> {
         let (name, op) = (self.g.text(node, "name")?, self.g.text(node, "op")?);
         let contract =
-            door::field_text(self.g.ctx, node, "contract")?.unwrap_or_else(|| "auto".into());
+            crate::ir::spelled_text(self.g.ctx, node, "contract")?.unwrap_or_else(|| "auto".into());
         self.includes.insert("aether/accum/SampleReduce.h");
         let value = self.expr(self.g.operands(node)?[0])?;
         let value = unparen(&value);
@@ -223,7 +224,9 @@ impl Emitter<'_> {
         }
         for part in self.g.operands(node)? {
             let zero = self.g.class(part)? == "Const"
-                && door::field_scalar(self.g.ctx, part, "literal")?.same_value(&Scalar::Real(0.0));
+                && safe::field_scalar(self.g.ctx, part, "literal")
+                    .map_err(refused)?
+                    .same_value(&Scalar::Real(0.0));
             if !zero {
                 return Ok(false);
             }
@@ -249,10 +252,12 @@ impl Emitter<'_> {
         let name = self.g.text(node, "name")?;
         let (op, summation) = (self.g.text(node, "op")?, self.g.text(node, "summation")?);
         let order = self.g.text(node, "order")?;
-        let returns_old = door::field_flag(self.g.ctx, node, "returns_old")?.unwrap_or(false);
+        let returns_old = safe::field_flag(self.g.ctx, node, "returns_old")
+            .map_err(refused)?
+            .unwrap_or(false);
         let edge = self.g.text(node, "edge")?;
         let unusual = self.g.text(node, "conflict")? != "unique"
-            || door::field_scalar(self.g.ctx, node, "reduced")? != Scalar::Absent
+            || safe::field_scalar(self.g.ctx, node, "reduced").map_err(refused)? != Scalar::Absent
             || (edge != "unchecked"
                 && !(op == "add" && !returns_old && scatters(&summation, &order)));
         if unusual {
@@ -260,7 +265,7 @@ impl Emitter<'_> {
                 "the update of {name} with a conflict, edge or reduction rule"
             )));
         }
-        let stored = door::ttype_of(self.g.ctx, node)?;
+        let stored = safe::ttype_of(self.g.ctx, node).map_err(refused)?;
         if !stored.shape.is_empty() {
             return Err(self.g.refuse(format!(
                 "the update of {name} stores a value of rank above zero, which the author text has no spelling for"
@@ -345,7 +350,7 @@ impl Emitter<'_> {
 
     /// An update that stands as a statement.
     fn update_statement(&mut self, node: u32) -> Result<Vec<String>, Refusal> {
-        if door::field_flag(self.g.ctx, node, "returns_old")? == Some(true) {
+        if safe::field_flag(self.g.ctx, node, "returns_old").map_err(refused)? == Some(true) {
             self.expr(node)?;
             return Ok(Vec::new());
         }
@@ -399,9 +404,12 @@ impl Emitter<'_> {
             0,
             format!("aether::Group {variable} = aether::group({membership});"),
         )?;
-        for scratch in door::field_node_list(self.g.ctx, node, "scratch")?.unwrap_or_default() {
+        for scratch in safe::field_node_list(self.g.ctx, node, "scratch")
+            .map_err(refused)?
+            .unwrap_or_default()
+        {
             let name = self.g.text(scratch, "name")?;
-            let held = door::ttype_of(self.g.ctx, scratch)?;
+            let held = safe::ttype_of(self.g.ctx, scratch).map_err(refused)?;
             // a scratch plane holds the type of its elements: a scalar, or the library's vector or matrix
             let ty = if held.shape.is_empty() {
                 self.scalar(scratch)?.to_string()
@@ -415,7 +423,10 @@ impl Emitter<'_> {
                 format!("auto {local} = {variable}.scratch<{ty}>(\"{name}\");"),
             )?;
         }
-        for sink in door::field_node_list(self.g.ctx, node, "body_sinks")?.unwrap_or_default() {
+        for sink in safe::field_node_list(self.g.ctx, node, "body_sinks")
+            .map_err(refused)?
+            .unwrap_or_default()
+        {
             self.statement(sink)?;
         }
         Ok(())
@@ -426,7 +437,9 @@ impl Emitter<'_> {
         match self.g.text(node, "membership")?.as_str() {
             "count" => Ok(format!("aether::lanes({})", self.g.int(node, "count")?)),
             "axes" => {
-                let axes = door::field_names(self.g.ctx, node, "axes")?.unwrap_or_default();
+                let axes = safe::field_names(self.g.ctx, node, "axes")
+                    .map_err(refused)?
+                    .unwrap_or_default();
                 Ok(format!("aether::over({})", axes.join(", ")))
             }
             "key" => {
@@ -445,7 +458,9 @@ impl Emitter<'_> {
                     self.g.text(plane, "name")?,
                     self.g.int(node, "keys")?
                 );
-                if let Some(size) = door::field_int(self.g.ctx, node, "max_size")? {
+                if let Some(size) =
+                    safe::field_int(self.g.ctx, node, "max_size").map_err(refused)?
+                {
                     text = format!("{text}, aether::maxSize({size})");
                 }
                 Ok(text)
@@ -469,12 +484,19 @@ impl Emitter<'_> {
     /// exits on a condition, with its carried values as variables declared before it.
     fn write_loop(&mut self, lp: u32) -> Result<(), Refusal> {
         let (carries, nexts) = (
-            door::field_node_list(self.g.ctx, lp, "carries")?.unwrap_or_default(),
-            door::field_node_list(self.g.ctx, lp, "nexts")?.unwrap_or_default(),
+            safe::field_node_list(self.g.ctx, lp, "carries")
+                .map_err(refused)?
+                .unwrap_or_default(),
+            safe::field_node_list(self.g.ctx, lp, "nexts")
+                .map_err(refused)?
+                .unwrap_or_default(),
         );
-        let stored = door::field_node_list(self.g.ctx, lp, "body_sinks")?.unwrap_or_default();
-        let dynamic = door::field_scalar(self.g.ctx, lp, "dynamic")? != Scalar::Absent
-            || door::field_scalar(self.g.ctx, lp, "count")? != Scalar::Absent;
+        let stored = safe::field_node_list(self.g.ctx, lp, "body_sinks")
+            .map_err(refused)?
+            .unwrap_or_default();
+        let dynamic = safe::field_scalar(self.g.ctx, lp, "dynamic").map_err(refused)?
+            != Scalar::Absent
+            || safe::field_scalar(self.g.ctx, lp, "count").map_err(refused)? != Scalar::Absent;
         if !stored.is_empty() || dynamic {
             return Err(self
                 .g
@@ -545,12 +567,18 @@ impl Emitter<'_> {
         carries: &[u32],
         nexts: &[u32],
     ) -> Result<(String, Vec<usize>), Refusal> {
-        let exit = door::field_refs(self.g.ctx, lp, "exit_cond")?.unwrap_or_default();
-        let index = door::field_refs(self.g.ctx, lp, "index")?.unwrap_or_default();
+        let exit = safe::field_nodes(self.g.ctx, lp, "exit_cond")
+            .map_err(refused)?
+            .unwrap_or_default();
+        let index = safe::field_nodes(self.g.ctx, lp, "index")
+            .map_err(refused)?
+            .unwrap_or_default();
         let Some(&exit) = exit.first() else {
             return Ok((self.counted_for(lp, index[0])?, Vec::new()));
         };
-        let held = door::field_node_list(self.g.ctx, lp, "exit_values")?.unwrap_or_default();
+        let held = safe::field_node_list(self.g.ctx, lp, "exit_values")
+            .map_err(refused)?
+            .unwrap_or_default();
         let stop = self.g.int(lp, "stop")?;
         let counted = self.g.int(lp, "start")? == 0
             && self.g.int(lp, "step")? == 1

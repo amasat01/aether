@@ -109,11 +109,12 @@ def values_checks() -> list[str]:
     a = RNG.integers(-2**31, 2**31 - 1, SIZE, dtype=np.int32, endpoint=True)
     b = RNG.integers(-40, 40, SIZE, dtype=np.int32)
     b[::7] = 0                                   # a zero divisor gives 0 in the library
-    # the unit holds the wide integer as 64 bits: the reference computes in 64 bits from the 32-bit inputs
+    # the unit computes each `i32` in 32 bits, wrapping: the reference computes in 64 bits and wraps the result to 32
     wide, nonzero = a.astype(np.int64), np.where(b == 0, 1, b).astype(np.int64)
-    want = (np.where(b == 0, 0, wide // nonzero), np.where(b == 0, 0, wide % nonzero), wide & b, wide | b, wide ^ b,
-            wide << 3, wide >> 2, ~wide, np.minimum(wide, 7), np.maximum(b.astype(np.int64), -7))
-    got = [np.zeros(SIZE, dtype=np.int64) for _ in want]
+    exact = (np.where(b == 0, 0, wide // nonzero), np.where(b == 0, 0, wide % nonzero), wide & b, wide | b, wide ^ b,
+             wide << 3, wide >> 2, ~wide, np.minimum(wide, 7), np.maximum(b.astype(np.int64), -7))
+    want = [w.astype(np.int32) for w in exact]
+    got = [np.zeros(SIZE, dtype=np.int32) for _ in want]
     common.raised(out, "integerHelpers")(a, b, *got)        # the planes it writes are the arrays given
     same = all(np.array_equal(g, w) for g, w in zip(got, want))
     lines.append(f"integerHelpers: {'equal to' if same else 'DIFFERENT from'} the reference")

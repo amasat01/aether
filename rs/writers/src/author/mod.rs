@@ -9,8 +9,9 @@ mod params;
 mod sample;
 mod stmts;
 
-use crate::ir::door::CtxPtr;
-use crate::refuse::Refusal;
+use raptor_door::safe::RxCtxPtr;
+
+use aether_contract::refuse::Refusal;
 use emit::Emitter;
 use graph::Graph;
 use params::{Form, Params};
@@ -34,12 +35,12 @@ const INDENT: usize = 4;
 /// A refusal naming the kernel and the construct that has no author spelling, or the compensated
 /// accumulate whose correction plane is not declared.
 pub fn kernel_text(
-    ctx: impl Into<CtxPtr>,
+    ctx: RxCtxPtr,
     roots: &[u32],
     name: &str,
     companions: &[(String, String)],
 ) -> Result<String, Refusal> {
-    let graph = Graph::scan(ctx.into(), roots, name, companions)?;
+    let graph = Graph::scan(ctx, roots, name, companions)?;
     let params = Params::collect(&graph)?;
     let mut emitter = Emitter::new(&graph, &params);
     emitter.roots(roots)?;

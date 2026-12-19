@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-use crate::closure::{closure, Closure};
+use crate::closure::{closure, parse_make_rule, Closure};
 use crate::mirror::Mirror;
 use crate::request::Request;
 use crate::{RaiseError, Res};
@@ -81,7 +81,7 @@ pub fn run(req: &Request) -> Res<Summary> {
     let mut flags = base_flags(req);
     flags.extend(arm_includes(req));
     flags.extend(req.includes.iter().map(|d| format!("-I{}", d.display())));
-    let files = closure(req, &flags)?;
+    let files = closure(&req.roots, &compiler_dependencies(req, &flags)?);
     write_depfile(req, &files)?;
     let left = rewrite_project(req, &files, &mirror, &shadow)?;
     refuse_misplaced_groups(&left)?;
@@ -109,6 +109,36 @@ pub fn run(req: &Request) -> Res<Summary> {
         output,
         documents,
     })
+}
+
+/// Asks the compiler for the files the entry includes, under the flags of the request and the trace arm (so that
+/// includes reached only there are listed).
+///
+/// # Errors
+/// The compiler cannot be run or fails; its first error line is given.
+fn compiler_dependencies(req: &Request, flags: &[String]) -> Res<Vec<String>> {
+    let output = Command::new(&req.cxx)
+        .args(flags)
+        .arg("-MM")
+        .arg(&req.entry)
+        .output()
+        .map_err(|e| {
+            RaiseError::new(
+                "closure",
+                format!(
+                    "cannot run {}: {e}; pass --cxx a compiler",
+                    req.cxx.display()
+                ),
+            )
+        })?;
+    if !output.status.success() {
+        let first = first_error(&String::from_utf8_lossy(&output.stderr));
+        return Err(RaiseError::new(
+            "closure",
+            format!("{first}; fix the include path or definitions"),
+        ));
+    }
+    Ok(parse_make_rule(&String::from_utf8_lossy(&output.stdout)))
 }
 
 /// The files a build must watch, in path order: every file of the closure under a root or under an include directory of
@@ -156,7 +186,7 @@ fn base_flags(req: &Request) -> Vec<String> {
 }
 
 /// The trace arm's headers (its stand-ins for the library's view headers ahead of the library's
-/// own) and the IR library's header. They come before the author's include directories: the library's
+/// own) and the IR library's headers, its integer header among them. They come before the author's include directories: the library's
 /// vocabulary is the one it embeds, so an author directory that holds a copy of its headers is not
 /// searched for them (a second copy would define each type twice).
 fn arm_includes(req: &Request) -> Vec<String> {
@@ -165,6 +195,7 @@ fn arm_includes(req: &Request) -> Vec<String> {
         format!("-I{}", req.trace_include.display()),
         format!("-I{}", req.ir.join("rs/ir/include").display()),
         format!("-I{}", req.ir.join("rs/wings/include").display()),
+        format!("-I{}", req.ir.join("rs/core/include").display()),
     ]
 }
 
