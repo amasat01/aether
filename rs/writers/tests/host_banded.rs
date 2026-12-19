@@ -1,4 +1,8 @@
 //! A banded unit is refused by the host writer by name, as a construct not written.
+// the IR core and the wing analyses the door declares resolve against these crates in this test binary
+use raptor_ir as _;
+use raptor_wings as _;
+
 use aether_contract::refuse::RefusalKind;
 use aether_contract::types::{Access, Form, Grid, TeamStage, Unit, Walk};
 use aether_writers::stage_body;

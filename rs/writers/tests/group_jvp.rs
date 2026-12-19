@@ -2,8 +2,12 @@
 //! value both the value and the derivative read, so the writer declares it once, and the helper its text calls brings the
 //! integer helpers' header into the unit.
 //!
-//! Runs only when RAPTOR_IR_LIB names the IR core's static library (see build.rs): the unit is written from a built graph.
-#![cfg(raptor_ir_lib)]
+//! The unit is written from a built graph.
+
+// the IR core and the wing analyses the door declares resolve against these crates in this test binary
+use raptor_ir as _;
+use raptor_wings as _;
+
 mod common;
 
 use aether_contract::types::{Dtype, Role};

@@ -12,6 +12,8 @@ version = "0.0.1"
 dependencies = [
  "aether_contract",
  "raptor_door",
+ "raptor_ir",
+ "raptor_wings",
  "writer_c",
  "writer_device",
  "writer_host",
@@ -23,6 +25,31 @@ version = "0.0.1"
 
 [[package]]
 name = "raptor_door"
+version = "0.0.1"
+dependencies = [
+ "codec",
+]
+
+[[package]]
+name = "raptor_ir"
+version = "0.0.1"
+dependencies = [
+ "codec",
+ "rcore",
+]
+
+[[package]]
+name = "raptor_wings"
+version = "0.0.1"
+dependencies = [
+ "codec",
+ "raptor_door",
+ "raptor_ir",
+ "rcore",
+]
+
+[[package]]
+name = "rcore"
 version = "0.0.1"
 dependencies = [
  "codec",

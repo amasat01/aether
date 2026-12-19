@@ -1,19 +1,17 @@
 #!/bin/sh
 # The Rust legs of the gate. Usage: sh ci/gate_rs.sh [leg ...]   (no argument: every leg, in this order)
-#   fmt deps globals test clippy modules
+#   fmt deps globals test clippy modules imports
 # The fmt, test and clippy legs examine the seven crates of rs/ (contract, the writer core, its three wings, reader, raise) and print what
 # each examined; deps examines the writer core and each wing, globals the core and the wings, modules the core alone.
-# RAPTOR_IR_LIB names the built raptor_ir static library (default: the sibling raptor checkout's release build).
 # The raise crate's tests run the real compiler: CXX names it (the test leg is RED without it) and RAPTOR_IR names the raptor checkout (default: the sibling).
 # The writers' tests build a host unit with CXX against HAWK_EAGLE_INCLUDE, the eagle checkout (default: the sibling).
+# imports examines every tracked file: none may import the front end, whose tests of the raise live in its own tree.
 # Each leg prints what it examined and is RED when it examined nothing. The exit status is non-zero when any leg is red.
 cd "$(dirname "$0")/.." || exit 2
 JOBS=${JOBS:-2}
 CRATE=rs/writers
 WINGS="rs/writer_host rs/writer_device rs/writer_c"
 CRATES="rs/contract rs/writers $WINGS rs/reader rs/raise"
-RAPTOR_IR_LIB=${RAPTOR_IR_LIB:-$(cd .. && pwd)/raptor/target/release/libraptor_ir.a}
-export RAPTOR_IR_LIB
 RAPTOR_IR=${RAPTOR_IR:-$(cd .. && pwd)/raptor}
 export RAPTOR_IR
 # the writers' tests build a generated host unit against eagle's plugin headers (default: the sibling checkout)
@@ -37,10 +35,10 @@ entries() {
 }
 
 # The writer core depends on exactly the contract crate (`aether_contract`) and raptor's door crate (`raptor_door`), and its tests
-# on exactly the three wings; each wing depends on exactly the core, the contract crate and the door crate. No other crate is named.
+# on exactly the three wings and raptor's IR core and wing analyses, which resolve what the door declares; each wing depends on exactly the core, the contract crate and the door crate. No other crate is named.
 leg_deps() {
   n=0
-  for want in "$CRATE|dependencies|aether_contract raptor_door " "$CRATE|dev-dependencies|writer_c writer_device writer_host " \
+  for want in "$CRATE|dependencies|aether_contract raptor_door " "$CRATE|dev-dependencies|raptor_ir raptor_wings writer_c writer_device writer_host " \
     "rs/writer_host|dependencies|aether_contract aether_writers raptor_door " \
     "rs/writer_device|dependencies|aether_contract aether_writers raptor_door " \
     "rs/writer_c|dependencies|aether_contract aether_writers raptor_door "; do
@@ -50,10 +48,18 @@ leg_deps() {
     echo "examined: [$table] of $crate: $got"
     [ "$got" = "$names" ] || { echo "RED: [$table] of $crate names '$got', not '$names'"; return 1; }
   done
-  # a wing's tests name only the core, with the fixtures it shares (feature `testing`)
+  # no crate's build script emits a link line: cargo hands a library's link lines to every consumer, which would then link
+  # whatever archive the line names besides the crates it already has
+  for crate in $CRATES; do
+    [ -f $crate/build.rs ] || continue
+    n=$((n + 1)); echo "examined: link lines of $crate/build.rs"
+    hits=$(grep -nE 'rustc-link-(lib|search)' $crate/build.rs)
+    [ -z "$hits" ] || { echo "$hits" | head -5; echo "RED: $crate/build.rs emits a link line its consumers inherit"; return 1; }
+  done
+  # a wing's tests name only the core, with the fixtures it shares (feature `testing`), and the two raptor crates
   for crate in $WINGS; do
     other=$(entries $crate/Cargo.toml dev-dependencies)
-    [ -z "$other" ] || [ "$other" = "aether_writers " ] || { echo "RED: $crate has dev-dependencies: $other"; return 1; }
+    [ "$other" = "raptor_ir raptor_wings " ] || [ "$other" = "aether_writers raptor_ir raptor_wings " ] || { echo "RED: $crate has dev-dependencies: $other"; return 1; }
   done
   need deps "$n"
 }
@@ -67,9 +73,9 @@ leg_globals() {
   [ -z "$hits" ] || { echo "$hits" | head -10; echo "RED: global mutable state: $(echo "$hits" | wc -l | tr -d ' ') site(s)"; return 1; }
 }
 
-# cargo test of each crate; the writers' run is against the built raptor library and its door test must run at least one test
+# cargo test of each crate; the raise crate's tests link the built raptor archives and the writers' door test must run at least one test
 leg_test() {
-  [ -f "$RAPTOR_IR_LIB" ] || { echo "RED: RAPTOR_IR_LIB not found: $RAPTOR_IR_LIB (build raptor_ir first)"; return 1; }
+  [ -f "$RAPTOR_IR/target/release/libraptor_ir.a" ] || { echo "RED: $RAPTOR_IR/target/release/libraptor_ir.a not found (build raptor_ir first)"; return 1; }
   [ -n "$CXX" ] || { echo "RED: CXX is not set: the raise crate's tests run a C++ compiler"; return 1; }
   for crate in $CRATES; do
     (cd $crate && cargo test --release -j "$JOBS") >"$out" 2>&1
@@ -155,7 +161,15 @@ leg_modules() {
   [ -z "$bad" ] || { echo "$bad" | head -15; echo "RED: module edges differ from ci/rs_modules_allowed.txt"; return 1; }
 }
 
-legs=${*:-fmt deps globals test clippy modules}
+# No tracked file imports the front end: a test that needs it lives in the front end's tree.
+leg_imports() {
+  n=$(git ls-files | grep -c .); echo "examined: $n tracked files for an import of the front end"
+  need imports "$n" || return 1
+  hits=$(git grep -n -E '(^|[^[:alnum:]_.])(import|from)[[:space:]]+hawk([^[:alnum:]_]|$)')
+  [ -z "$hits" ] || { echo "$hits" | head -10; echo "RED: $(echo "$hits" | wc -l | tr -d ' ') line(s) import the front end"; return 1; }
+}
+
+legs=${*:-fmt deps globals test clippy modules imports}
 green=; red=
 for l in $legs; do
   echo "== $l"

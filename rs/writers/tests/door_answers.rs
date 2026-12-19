@@ -1,8 +1,12 @@
 //! The door's answers read back by the contract's readers: the record `aw_wing_facts` answers for each wing and the facts object
 //! `aw_render` answers for a unit each wing writes are, read by `aether_contract`, the wing's own values.
 //!
-//! Runs only when RAPTOR_IR_LIB names the IR core's static library (see build.rs): the unit is written from a built graph.
-#![cfg(raptor_ir_lib)]
+//! The unit is written from a built graph.
+
+// the IR core and the wing analyses the door declares resolve against these crates in this test binary
+use raptor_ir as _;
+use raptor_wings as _;
+
 mod common;
 #[path = "common/stored.rs"]
 mod stored;

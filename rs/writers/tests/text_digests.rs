@@ -5,8 +5,12 @@
 //! the text, the body, the entry name, the facts JSON and the writer's facts, or the refusal. The digests are computed by the system's
 //! `sha256sum` (or `shasum -a 256`), so the test needs no hashing code of its own.
 //!
-//! Runs only when RAPTOR_IR_LIB names the IR core's static library (see build.rs): the units are written from built graphs.
-#![cfg(raptor_ir_lib)]
+//! The units are written from built graphs.
+
+// the IR core and the wing analyses the door declares resolve against these crates in this test binary
+use raptor_ir as _;
+use raptor_wings as _;
+
 mod common;
 #[path = "common/stored.rs"]
 mod stored;

@@ -1,5 +1,9 @@
 //! Each wing states its facts: the record `aw_wing_facts` answers for each wing of the door, and the refusals the door answers
 //! for a call it cannot serve.
+// the IR core and the wing analyses the door declares resolve against these crates in this test binary
+use raptor_ir as _;
+use raptor_wings as _;
+
 use aether_writers::door::{
     aw_render, aw_text, aw_text_free, aw_wing, aw_wing_facts, aw_written, aw_written_free,
 };

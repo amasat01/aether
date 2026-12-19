@@ -304,7 +304,7 @@ clean:
 .SHELLFLAGS := -ec
 
 # The Rust legs and the guards (fmt, empty dependencies, no global state, tests against the raptor library, clippy budget).
-# RAPTOR_IR_LIB overrides the library; `sh ci/gate_rs.sh <leg>` runs one leg.
+# RAPTOR_IR names the raptor checkout the raise crate's tests link (default: the sibling); `sh ci/gate_rs.sh <leg>` runs one leg.
 .PHONY: gate-rs
 gate-rs:
 	JOBS=$(GATE_JOBS) sh ci/gate_rs.sh

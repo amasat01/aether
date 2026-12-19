@@ -1571,8 +1571,7 @@ int main() {{
         );
     }
 
-    /// The host's vectorising verdict over a built graph (linked only when the IR core's library is).
-    #[cfg(raptor_ir_lib)]
+    /// The host's vectorising verdict over a built graph.
     mod verdict {
         use super::super::{vectorises, Machine};
         use aether_contract::types::{Isa, SelectWeight};

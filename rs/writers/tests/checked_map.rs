@@ -1,6 +1,10 @@
 //! A caller's index map is read range-checked: the contract states the fault binding of the map
 //! and carries it through the wire, and each writer refuses by name a fault binding it cannot
 //! honour and a form that reads the map words without skipping a lane.
+// the IR core and the wing analyses the door declares resolve against these crates in this test binary
+use raptor_ir as _;
+use raptor_wings as _;
+
 use aether_contract::refuse::RefusalKind;
 use aether_contract::types::{Grid, MapBits, MapFault, Step, StepOp, TeamStage, Unit};
 use aether_writers::stage_body;

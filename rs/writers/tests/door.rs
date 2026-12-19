@@ -1,5 +1,8 @@
-//! Runs only when RAPTOR_IR_LIB names the IR core's static library (see build.rs): the helpers read a small graph back through the door.
-#![cfg(raptor_ir_lib)]
+//! The helpers read a small graph back through the door.
+// the IR core and the wing analyses the door declares resolve against these crates in this test binary
+use raptor_ir as _;
+use raptor_wings as _;
+
 use raptor_door::decl::rx_ctx;
 use raptor_door::safe::RxCtxPtr;
 use raptor_door::safe::{self, Scalar};

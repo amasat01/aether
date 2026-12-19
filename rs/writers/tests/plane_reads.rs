@@ -1,8 +1,11 @@
 //! A plane leaf that states axes and is read only through `At` gets no local of its own in the body text (its view is read by
 //! index); the same plane read in the plain way, and a plane without axes, still do.
 //!
-//! Runs only when RAPTOR_IR_LIB names the IR core's static library (see build.rs): the body is written from a built graph.
-#![cfg(raptor_ir_lib)]
+//! The body is written from a built graph.
+// the IR core and the wing analyses the door declares resolve against these crates in this test binary
+use raptor_ir as _;
+use raptor_wings as _;
+
 use aether_contract::types::{Access, Axis, Dtype, Role, Slot, Unit, Walk};
 use aether_writers::render_body;
 use aether_writers::unit::wing::WingView;

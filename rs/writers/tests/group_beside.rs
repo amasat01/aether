@@ -2,8 +2,11 @@
 //! writes and the other reads at ANOTHER lane, or rewrites without accumulating. The IR does not look at the sinks beside a group
 //! (a group node carries only its own body), so the host writer is where these documents are refused.
 //!
-//! Runs only when RAPTOR_IR_LIB names the IR core's static library (see build.rs): the body is written from a built graph.
-#![cfg(raptor_ir_lib)]
+//! The body is written from a built graph.
+// the IR core and the wing analyses the door declares resolve against these crates in this test binary
+use raptor_ir as _;
+use raptor_wings as _;
+
 use aether_contract::refuse::RefusalKind;
 use aether_contract::types::{Access, Dtype, Role, Slot, Unit, Walk};
 use aether_writers::unit::group;

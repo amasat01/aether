@@ -3,6 +3,10 @@
 //! keeps no second list of the calls the writers emit.
 //!
 //! To regenerate after a change of the table: `cargo test --test trace_overloads -- --ignored`.
+// the IR core and the wing analyses the door declares resolve against these crates in this test binary
+use raptor_ir as _;
+use raptor_wings as _;
+
 use aether_writers::kind::OpKind;
 use aether_writers::spell::vocabulary::{
     author_row, Row, Spelling, ValueClass, VOCABULARY, WHOLE_SECOND_OPERAND,

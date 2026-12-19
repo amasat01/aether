@@ -1,6 +1,10 @@
 //! The core is wing-free: no source of the writer core spells a word only one wing's target means, or names a wing's writer.
 //! The words are those of the writer door's specification; an identifier is matched as a whole word, so a longer name that
 //! only contains one (a `CompensatedTarget`) is not a hit, nor is the language's own `Deref::Target` (`type Target = ..`).
+// the IR core and the wing analyses the door declares resolve against these crates in this test binary
+use raptor_ir as _;
+use raptor_wings as _;
+
 use std::path::{Path, PathBuf};
 
 /// Words a target's compiler alone reads; matched anywhere in a line.

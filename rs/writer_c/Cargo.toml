@@ -9,3 +9,8 @@ license = "Apache-2.0"
 aether_contract = { path = "../contract" }
 aether_writers = { path = "../writers" }
 raptor_door = { path = "../../../raptor/rs/door" }
+
+# The wing's tests link the IR core and the wing analyses the door declares.
+[dev-dependencies]
+raptor_ir = { path = "../../../raptor/rs/ir" }
+raptor_wings = { path = "../../../raptor/rs/wings" }

@@ -1,8 +1,12 @@
 //! The three calls of the writer door that need no wing: the planes of a unit's group, the exports block of a library set and
 //! the author text of a kernel; each answers its text with 0 or a refusal record with its kind.
 //!
-//! Runs only when RAPTOR_IR_LIB names the IR core's static library (see build.rs): the graphs are built through the IR core.
-#![cfg(raptor_ir_lib)]
+//! The graphs are built through the IR core.
+
+// the IR core and the wing analyses the door declares resolve against these crates in this test binary
+use raptor_ir as _;
+use raptor_wings as _;
+
 mod common;
 #[path = "common/stored.rs"]
 mod stored;

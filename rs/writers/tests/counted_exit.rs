@@ -1,8 +1,12 @@
 //! A counted loop with an exit is written by every wing: a `for` whose trips the caller counts at run time and whose body
 //! leaves early on a condition is written by the host, device and plain-C writers, each with the exit as a `break`.
 //!
-//! Runs only when RAPTOR_IR_LIB names the IR core's static library (see build.rs): the unit is written from a built graph.
-#![cfg(raptor_ir_lib)]
+//! The unit is written from a built graph.
+
+// the IR core and the wing analyses the door declares resolve against these crates in this test binary
+use raptor_ir as _;
+use raptor_wings as _;
+
 mod common;
 #[path = "common/embedded_c.rs"]
 mod embedded_c;

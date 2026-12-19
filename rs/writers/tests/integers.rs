@@ -1,8 +1,12 @@
 //! Every text spells an IR integer from its dtype's row: no unit holds an integer of its own, the 32-bit index integer is 32
 //! bits in the host, device and C texts, and the C text computes it in its own width with the numerics contract's edges.
 //!
-//! Runs only when RAPTOR_IR_LIB names the IR core's static library (see build.rs): the units are written from built graphs.
-#![cfg(raptor_ir_lib)]
+//! The units are written from built graphs.
+
+// the IR core and the wing analyses the door declares resolve against these crates in this test binary
+use raptor_ir as _;
+use raptor_wings as _;
+
 #[path = "common/embedded_c.rs"]
 mod embedded_c;
 

@@ -3,7 +3,6 @@ name = "aether_writers"
 version = "0.0.1"
 edition = "2021"
 license = "Apache-2.0"
-build = "build.rs"
 
 [lib]
 crate-type = ["rlib", "staticlib"]
@@ -18,6 +17,8 @@ testing = []
 
 # The writers' tests write units through each wing; the core itself names no wing.
 [dev-dependencies]
+raptor_ir = { path = "../../../raptor/rs/ir" }
+raptor_wings = { path = "../../../raptor/rs/wings" }
 writer_c = { path = "../writer_c" }
 writer_device = { path = "../writer_device" }
 writer_host = { path = "../writer_host" }

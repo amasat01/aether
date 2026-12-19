@@ -1,8 +1,10 @@
 //! The author writer on small graphs built here: how it names the values a kernel reads more than
 //! once, and that a construct without an author spelling is refused by name.
-//!
-//! Runs only when RAPTOR_IR_LIB names the IR core's static library (see build.rs).
-#![cfg(raptor_ir_lib)]
+
+// the IR core and the wing analyses the door declares resolve against these crates in this test binary
+use raptor_ir as _;
+use raptor_wings as _;
+
 use aether_contract::refuse::RefusalKind;
 use aether_writers::author::kernel_text;
 use raptor_door::decl::rx_ctx;

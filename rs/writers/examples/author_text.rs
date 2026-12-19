@@ -4,6 +4,10 @@
 //! Usage: `author_text <out-folder> <kernel-name> <dump-file> [<correction>=<plane> ...]`: each pair after the dump file
 //! declares the correction plane of a compensated accumulate. A refusal is printed as `refused: <reason>` and the exit code
 //! is 3.
+// the IR core and the wing analyses the door declares resolve against these crates in this test binary
+use raptor_ir as _;
+use raptor_wings as _;
+
 use aether_writers::author::kernel_text;
 use raptor_door::decl::rx_ctx;
 use raptor_door::safe::{self, RxCtxPtr};
