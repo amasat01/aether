@@ -1,32 +1,34 @@
-//! The plain-C arm of the writers: a unit of elementwise nodes as a freestanding C99 translation unit, its header and its
-//! report, written as one JSON document the C library builds from. It states the arm's facts (`C`).
+//! The plain-C wing of the writers: a unit of elementwise nodes as a freestanding C99 translation unit, its header and its
+//! report, written as one JSON document the C library builds from. It states the wing's facts (`C`).
 #![warn(missing_docs)]
 #![warn(clippy::missing_docs_in_private_items)]
 pub mod c;
 pub mod door;
 
 use aether_contract::answer::Facts;
-use aether_contract::arm::ArmFacts;
+use aether_contract::answer::Meta;
 use aether_contract::json::Json;
 use aether_contract::refuse::{unknown, Refusal};
-use aether_writers::unit::arm::Arm;
+use aether_contract::wing::WingFacts;
 use aether_writers::unit::entry::{lowered, mix_planes, Written};
-use aether_writers::unit::Meta;
+use aether_writers::unit::wing::Wing;
 use c::{ArgumentRecord, CReport, DomainSite, IndexSite};
 use raptor_door::safe::RxCtxPtr;
+use std::borrow::Cow;
 
-/// The plain-C arm: a loop over the samples, in the float64 and float32 modes, the units of a library built together. Its
+/// The plain-C wing: a loop over the samples, in the float64 and float32 modes, the units of a library built together. Its
 /// text is written whole by `render`, not around a body the core renders.
 pub struct C;
 
-impl Arm for C {
-    const FACTS: ArmFacts = ArmFacts {
-        name: "c",
-        meta_word: "host",
+impl Wing for C {
+    const FACTS: &'static WingFacts = &WingFacts {
+        name: Cow::Borrowed("c"),
+        meta_word: Cow::Borrowed("host"),
         sample_per_thread: false,
         writes_banded: false,
         writes_warp_form: false,
         unit_image: false,
+        unit_includes: Cow::Borrowed(c::UNIT_INCLUDES),
     };
 }
 
@@ -49,8 +51,8 @@ pub fn render(ctx: RxCtxPtr, walk: u32, unit: &[u8]) -> Result<Written, Refusal>
         text: document.to_text(),
         body: written.source,
         meta: Meta {
-            target: C::FACTS.meta_word,
-            mode: "float64",
+            target: C::FACTS.meta_word.to_string(),
+            mode: "float64".into(),
             vectorised: false,
             thread_box: None,
         },

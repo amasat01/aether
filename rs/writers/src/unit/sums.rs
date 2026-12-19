@@ -1,4 +1,4 @@
-//! The sample-sum sinks of a unit and what both arms write for them: the row-store lambda the row
+//! The sample-sum sinks of a unit and what both wings write for them: the row-store lambda the row
 //! sum calls, the code of
 //! the operation and the fill that sets a row to the operation's identity.
 use super::{element, Walk};

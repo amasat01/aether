@@ -19,7 +19,7 @@ pub struct Carry {
 }
 
 /// One loop cut out of the body: where the segment before it ends, one trip of it for one lane,
-/// and what the arm needs to
+/// and what the wing needs to
 /// run its trips outside and the lanes inside.
 pub struct CutLoop {
     /// The number of lines emitted before the loop.
@@ -62,7 +62,7 @@ pub struct LaneSegments {
     pub loops: Vec<CutLoop>,
     /// The type of each name a later text reads.
     pub types: Vec<(String, Ty)>,
-    /// The planes the placements write, as (proxy, plane, width): rows of the tile the arm declares.
+    /// The planes the placements write, as (proxy, plane, width): rows of the tile the wing declares.
     pub proxies: Vec<(String, String, usize)>,
 }
 

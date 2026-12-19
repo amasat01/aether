@@ -18,7 +18,7 @@ type Obj = Vec<(String, Json)>;
 
 /// One kind of value on the wire: how it is written and how it is read back under a key. Each
 /// record states its fields once (see `record!`) and gets both directions from the kinds of them.
-trait Wire: Sized {
+pub(crate) trait Wire: Sized {
     /// The value as JSON.
     fn write(&self) -> Json;
     /// The value from JSON; a wrong shape is refused naming the key.
@@ -520,7 +520,7 @@ fn quoted(s: &str) -> String {
 // ---- reading ----
 
 /// The keys of one object, handed out by name; `done` refuses any key nobody asked for.
-struct Fields<'a> {
+pub(crate) struct Fields<'a> {
     /// The members of the object, in the order written.
     items: &'a [(String, Json)],
     /// The keys that were asked for so far; the rest are unknown.
@@ -530,7 +530,7 @@ struct Fields<'a> {
 }
 
 /// Starts reading an object; a value that is not an object is refused by name.
-fn fields<'a>(j: &'a Json, scope: &'static str) -> Result<Fields<'a>, Refusal> {
+pub(crate) fn fields<'a>(j: &'a Json, scope: &'static str) -> Result<Fields<'a>, Refusal> {
     match j {
         Json::Obj(items) => Ok(Fields {
             items,
@@ -548,19 +548,19 @@ fn wrong(key: &str, what: &str) -> Refusal {
 
 impl<'a> Fields<'a> {
     /// The value under an optional key, none when absent (null counts as absent).
-    fn opt(&mut self, key: &'static str) -> Option<&'a Json> {
+    pub(crate) fn opt(&mut self, key: &'static str) -> Option<&'a Json> {
         self.asked.push(key);
         let found = self.items.iter().find(|(k, _)| k == key).map(|(_, v)| v);
         found.filter(|v| **v != Json::Null)
     }
     /// The value under a required key.
-    fn req(&mut self, key: &'static str) -> Result<&'a Json, Refusal> {
+    pub(crate) fn req(&mut self, key: &'static str) -> Result<&'a Json, Refusal> {
         let scope = self.scope;
         self.opt(key)
             .ok_or_else(|| unknown(format!("contract key {key} missing in {scope}")))
     }
     /// Refuses a key that was not asked for.
-    fn done(self) -> Result<(), Refusal> {
+    pub(crate) fn done(self) -> Result<(), Refusal> {
         match self
             .items
             .iter()

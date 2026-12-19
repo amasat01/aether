@@ -157,7 +157,7 @@ fn axis_args(
 
 /// A read guarded by a `zero` edge's range test: the read inside, a zero outside; the read itself otherwise. A value of rank
 /// zero has the element type's default as its zero; a value of rank above zero a constant of its extents, held as an item so
-/// that both arms have one type.
+/// that both wings have one type.
 fn guarded(
     read: String,
     test: Option<String>,
@@ -313,7 +313,7 @@ pub fn sample_index(dtype: &str) -> Result<String, Refusal> {
 /// The lane's place in its warp: the team prologue binds it.
 pub const WARP_LANE: &str = "hawk_wl";
 
-/// A select. `host` is the blend setting with both arms free to evaluate: a blend at rank 0, a held
+/// A select. `host` is the blend setting with both wings free to evaluate: a blend at rank 0, a held
 /// Item above; otherwise a
 /// ternary at rank 0 and aether::select above.
 /// The select of `args`; the helpers its text calls are pushed on `used`.

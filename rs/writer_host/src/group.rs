@@ -20,8 +20,8 @@ use aether_writers::spell::group::{
     group_calls, group_function_open, key_runs_declarations, lane_pointer_declarations,
     scratch_declare, scratch_slice, work_declare, work_slice,
 };
-use aether_writers::unit::arm::ArmView;
 use aether_writers::unit::group::*;
+use aether_writers::unit::wing::WingView;
 use raptor_door::safe::RxCtxPtr;
 
 /// How the loops of a group reach the lanes of the planes.
@@ -39,13 +39,13 @@ struct LoopLanes<'a> {
 fn chunk_text(
     ctx: RxCtxPtr,
     walk: u32,
-    (unit, arm): (&Unit, ArmView),
+    (unit, wing): (&Unit, WingView),
     sinks: &[u32],
     lanes: &LoopLanes,
     (label, phase): (&str, usize),
     needs: &mut Needs,
 ) -> Result<String, Refusal> {
-    let mut text = loop_text(ctx, walk, (unit, arm), sinks, lanes, (label, phase), needs)?;
+    let mut text = loop_text(ctx, walk, (unit, wing), sinks, lanes, (label, phase), needs)?;
     for combine in lanes.combines.iter().filter(|c| sinks.contains(&c.node)) {
         for line in combine.lines()? {
             text.push_str(&format!("\n{GROUP_INDENT}{line}"));
@@ -59,7 +59,7 @@ fn chunk_text(
 fn loop_text(
     ctx: RxCtxPtr,
     walk: u32,
-    (unit, arm): (&Unit, ArmView),
+    (unit, wing): (&Unit, WingView),
     sinks: &[u32],
     lanes: &LoopLanes,
     (label, phase): (&str, usize),
@@ -70,7 +70,7 @@ fn loop_text(
         ctx,
         walk,
         unit,
-        arm,
+        wing,
         LOOP_INDENT,
         sinks,
         PhaseForm {
@@ -90,7 +90,7 @@ fn loop_text(
         ctx,
         walk,
         unit,
-        arm,
+        wing,
         LOOP_INDENT,
         sinks,
         PhaseForm {
@@ -119,8 +119,8 @@ fn loop_text(
 
 /// The group's body: the scratch arrays, then the loop over the groups of the call with one loop per phase inside.
 pub fn group_body(ctx: RxCtxPtr, walk: u32, unit: &Unit, group: u32) -> Result<Rendered, Refusal> {
-    let arm = ArmView::of::<crate::Host>();
-    let plan = Plan::read(ctx, unit, group, arm)?;
+    let wing = WingView::of::<crate::Host>();
+    let plan = Plan::read(ctx, unit, group, wing)?;
     // the group's own index, as each of the two group loops spells it: a count group's function is given its first lane
     let group_index = match &plan.lanes {
         Lanes::Count(n) => format!("(hawk_base / {n})"),
@@ -176,7 +176,7 @@ pub fn group_body(ctx: RxCtxPtr, walk: u32, unit: &Unit, group: u32) -> Result<R
         per_group.push(chunk_text(
             ctx,
             walk,
-            (unit, arm),
+            (unit, wing),
             &run.sinks,
             &loop_lanes,
             (&run.label, run.phase),

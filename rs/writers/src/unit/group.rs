@@ -1,12 +1,12 @@
-//! A group of lanes as every arm reads it: the group among a unit's sinks, its lanes (`Lanes`), its plan of phases, scratch
-//! planes and combines (`Plan`), the planes its loops hoist and the work arrays of its reduces and scans. Each arm writes the
+//! A group of lanes as every wing reads it: the group among a unit's sinks, its lanes (`Lanes`), its plan of phases, scratch
+//! planes and combines (`Plan`), the planes its loops hoist and the work arrays of its reduces and scans. Each wing writes the
 //! group's body from these.
 use crate::body::scratch::{place_of, Place};
 use crate::ir::refused;
 use crate::spell::group::{
     reduce_bind, reduce_fold, scan_lines, Association, KEY_ORDER, KEY_STARTS, TREE_LANES,
 };
-use crate::unit::arm::ArmView;
+use crate::unit::wing::WingView;
 use aether_contract::names::binding_name;
 use aether_contract::names::work_array;
 use aether_contract::refuse::{fault, not_written, Refusal};
@@ -54,8 +54,8 @@ pub enum Lanes {
 }
 
 /// Why a unit's group is not written for its backend.
-fn unwritten(arm: ArmView, unit: &Unit, what: &str) -> Refusal {
-    let backend = arm.facts.name;
+fn unwritten(wing: WingView, unit: &Unit, what: &str) -> Refusal {
+    let backend = &wing.facts.name;
     not_written(format!(
         "{:?}: {what} is not written on the {backend} yet",
         unit.name
@@ -77,7 +77,7 @@ fn grid_axes(
     ctx: RxCtxPtr,
     group: u32,
     unit: &Unit,
-    arm: ArmView,
+    wing: WingView,
 ) -> Result<(Vec<Axis>, String), Refusal> {
     let grid = safe::field_axes(ctx, group, "grid")
         .map_err(refused)?
@@ -88,7 +88,7 @@ fn grid_axes(
     let fixed: i64 = grid.iter().filter_map(|(_, e)| *e).product();
     if grid.iter().filter(|(_, e)| e.is_none()).count() > 1 {
         return Err(unwritten(
-            arm,
+            wing,
             unit,
             "a group over a launch with two run-time lane axes",
         ));
@@ -475,7 +475,7 @@ fn touched(ctx: RxCtxPtr, sinks: &[u32]) -> Result<Touch, Refusal> {
 fn outside_runs_after(
     ctx: RxCtxPtr,
     unit: &Unit,
-    arm: ArmView,
+    wing: WingView,
     body: &[u32],
     outside: &[u32],
 ) -> Result<bool, Refusal> {
@@ -490,7 +490,7 @@ fn outside_runs_after(
                 .iter()
                 .any(|(other, adds)| other == plane && !(*adds && *accumulates));
             if rewritten || reader.read_elsewhere.contains(plane) {
-                return Err(unwritten(arm,
+                return Err(unwritten(wing,
                     unit,
                     &format!("the plane '{plane}' written on one side of the group and rewritten or read at another lane by {who}"),));
             }
@@ -499,7 +499,7 @@ fn outside_runs_after(
     let reads_body_writes = inside.written.iter().any(|(p, _)| beside.read.contains(p));
     let writes_body_reads = beside.written.iter().any(|(p, _)| inside.read.contains(p));
     if reads_body_writes && writes_body_reads {
-        return Err(unwritten(arm,
+        return Err(unwritten(wing,
             unit,
             "sinks beside a group that read a plane the body writes and write a plane the body reads",));
     }
@@ -678,7 +678,7 @@ fn combines_of(
     ctx: RxCtxPtr,
     group: u32,
     unit: &Unit,
-    arm: ArmView,
+    wing: WingView,
     bound: Option<i64>,
 ) -> Result<Vec<Combine>, Refusal> {
     let nodes = safe::field_node_list(ctx, group, "combines")
@@ -697,7 +697,7 @@ fn combines_of(
         };
         let bound = bound.ok_or_else(|| {
             unwritten(
-                arm,
+                wing,
                 unit,
                 &format!("{what} over a group with no static size"),
             )
@@ -717,7 +717,7 @@ fn combines_of(
             (false, "any") if !tree_holds => Association::Lane,
             (false, "tree") if op == "sum" && !tree_holds => {
                 return Err(unwritten(
-                    arm,
+                    wing,
                     unit,
                     &format!("a group sum in the tree order over more than {TREE_LANES} lanes"),
                 ))
@@ -746,7 +746,7 @@ fn combines_of(
 impl Plan {
     /// Reads the group `group` of the unit, refusing by name what no backend writes: a scratch plane or a reduce in a group
     /// with no static size, and sinks beside the group that no order serves.
-    pub fn read(ctx: RxCtxPtr, unit: &Unit, group: u32, arm: ArmView) -> Result<Self, Refusal> {
+    pub fn read(ctx: RxCtxPtr, unit: &Unit, group: u32, wing: WingView) -> Result<Self, Refusal> {
         let membership = safe::text_field(ctx, group, "membership").map_err(refused)?;
         let (lanes, size, bound) = match membership.as_str() {
             "count" => {
@@ -756,7 +756,7 @@ impl Plan {
                 (Lanes::Count(n), n.to_string(), Some(n))
             }
             "axes" => {
-                let (axes, size) = grid_axes(ctx, group, unit, arm)?;
+                let (axes, size) = grid_axes(ctx, group, unit, wing)?;
                 (Lanes::Axes(axes), size, spanned_lanes(ctx, group)?)
             }
             "key" => {
@@ -786,10 +786,10 @@ impl Plan {
                 bound,
             });
         }
-        let combines = combines_of(ctx, group, unit, arm, bound)?;
+        let combines = combines_of(ctx, group, unit, wing, bound)?;
         let hoisted = hoisted_planes(ctx, &unit.sinks, group)?;
         let outside: Vec<u32> = unit.sinks.iter().copied().filter(|&s| s != group).collect();
-        let after = outside_runs_after(ctx, unit, arm, &body, &outside)?;
+        let after = outside_runs_after(ctx, unit, wing, &body, &outside)?;
         let phase_count = phases.iter().max().map_or(0, |m| *m as usize + 1);
         let mut runs: Vec<Run> = vec![];
         if !outside.is_empty() && !after {

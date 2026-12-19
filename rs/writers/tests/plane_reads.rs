@@ -5,7 +5,7 @@
 #![cfg(raptor_ir_lib)]
 use aether_contract::types::{Access, Axis, Dtype, Role, Slot, Unit, Walk};
 use aether_writers::render_body;
-use aether_writers::unit::arm::ArmView;
+use aether_writers::unit::wing::WingView;
 use raptor_door::decl::rx_ctx;
 use raptor_door::safe;
 use raptor_door::safe::RxCtxPtr;
@@ -140,7 +140,7 @@ fn body_of(with_axes: bool, read: Read) -> String {
             slot(Role::PlaneIn, "a", 1, stated),
         ],
     });
-    let text = render_body(c, walk, &unit, ArmView::of::<Host>(), "")
+    let text = render_body(c, walk, &unit, WingView::of::<Host>(), "")
         .unwrap_or_else(|why| panic!("{}", why.reason));
     // SAFETY: the context is live and nothing reads it after this.
     unsafe { rx_ctx_free(c.raw()) };

@@ -1,4 +1,4 @@
-//! The three calls of the writer door that need no arm: the planes of a unit's group, the exports block of a library set and
+//! The three calls of the writer door that need no wing: the planes of a unit's group, the exports block of a library set and
 //! the author text of a kernel; each answers its text with 0 or a refusal record with its kind.
 //!
 //! Runs only when RAPTOR_IR_LIB names the IR core's static library (see build.rs): the graphs are built through the IR core.

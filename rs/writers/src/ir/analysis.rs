@@ -1,6 +1,6 @@
-//! Questions about the IR that the host arm asks. Each is a C function of the wings library,
+//! Questions about the IR that the host wing asks. Each is a C function of the wings library,
 //! declared here and resolved
-//! when the final binary is linked; the arm ports none of them. Handles are those of the walk's
+//! when the final binary is linked; the wing ports none of them. Handles are those of the walk's
 //! context.
 use crate::ir::refused;
 use aether_contract::refuse::{fault, nib, Refusal, RefusalKind};
@@ -272,7 +272,14 @@ pub fn lane_form_access(ctx: RxCtxPtr, walk: u32) -> Result<bool, Refusal> {
 /// The top-level loops the host runs interchanged.
 pub fn interchanged_loops(ctx: RxCtxPtr, walk: u32) -> Result<Vec<u32>, Refusal> {
     list(ctx, "interchanged_loops", |b, c, n| unsafe {
-        rw_cpu_interchanged_loops(ctx.raw(), walk, runtime_names::UNROLL_LIMIT, b, c, n)
+        rw_cpu_interchanged_loops(
+            ctx.raw(),
+            walk,
+            aether_contract::names::UNROLL_LIMIT,
+            b,
+            c,
+            n,
+        )
     })
 }
 /// The whole kernel's nodes and everything inside their loop bodies, in order.

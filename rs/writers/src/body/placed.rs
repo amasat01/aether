@@ -140,7 +140,7 @@ pub(super) fn is_absorbed(f: &Frame, p: usize) -> bool {
     f.placed && f.absorbed.contains(&f.node(p).h)
 }
 
-/// The lane proxy of a plane leaf a placement writes: a row of the tile the arm declares, read by
+/// The lane proxy of a plane leaf a placement writes: a row of the tile the wing declares, read by
 /// the lane's own index.
 pub(super) fn plane_leaf(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     let h = f.node(p).h;
@@ -170,7 +170,7 @@ pub(super) fn plane_leaf(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
         .find(|w| w.0 == name)
         .ok_or_else(|| nib("a plane no placement records"))?
         .1;
-    if f.arm().facts.sample_per_thread {
+    if f.wing().facts.sample_per_thread {
         // a device lane has no tile around the body: the proxy is the sample's row of the plane, declared where it is read
         f.emit(format!(
             "const auto {proxy} = hawk_abi::tiled<Real, {wide}>({plane}, {});",

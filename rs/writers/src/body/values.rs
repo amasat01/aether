@@ -217,7 +217,7 @@ pub fn constant(f: &Frame, p: usize) -> Result<Out, Refusal> {
     ))
 }
 
-/// A select between two values: a conditional expression when both arms may run freely, else the
+/// A select between two values: a conditional expression when both wings may run freely, else the
 /// library's select.
 pub fn select(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     let (o1, o2) = (f.node(p).ops[1], f.node(p).ops[2]);
@@ -242,7 +242,7 @@ pub fn select(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     Ok(Out::Value(text, None))
 }
 
-/// Whether both arms may run whatever the condition says: no computed-index read, tape, loop or
+/// Whether both wings may run whatever the condition says: no computed-index read, tape, loop or
 /// run-time component index below them.
 fn evaluates_freely(f: &Frame, a: u32, b: u32) -> Result<bool, Refusal> {
     let (mut stack, mut seen) = (vec![a, b], vec![]);

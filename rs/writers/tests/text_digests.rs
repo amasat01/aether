@@ -12,8 +12,8 @@ mod common;
 mod stored;
 
 use aether_contract::types::{Dtype, Role};
-use aether_writers::unit::arm::render_with;
 use aether_writers::unit::entry::Written;
+use aether_writers::unit::wing::render_with;
 use common::{leaf, make, op, slot, Fixture};
 use std::io::Write;
 use stored::stored;
@@ -87,12 +87,13 @@ fn real_math(scalar: &str) -> Fixture {
 /// the facts JSON and the writer's facts, each ended by a zero byte.
 fn read_back(source: &Written) -> Vec<u8> {
     let facts = format!("{:?}", source.facts);
+    let meta = aether_contract::json::Json::Obj(source.meta.members()).to_text();
     let mut bytes = vec![];
     for part in [
         source.text.as_str(),
         &source.body,
         &source.entry,
-        &source.meta.json(),
+        &meta,
         &facts,
     ] {
         bytes.extend_from_slice(part.as_bytes());

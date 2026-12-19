@@ -1,7 +1,7 @@
 //! Lane segments: the body of a kernel cut at the loops the host runs interchanged. A cut loop
 //! renders one trip for one lane
 //! into a text of its own; the text before it, between two cuts and after the last one are the
-//! segments. The arm composes the
+//! segments. The wing composes the
 //! interchanged unit from them.
 pub use super::model::{Carry, CutLoop, LaneSegments};
 use crate::body::frame::buffer::Buffer;

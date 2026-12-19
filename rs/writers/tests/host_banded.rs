@@ -2,8 +2,8 @@
 use aether_contract::refuse::RefusalKind;
 use aether_contract::types::{Access, Form, Grid, TeamStage, Unit, Walk};
 use aether_writers::stage_body;
-use aether_writers::unit::arm::ArmView;
 use aether_writers::unit::entry::Render;
+use aether_writers::unit::wing::WingView;
 use raptor_door::safe::RxCtxPtr;
 use writer_device::Device;
 use writer_host::render::render;
@@ -64,7 +64,7 @@ fn the_host_refuses_a_banded_team_stage_by_name_and_the_device_writes_it() {
         unsafe { RxCtxPtr::new(std::ptr::null_mut()) },
         &unit,
         &stage,
-        ArmView::of::<Host>(),
+        WingView::of::<Host>(),
     )
     .map(|_| ())
     .unwrap_err();
@@ -79,7 +79,7 @@ fn the_host_refuses_a_banded_team_stage_by_name_and_the_device_writes_it() {
         unsafe { RxCtxPtr::new(std::ptr::null_mut()) },
         &unit,
         &stage,
-        ArmView::of::<Device>(),
+        WingView::of::<Device>(),
     )
     .is_ok());
 }

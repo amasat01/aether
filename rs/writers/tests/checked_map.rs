@@ -4,8 +4,8 @@
 use aether_contract::refuse::RefusalKind;
 use aether_contract::types::{Grid, MapBits, MapFault, Step, StepOp, TeamStage, Unit};
 use aether_writers::stage_body;
-use aether_writers::unit::arm::ArmView;
 use aether_writers::unit::entry::Render;
+use aether_writers::unit::wing::WingView;
 use raptor_door::safe::RxCtxPtr;
 use writer_device::Device;
 use writer_host::Host;
@@ -133,7 +133,7 @@ fn stage_over(unit: &Unit, bits: MapBits) -> TeamStage {
 /// text is the one over no map, and it names neither the map, its count nor its fault plane.
 #[test]
 fn a_keyed_sum_over_a_caller_map_reads_its_own_rows_and_never_the_map_on_both_targets() {
-    for arm in [ArmView::of::<Host>(), ArmView::of::<Device>()] {
+    for wing in [WingView::of::<Host>(), WingView::of::<Device>()] {
         let unit = checked_unit();
         let mut plain = stage_over(&unit, MapBits::B32);
         plain.active = None;
@@ -141,7 +141,7 @@ fn a_keyed_sum_over_a_caller_map_reads_its_own_rows_and_never_the_map_on_both_ta
             unsafe { RxCtxPtr::new(std::ptr::null_mut()) },
             &unit,
             &plain,
-            arm,
+            wing,
         )
         .unwrap()
         .text;
@@ -154,7 +154,7 @@ fn a_keyed_sum_over_a_caller_map_reads_its_own_rows_and_never_the_map_on_both_ta
                 unsafe { RxCtxPtr::new(std::ptr::null_mut()) },
                 &unit,
                 &stage_over(&unit, bits),
-                arm,
+                wing,
             )
             .unwrap()
             .text;
@@ -177,7 +177,7 @@ fn a_team_stage_over_a_lane_set_that_reads_an_input_in_place_is_refused_by_name(
         unsafe { RxCtxPtr::new(std::ptr::null_mut()) },
         &unit,
         &stage,
-        ArmView::of::<Host>(),
+        WingView::of::<Host>(),
     )
     .map(|_| ())
     .unwrap_err();

@@ -1,17 +1,17 @@
-//! The pipeline every arm's unit is written through: the unit read once into a typed `Unit` with its least-squares nodes
-//! lowered (`lowered`), the body the core writes for it, the arm's text around the body and what the writer decided about
-//! the unit (`written`). The arm is a type parameter: the core reads it only through `ArmView`.
+//! The pipeline every wing's unit is written through: the unit read once into a typed `Unit` with its least-squares nodes
+//! lowered (`lowered`), the body the core writes for it, the wing's text around the body and what the writer decided about
+//! the unit (`written`). The wing is a type parameter: the core reads it only through `WingView`.
 use crate::body::frame::needs::{Need, Needs, Rendered};
 use crate::ir::refused;
-use crate::unit::arm::{ArmView, BodyArm};
-use crate::unit::Meta;
+use crate::unit::wing::{BodyWing, WingView};
+use aether_contract::answer::Meta;
 use aether_contract::answer::{CompanionFact, Facts, StepFacts};
-use aether_contract::json::{Contract, Json};
+use aether_contract::json::Contract;
 use aether_contract::refuse::{fault, unknown, Refusal};
 use aether_contract::types::{Dtype, Form, Unit};
 use raptor_door::safe::{self, RxCtxPtr};
 
-/// A written unit: the text, the body inside it, the entry name, the facts JSON (`Meta::json`) and what the writer decided.
+/// A written unit: the text, the body inside it, the entry name, the facts (`Meta`) and what the writer decided.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Written {
     /// The unit's whole translation-unit text.
@@ -20,41 +20,10 @@ pub struct Written {
     pub body: String,
     /// The entry function's name.
     pub entry: String,
-    /// The unit's facts: target word, mode, vectorised and the thread box (`Meta::json` writes them as JSON).
+    /// The unit's facts: target word, mode, vectorised and the thread box .
     pub meta: Meta,
     /// What the writer decided about the unit that its caller states.
     pub facts: Facts,
-}
-
-impl Meta {
-    /// The facts as JSON text: target, mode, vectorised and the thread box (null when none).
-    pub fn json(&self) -> String {
-        Json::Obj(self.members()).to_text()
-    }
-
-    /// The facts as the members of a JSON object: `target`, `mode`, `vectorised` and `box` (`{axis, T, stride}`, null when
-    /// none).
-    pub fn members(&self) -> Vec<(String, Json)> {
-        let number = |n: i64| Json::Num(n.to_string());
-        let boxed = match &self.thread_box {
-            Some(aether_contract::types::ThreadBox {
-                axis: Some(axis),
-                t,
-                stride,
-            }) => Json::Obj(vec![
-                ("axis".into(), number(*axis)),
-                ("T".into(), number(*t)),
-                ("stride".into(), number(*stride)),
-            ]),
-            _ => Json::Null,
-        };
-        vec![
-            ("target".into(), Json::Str(self.target.into())),
-            ("mode".into(), Json::Str(self.mode.into())),
-            ("vectorised".into(), Json::Bool(self.vectorised)),
-            ("box".into(), boxed),
-        ]
-    }
 }
 
 /// What one render owns besides the unit: the body it wrote and whether that body draws random
@@ -83,27 +52,27 @@ pub struct Prepared {
 /// The body of the unit and whether it draws random numbers, written here (a team stage's body is
 /// the stage's, not the walk's), with the needs recorded while the walk's own render wrote it (a
 /// composed body merges those of its parts).
-fn body_of<A: BodyArm>(
+fn body_of<A: BodyWing>(
     ctx: RxCtxPtr,
     prepared: &Prepared,
 ) -> Result<(String, bool, Needs), Refusal> {
     let (walk, unit) = (prepared.walk, &prepared.unit);
-    let arm = ArmView::of::<A>();
+    let wing = WingView::of::<A>();
     let rendered = if let Some(group) = crate::unit::group::of(ctx, walk, unit)? {
         A::group_body(ctx, walk, unit, group)?
     } else if let Form::TeamStage(stage) = &unit.form {
-        crate::unit::team_stage::stage_body(ctx, unit, stage, arm)?
+        crate::unit::team_stage::stage_body(ctx, unit, stage, wing)?
     } else if let Form::Fused(_) = &unit.form {
-        crate::unit::fused::fused_body(ctx, walk, unit, arm, "        ")?
-    } else if let Some(boxed) = crate::unit::boxed::boxed_body(ctx, walk, unit, arm)? {
+        crate::unit::fused::fused_body(ctx, walk, unit, wing, "        ")?
+    } else if let Some(boxed) = crate::unit::boxed::boxed_body(ctx, walk, unit, wing)? {
         boxed
-    } else if let Some(parts) = crate::unit::two_path::two_path_body(ctx, walk, unit, arm)? {
+    } else if let Some(parts) = crate::unit::two_path::two_path_body(ctx, walk, unit, wing)? {
         Rendered {
             text: parts.joined(),
             needs: parts.needs,
         }
     } else {
-        crate::body::render_body_with_needs(ctx, walk, unit, arm, "        ")?
+        crate::body::render_body_with_needs(ctx, walk, unit, wing, "        ")?
     };
     let random = rendered.needs.has(Need::Random);
     Ok((rendered.text, random, rendered.needs))
@@ -154,11 +123,11 @@ pub fn lowered(ctx: RxCtxPtr, walk: u32, contract_json: &str) -> Result<Prepared
     Ok(unchanged(walk, unit))
 }
 
-/// The written unit of what `lowered` read, by the arm `A`.
-pub(crate) fn written<A: BodyArm>(ctx: RxCtxPtr, prepared: Prepared) -> Result<Written, Refusal> {
+/// The written unit of what `lowered` read, by the wing `A`.
+pub(crate) fn written<A: BodyWing>(ctx: RxCtxPtr, prepared: Prepared) -> Result<Written, Refusal> {
     let (body, needs_random, mut needs) = body_of::<A>(ctx, &prepared)?;
     let (functions, function_needs) =
-        crate::body::function::definitions(ctx, &prepared.unit, ArmView::of::<A>())?;
+        crate::body::function::definitions(ctx, &prepared.unit, WingView::of::<A>())?;
     needs.merge(&function_needs);
     let walk = prepared.walk;
     let render_input = Render {
@@ -173,9 +142,9 @@ pub(crate) fn written<A: BodyArm>(ctx: RxCtxPtr, prepared: Prepared) -> Result<W
     Ok(source)
 }
 
-/// What the writer decided about a rendered unit: the exported symbol (an entry carries its arm's suffix), the row planes
+/// What the writer decided about a rendered unit: the exported symbol (an entry carries its wing's suffix), the row planes
 /// of its sample sums and its companion planes.
-fn facts_of<A: BodyArm>(
+fn facts_of<A: BodyWing>(
     ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
@@ -197,7 +166,7 @@ fn facts_of<A: BodyArm>(
                 target,
             })
             .collect(),
-        step: step_of(ctx, walk, unit, ArmView::of::<A>())?,
+        step: step_of(ctx, walk, unit, WingView::of::<A>())?,
         mix_planes: mix_planes(ctx, walk)?,
         // the device render knows whether it cut the fast entries and names them
         persist_function: source.facts.persist_function.clone(),
@@ -209,7 +178,7 @@ fn facts_of<A: BodyArm>(
 }
 
 /// The map slot of the fault plane the unit's range-checked map reads claim a bad word in: the unit's active set states it, and
-/// every arm that writes a unit over such a set writes its reads checked (or refuses the unit).
+/// every wing that writes a unit over such a set writes its reads checked (or refuses the unit).
 fn fault_slot(unit: &Unit) -> Option<i64> {
     unit.active.as_ref()?.fault.as_ref().map(|f| f.map_slot)
 }
@@ -240,14 +209,14 @@ fn step_of(
     ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
-    arm: ArmView,
+    wing: WingView,
 ) -> Result<Option<StepFacts>, Refusal> {
     let finishes = unit.walk.as_ref().is_some_and(|w| w.finish.is_some());
     if !finishes {
         return Ok(None);
     }
     Ok(
-        crate::lanes::lane_split(ctx, walk, unit, arm, "        ")?.map(|(split, _)| StepFacts {
+        crate::lanes::lane_split(ctx, walk, unit, wing, "        ")?.map(|(split, _)| StepFacts {
             ops: split.op_count as i64,
             entry_counts: split.guard.is_some(),
         }),

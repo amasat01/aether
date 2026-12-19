@@ -1,9 +1,13 @@
 //! The names a unit's slots and planes are bound under, and how a slot crosses the launch boundary. The writers spell them
 //! into the text and the lowering reads them to name the slots the runtime makes, so one definition serves both.
-use crate::refuse::{bad, nib, Refusal};
+use crate::refuse::{bad, fault, nib, Refusal};
 
 /// The role of a written plane the runtime leaves as it is: the IR role `plane_out` for a plane a store writes.
 pub const KEPT_PLANE: &str = "plane_out";
+
+/// The most trips of a loop the host compiler fully unrolls: the writers and the lowering read the host's interchanged loops
+/// under it.
+pub const UNROLL_LIMIT: i64 = 16;
 
 /// The name of the lookup plane a finishing unit counts its finished samples in.
 pub const FINISHED_PLANE: &str = "finished_count";
@@ -123,10 +127,73 @@ pub fn mirror_of(role: &str, rank: usize) -> Result<&'static str, Refusal> {
     }
 }
 
+/// One part of a companion pair as the IR's door answers it: absent, a whole number or a text. A pair names its planes, so
+/// only a text is a part a pair may hold; the other kinds are the door's and are refused by `companion_pairs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompanionPart {
+    /// The part is absent.
+    Absent,
+    /// A whole number.
+    Number(i64),
+    /// A text: the name of a plane.
+    Text(String),
+}
+
+/// The companion pairs `parts` holds, as (the correction plane, the plane it corrects), in their order.
+///
+/// # Errors
+/// A fault naming the pair (by its position) and the part that is not a text.
+pub fn companion_pairs(
+    parts: Vec<(CompanionPart, CompanionPart)>,
+) -> Result<Vec<(String, String)>, Refusal> {
+    parts
+        .into_iter()
+        .enumerate()
+        .map(|(k, pair)| match pair {
+            (CompanionPart::Text(correction), CompanionPart::Text(corrected)) => {
+                Ok((correction, corrected))
+            }
+            (CompanionPart::Text(_), _) => Err(fault(format!(
+                "companion pair {k}: the plane it corrects is not a text"
+            ))),
+            _ => Err(fault(format!(
+                "companion pair {k}: the correction plane is not a text"
+            ))),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     //! The names and the launch-boundary shape of a slot by its role and rank.
     use super::*;
+
+    /// Oracle: the pairs as written: each pair of two texts is (correction plane, plane it corrects), in order; a pair with
+    /// a part that is not a text is refused as a fault naming the pair and the part.
+    #[test]
+    fn companion_pairs_of_two_texts_are_read_and_any_other_part_is_refused_by_name() {
+        let text = |t: &str| CompanionPart::Text(t.into());
+        assert_eq!(
+            companion_pairs(vec![(text("s_c"), text("s")), (text("t_c"), text("t"))]),
+            Ok(vec![("s_c".into(), "s".into()), ("t_c".into(), "t".into())])
+        );
+        assert_eq!(companion_pairs(vec![]), Ok(vec![]));
+        assert_eq!(
+            companion_pairs(vec![
+                (text("s_c"), text("s")),
+                (CompanionPart::Absent, text("t"))
+            ]),
+            Err(crate::refuse::fault(
+                "companion pair 1: the correction plane is not a text"
+            ))
+        );
+        assert_eq!(
+            companion_pairs(vec![(text("s_c"), CompanionPart::Number(3))]),
+            Err(crate::refuse::fault(
+                "companion pair 0: the plane it corrects is not a text"
+            ))
+        );
+    }
 
     /// Oracle: the table above, read by hand: a role pinned to the scalar handle refuses a plane of a rank (a plane needs the larger
     /// mirror, which that role has no packing for) and takes a rank-0 slot; a role read by reference takes any rank.

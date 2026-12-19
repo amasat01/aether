@@ -1,5 +1,5 @@
-//! The writer core: the body of a numeric kernel written from a recorded node walk, and the pipeline every arm writes its
-//! unit through (`unit::arm`). An arm crate writes the text around the body for its target.
+//! The writer core: the body of a numeric kernel written from a recorded node walk, and the pipeline every wing writes its
+//! unit through (`unit::wing`). A wing crate writes the text around the body for its target.
 #![warn(missing_docs)]
 #![warn(clippy::missing_docs_in_private_items)]
 pub mod author;

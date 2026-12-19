@@ -17,11 +17,11 @@ use aether_writers::spell::group::{
     key_runs_declarations, lane_pointer_declarations, scratch_array, scratch_slice, scratch_type,
     work_slice,
 };
-use aether_writers::unit::arm::ArmView;
 use aether_writers::unit::group::{
     axes_group_lines, key_run_lines, lane_binding, lane_expression, reach, Combine, Lanes, Plan,
     GROUP_INDENT,
 };
+use aether_writers::unit::wing::WingView;
 use raptor_door::safe::RxCtxPtr;
 
 /// The indent of the statements inside a phase loop: the lane's binding and the phase's body.
@@ -172,7 +172,7 @@ fn group_lines(lanes: &Lanes, size: &str) -> Result<Vec<String>, Refusal> {
 
 /// The body of the unit: the scratch, the block's group, and one strided loop per run with a barrier between runs.
 pub fn group_body(ctx: RxCtxPtr, walk: u32, unit: &Unit, group: u32) -> Result<Rendered, Refusal> {
-    let plan = Plan::read(ctx, unit, group, ArmView::of::<crate::Device>())?;
+    let plan = Plan::read(ctx, unit, group, WingView::of::<crate::Device>())?;
     let outputs = plan.pointer_outputs()?;
     let lane = lane_expression(&plan.lanes);
     let mut text = carve(&carved(&plan, unit))?;
@@ -199,7 +199,7 @@ pub fn group_body(ctx: RxCtxPtr, walk: u32, unit: &Unit, group: u32) -> Result<R
             ctx,
             walk,
             unit,
-            ArmView::of::<crate::Device>(),
+            WingView::of::<crate::Device>(),
             LOOP_INDENT,
             &run.sinks,
             PhaseForm {

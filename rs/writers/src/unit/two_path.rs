@@ -4,7 +4,7 @@
 use crate::body::frame::needs::{Needs, Rendered};
 use crate::body::render_body_over_with_needs;
 use crate::ir::refused;
-use crate::unit::arm::ArmView;
+use crate::unit::wing::WingView;
 use aether_contract::refuse::{bad, nib, Refusal};
 use aether_contract::types::{Form, OneStep, SinkPolicy, Unit};
 use raptor_door::safe;
@@ -30,13 +30,13 @@ pub fn single_body(
     ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
-    arm: ArmView,
+    wing: WingView,
 ) -> Result<Option<Rendered>, Refusal> {
     let Some(step) = step_of(unit) else {
         return Ok(None);
     };
     let step_walk = safe::canonical_like(ctx, &step.sinks, walk).map_err(refused)?;
-    render_body_over_with_needs(ctx, step_walk, unit, arm, &" ".repeat(8), &step.sinks).map(Some)
+    render_body_over_with_needs(ctx, step_walk, unit, wing, &" ".repeat(8), &step.sinks).map(Some)
 }
 
 /// The single step's walk handle and the walk record the unit holds for it.
@@ -74,12 +74,12 @@ pub fn two_path_body(
     ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
-    arm: ArmView,
+    wing: WingView,
 ) -> Result<Option<BodyParts>, Refusal> {
-    let Some(single) = single_body(ctx, walk, unit, arm)? else {
+    let Some(single) = single_body(ctx, walk, unit, wing)? else {
         return Ok(None);
     };
-    let fused = render_body_over_with_needs(ctx, walk, unit, arm, &" ".repeat(8), &unit.sinks)?;
+    let fused = render_body_over_with_needs(ctx, walk, unit, wing, &" ".repeat(8), &unit.sinks)?;
     let mut needs = single.needs.clone();
     needs.merge(&fused.needs);
     Ok(Some(BodyParts {
@@ -90,8 +90,8 @@ pub fn two_path_body(
 }
 
 /// The two bodies of a two-path unit that has a single step; a refusal when it has none.
-pub fn parts(ctx: RxCtxPtr, walk: u32, unit: &Unit, arm: ArmView) -> Result<BodyParts, Refusal> {
-    let parts = two_path_body(ctx, walk, unit, arm)?
+pub fn parts(ctx: RxCtxPtr, walk: u32, unit: &Unit, wing: WingView) -> Result<BodyParts, Refusal> {
+    let parts = two_path_body(ctx, walk, unit, wing)?
         .ok_or_else(|| nib("a two-path unit without a single step"))?;
     Ok(parts)
 }

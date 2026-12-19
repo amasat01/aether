@@ -5,7 +5,7 @@
 use crate::body::frame::needs::{Needs, Rendered};
 use crate::body::render_body_over_with_needs;
 use crate::ir::refused;
-use crate::unit::arm::ArmView;
+use crate::unit::wing::WingView;
 use aether_contract::refuse::{nib, Refusal};
 use aether_contract::types::{Form, Unit};
 use raptor_door::safe;
@@ -18,7 +18,7 @@ pub fn fused_body(
     ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
-    arm: ArmView,
+    wing: WingView,
     indent: &str,
 ) -> Result<Rendered, Refusal> {
     let Form::Fused(lanes) = &unit.form else {
@@ -40,7 +40,7 @@ pub fn fused_body(
         let lane_walk = safe::canonical_like(ctx, sinks, walk).map_err(refused)?;
         let inner = format!("{indent}    ");
         chunks.push(format!("{indent}{{  // lane {name}"));
-        let lane_body = render_body_over_with_needs(ctx, lane_walk, unit, arm, &inner, sinks)?;
+        let lane_body = render_body_over_with_needs(ctx, lane_walk, unit, wing, &inner, sinks)?;
         needs.merge(&lane_body.needs);
         chunks.push(lane_body.text);
         chunks.push(format!("{indent}}}  // lane {name}"));

@@ -7,7 +7,7 @@
 //! sinks and the guard's close. The steps run in this order; the text depends on it.
 use super::*;
 use crate::ir::refused;
-use crate::unit::arm::ArmView;
+use crate::unit::wing::WingView;
 use aether_contract::refuse::{nib, Refusal};
 use raptor_door::safe::{self, RxCtxPtr};
 
@@ -71,7 +71,7 @@ pub(super) struct Given<'a> {
 pub(super) fn render_frame_over<'e>(
     ctx: RxCtxPtr,
     walk: u32,
-    (unit, arm): (&Unit, ArmView),
+    (unit, wing): (&Unit, WingView),
     indent: &str,
     cut: &[u32],
     emit: Option<&'e mut dyn LoopEmitter>,
@@ -102,7 +102,7 @@ pub(super) fn render_frame_over<'e>(
         ctx,
         walk,
         unit,
-        arm,
+        wing,
         cut,
         emit,
         (rows, outside, forced),
@@ -391,7 +391,7 @@ fn new_frame<'e>(
     ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
-    arm: ArmView,
+    wing: WingView,
     cut: &[u32],
     emit: Option<&'e mut dyn LoopEmitter>,
     rows: (WalkRows, Vec<bool>, Vec<bool>),
@@ -431,13 +431,13 @@ fn new_frame<'e>(
         pointer_outputs: vec![],
         returns: false,
         compensated: None,
-        placed: arm.facts.sample_per_thread || (!cut.is_empty() && !one_trip),
+        placed: wing.facts.sample_per_thread || (!cut.is_empty() && !one_trip),
         absorbed: Default::default(),
         proxies: vec![],
         stores: Default::default(),
         mutable_carries: Default::default(),
         unit: unit.clone(),
-        arm,
+        wing,
     }
 }
 

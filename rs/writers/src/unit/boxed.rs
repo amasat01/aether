@@ -5,7 +5,7 @@ use crate::body::frame::needs::Rendered;
 use crate::body::render_body_over_with_needs;
 use crate::ir::analysis as an;
 use crate::ir::refused;
-use crate::unit::arm::ArmView;
+use crate::unit::wing::WingView;
 use aether_contract::refuse::{nib, Refusal};
 use aether_contract::types::Unit;
 use raptor_door::safe;
@@ -28,7 +28,7 @@ pub fn boxed_body(
     ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
-    arm: ArmView,
+    wing: WingView,
 ) -> Result<Option<Rendered>, Refusal> {
     let Some((lanes, stride, axis)) = box_record(unit) else {
         return Ok(None);
@@ -36,9 +36,9 @@ pub fn boxed_body(
     let sinks = unit.sinks.clone();
     let copies = an::boxed_sinks(ctx, &sinks, axis, lanes, stride)
         .map_err(|why| nib(format!("a boxed unit ({why})")))?;
-    let plain = render_body_over_with_needs(ctx, walk, unit, arm, &" ".repeat(16), &sinks)?;
+    let plain = render_body_over_with_needs(ctx, walk, unit, wing, &" ".repeat(16), &sinks)?;
     let boxed_walk = safe::canonical_like(ctx, &copies, walk).map_err(refused)?;
-    let boxed = render_body_over_with_needs(ctx, boxed_walk, unit, arm, &" ".repeat(12), &copies)?;
+    let boxed = render_body_over_with_needs(ctx, boxed_walk, unit, wing, &" ".repeat(12), &copies)?;
     let mut needs = plain.needs.clone();
     needs.merge(&boxed.needs);
     Ok(Some(Rendered {

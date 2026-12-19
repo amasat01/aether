@@ -1,7 +1,7 @@
 //! The banded forms of the ordered team stages: every partial sum is a `BandPartial` folded with
 //! `BandAccum`, in the order of the float stages, and a stored cell is encoded once, at the end.
 //! Each function writes the lines a step writes in the float form, over the bindings its caller names.
-use aether_writers::unit::arm::BinForms;
+use aether_writers::unit::wing::BinForms;
 
 /// The accumulator type.
 const ACC: &str = "aether::banded::BandAccum";

@@ -72,3 +72,39 @@ pub fn fault(reason: impl fmt::Display) -> Refusal {
         reason: reason.to_string(),
     }
 }
+
+/// The refusal an error of the IR core's door stands for, from its status number (`raptor_ir.h`: 1 refused, 2 a bad
+/// argument): a construct the core refuses is not written (`nib`), a bad argument is a bad request, any other status is a
+/// fault. The reason is the door's.
+pub fn from_status(status: i32, reason: impl fmt::Display) -> Refusal {
+    match status {
+        1 => nib(reason),
+        2 => bad(reason),
+        _ => fault(reason),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The refusal of a door status.
+    use super::{from_status, Refusal, RefusalKind};
+
+    /// Oracle: `raptor_ir.h`'s numbering: 1 refused, 2 a bad argument, every other status (3 truncated, 4 a panic, an unknown
+    /// number) a fault; the reason is kept.
+    #[test]
+    fn a_door_status_is_the_refusal_of_its_kind() {
+        let kind = |status: i32| from_status(status, "why").kind;
+        assert_eq!(kind(1), RefusalKind::NotWritten);
+        assert_eq!(kind(2), RefusalKind::BadRequest);
+        for other in [3, 4, 0, -1, 99] {
+            assert_eq!(kind(other), RefusalKind::Fault);
+        }
+        assert_eq!(
+            from_status(2, "no context"),
+            Refusal {
+                kind: RefusalKind::BadRequest,
+                reason: "no context".into()
+            }
+        );
+    }
+}

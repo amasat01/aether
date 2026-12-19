@@ -7,6 +7,7 @@ use crate::interchange;
 use crate::lane_text::{host_mask_helpers, INDEPENDENT_ITERATIONS};
 use crate::split;
 use aether_contract::answer::Facts;
+use aether_contract::answer::Meta;
 use aether_contract::names::binding_name;
 use aether_contract::names::ZEROED_PLANE;
 use aether_contract::refuse::{bad, fault, nib, Refusal};
@@ -18,23 +19,23 @@ use aether_writers::ir::analysis as an;
 use aether_writers::ir::refused;
 use aether_writers::kind::OpKind;
 use aether_writers::spell::integers::{integer_type, Text};
-use aether_writers::unit::arm::ArmView;
-use aether_writers::unit::arm::{Arm, BodyArm};
 use aether_writers::unit::entry::{Render, Written};
 use aether_writers::unit::sums::*;
 use aether_writers::unit::two_path;
+use aether_writers::unit::wing::WingView;
+use aether_writers::unit::wing::{BodyWing, Wing};
 use aether_writers::unit::*;
 use raptor_door::safe;
 use raptor_door::safe::RxCtxPtr;
 
-/// The host's spellings of the helpers that have one arm per target.
-const HOST_ARMS: Arms = Arms {
-    accum_add: ARM_ACCUM_ADD,
-    accum_add_compensated: ARM_ACCUM_ADD_COMPENSATED,
-    accum_or: ARM_ACCUM_OR,
-    finish_count: |_| Some(ARM_FINISH_COUNT),
-    mix_count: ARM_MIX_COUNT,
-    spacing: ARM_SPACING,
+/// The host's spellings of the helpers that have one wing per target.
+const HOST_WINGS: Wings = Wings {
+    accum_add: WING_ACCUM_ADD,
+    accum_add_compensated: WING_ACCUM_ADD_COMPENSATED,
+    accum_or: WING_ACCUM_OR,
+    finish_count: |_| Some(WING_FINISH_COUNT),
+    mix_count: WING_MIX_COUNT,
+    spacing: WING_SPACING,
     tiled: "",
     warp_sum: "",
     sample_sum_warp: "",
@@ -199,8 +200,7 @@ fn loop_keeps_lanes(
         .map_err(refused)?
         .ok_or_else(|| fault("loop trip is not a number"))?;
     Ok(!(dynamic
-        || (trip > aether_writers::ir::runtime_names::UNROLL_LIMIT
-            && !inner_of_lanes.contains(&node))))
+        || (trip > aether_contract::names::UNROLL_LIMIT && !inner_of_lanes.contains(&node))))
 }
 
 /// Whether an operation is a factorisation or a consumer of one: each branches per lane.
@@ -474,7 +474,7 @@ fn interchange_of(
         ctx,
         walk,
         unit,
-        ArmView::of::<super::Host>(),
+        WingView::of::<super::Host>(),
         "        ",
         &cut,
     )?;
@@ -551,7 +551,7 @@ fn entry_lines(
         }
         let unit = input.unit;
         let two_path::BodyParts { single, fused, .. } =
-            two_path::parts(ctx, walk, unit, ArmView::of::<super::Host>())?;
+            two_path::parts(ctx, walk, unit, WingView::of::<super::Host>())?;
         let (step_handle, step_walk) = two_path::step_walk(ctx, walk, unit)?;
         let step_lane = lane_shape(ctx, step_handle, &step_walk, shape.team, &shape.active)?;
         let (one_open, one_close) =
@@ -663,7 +663,13 @@ pub fn render(ctx: RxCtxPtr, walk: u32, input: &Render) -> Result<Written, Refus
     let entry = entry_lines(ctx, walk, input, &shape, frame, &interchange.text, &sums)?;
     let mut parts = vec![
         format!("// HAWK-emitted host translation unit (scalar mode: {}).\n// Body text is the ONE renderer's; this file is the entry wrapper.\n", m.id),
-        prelude(&m, super::Host::SPELLING.helper_qualifier, &HOST_ARMS, &needs)?,
+        prelude(
+            &m,
+            super::Host::SPELLING.helper_qualifier,
+            &super::Host::FACTS.unit_includes,
+            &HOST_WINGS,
+            &needs,
+        )?,
         extra,
         export_lines(unit, &interchange)?,
         input.functions.clone(),
@@ -682,8 +688,8 @@ pub fn render(ctx: RxCtxPtr, walk: u32, input: &Render) -> Result<Written, Refus
         body: input.body.clone(),
         entry: name,
         meta: Meta {
-            target: super::Host::FACTS.meta_word,
-            mode: m.id,
+            target: super::Host::FACTS.meta_word.to_string(),
+            mode: m.id.into(),
             vectorised,
             thread_box: unit.thread_box.clone(),
         },
@@ -1460,7 +1466,7 @@ int main() {{
             unsafe { RxCtxPtr::new(std::ptr::null_mut()) },
             &keyed_unit(),
             &stage,
-            ArmView::of::<crate::Host>(),
+            WingView::of::<crate::Host>(),
         )
         .unwrap()
         .text;

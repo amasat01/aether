@@ -1,4 +1,4 @@
-//! A counted loop with an exit is written by every arm: a `for` whose trips the caller counts at run time and whose body
+//! A counted loop with an exit is written by every wing: a `for` whose trips the caller counts at run time and whose body
 //! leaves early on a condition is written by the host, device and plain-C writers, each with the exit as a `break`.
 //!
 //! Runs only when RAPTOR_IR_LIB names the IR core's static library (see build.rs): the unit is written from a built graph.
@@ -10,7 +10,7 @@ mod embedded_c;
 mod stored;
 
 use aether_contract::types::{Dtype, Role};
-use aether_writers::unit::arm::render_with;
+use aether_writers::unit::wing::render_with;
 use common::{leaf, make, op, slot, Fixture};
 use raptor_door::decl::rx_ctx;
 use raptor_door::safe;
@@ -98,9 +98,9 @@ fn counted_with_exit() -> Fixture {
     })
 }
 
-/// Oracle: the source's loop is counted by the uniform `n` (its field `uni_n`) and its exit is a `break`, in every arm's text.
+/// Oracle: the source's loop is counted by the uniform `n` (its field `uni_n`) and its exit is a `break`, in every wing's text.
 #[test]
-fn a_counted_loop_with_an_exit_is_written_by_every_arm() {
+fn a_counted_loop_with_an_exit_is_written_by_every_wing() {
     let f = counted_with_exit();
     let unit = f.unit.to_json();
     let texts = [
@@ -111,10 +111,10 @@ fn a_counted_loop_with_an_exit_is_written_by_every_arm() {
         ),
         ("c", writer_c::render(f.ctx, f.walk, unit.as_bytes())),
     ];
-    for (arm, written) in texts {
-        let text = written.unwrap_or_else(|why| panic!("{arm}: {why}")).text;
-        assert!(text.contains("uni_n"), "{arm}: {text}");
-        assert!(text.contains("break;"), "{arm}: {text}");
+    for (wing, written) in texts {
+        let text = written.unwrap_or_else(|why| panic!("{wing}: {why}")).text;
+        assert!(text.contains("uni_n"), "{wing}: {text}");
+        assert!(text.contains("break;"), "{wing}: {text}");
     }
 }
 

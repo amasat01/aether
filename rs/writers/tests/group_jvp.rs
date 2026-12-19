@@ -7,7 +7,7 @@
 mod common;
 
 use aether_contract::types::{Dtype, Role};
-use aether_writers::unit::arm::render_with;
+use aether_writers::unit::wing::render_with;
 use common::{context, fixture, leaf, make, op, slot, Fixture};
 use raptor_door::safe::RxCtxPtr;
 use writer_device::Device;
@@ -109,21 +109,21 @@ fn shifted_clamp_jvp() -> Fixture {
 fn a_shifted_lane_both_derivative_reads_share_brings_the_integer_header() {
     let f = shifted_clamp_jvp();
     let unit = f.unit.to_json();
-    for (arm, written) in [
+    for (wing, written) in [
         ("host", render_with::<Host>(f.ctx, f.walk, unit.as_bytes())),
         (
             "device",
             render_with::<Device>(f.ctx, f.walk, unit.as_bytes()),
         ),
     ] {
-        let text = written.unwrap_or_else(|why| panic!("{arm}: {why}")).text;
+        let text = written.unwrap_or_else(|why| panic!("{wing}: {why}")).text;
         assert!(
             text.contains("aether::integer::add<std::int32_t>"),
-            "{arm}: {text}"
+            "{wing}: {text}"
         );
         assert!(
             text.contains("#include \"aether/integer/integer.h\""),
-            "{arm}: {text}"
+            "{wing}: {text}"
         );
     }
 }

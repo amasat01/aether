@@ -1,17 +1,17 @@
-//! The door of the device arm: `aw_arm_device` of `aether_writer.h`, the arm a backend hands to `aw_render`.
+//! The door of the device wing: `aw_wing_device` of `aether_writer.h`, the wing a backend hands to `aw_render`.
 use crate::Device;
-use aether_writers::door::aw_arm;
-use aether_writers::unit::arm::render_with;
-use aether_writers::unit::arm::Arm;
+use aether_writers::door::aw_wing;
+use aether_writers::unit::wing::render_with;
+use aether_writers::unit::wing::Wing;
 
-/// The device arm, as the door reaches it.
-static ARM: aw_arm = aw_arm {
+/// The device wing, as the door reaches it.
+static WING: aw_wing = aw_wing {
     facts: Device::FACTS,
     render: render_with::<Device>,
 };
 
-/// The device arm.
+/// The device wing.
 #[no_mangle]
-pub extern "C" fn aw_arm_device() -> *const aw_arm {
-    &raw const ARM
+pub extern "C" fn aw_wing_device() -> *const aw_wing {
+    &raw const WING
 }

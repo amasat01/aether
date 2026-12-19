@@ -17,7 +17,7 @@ use aether_writers::body::Ty;
 use aether_writers::lanes::cut::Carry;
 use aether_writers::lanes::split::LaneSplit;
 use aether_writers::spell::integers::integer_bytes;
-use aether_writers::unit::arm::ArmView;
+use aether_writers::unit::wing::WingView;
 use raptor_door::safe::RxCtxPtr;
 
 /// The share of a cache level a tile's lane arrays may fill.
@@ -732,7 +732,7 @@ pub fn split_unit(
         ctx,
         walk,
         unit,
-        ArmView::of::<crate::Host>(),
+        WingView::of::<crate::Host>(),
         "        ",
     )?
     else {

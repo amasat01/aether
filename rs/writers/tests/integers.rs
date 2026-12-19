@@ -7,7 +7,7 @@
 mod embedded_c;
 
 use aether_contract::types::{Access, Dtype, Role, Slot, Unit, Walk};
-use aether_writers::unit::arm::render_with;
+use aether_writers::unit::wing::render_with;
 use raptor_door::decl::rx_ctx;
 use raptor_door::safe;
 use raptor_door::safe::RxCtxPtr;
@@ -954,9 +954,9 @@ fn a_finished_count_of_index_width_64_is_added_at_64_bits_in_the_device_text() {
     assert!(!text.contains("std::uint32_t"), "{text}");
 }
 
-/// Oracle: the count of finished samples is an unsigned plane integer; a signed one is refused by name in every arm.
+/// Oracle: the count of finished samples is an unsigned plane integer; a signed one is refused by name in every wing.
 #[test]
-fn a_finished_count_of_a_signed_dtype_is_refused_by_name_in_every_arm() {
+fn a_finished_count_of_a_signed_dtype_is_refused_by_name_in_every_wing() {
     let f = finishing("int32");
     let json = f.unit.to_json();
     let reasons = [

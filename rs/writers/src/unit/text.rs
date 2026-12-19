@@ -1,4 +1,4 @@
-//! Fixed text both unit writers use, spelled as the translation unit carries it; the markers `@QUAL@`, `@ARM@`, `@ROW@`, `@HALF@`, `@OFFSETS@` and `@HELPERS@` are filled in by the writer.
+//! Fixed text both unit writers use, spelled as the translation unit carries it; the markers `@QUAL@`, `@WING@`, `@ROW@`, `@HALF@`, `@OFFSETS@` and `@HELPERS@` are filled in by the writer.
 /// The includes every unit starts with.
 pub const UNIT_INCLUDES: &str = r####"#include <aether/typedefs.h>
 #include <aether/device.h>
@@ -75,7 +75,7 @@ template <class ViewT, class T>
                   "only a floating accumulate plane has one");
     E t = static_cast<E>(term);
     AETHER_FP_BARRIER(t);  // rounded once: never fused into `old + t`
-@ARM@
+@WING@
 }
 "####;
 /// The compensated add at an element of a plane with axes: the term is added at the element the view's call form names, and the
@@ -90,7 +90,7 @@ template <class E, class T>
                   "only a floating accumulate plane has one");
     E t = static_cast<E>(term);
     AETHER_FP_BARRIER(t);  // rounded once: never fused into `old + t`
-@ARM@
+@WING@
 }
 "####;
 /// The scattered add at an element of a plane with axes: the element is named by the view's call form, so the helper takes it.
@@ -101,7 +101,7 @@ template <class E, class T>
     static_assert(std::is_floating_point_v<E>,
                   "hawk_abi::accum_add_at: a scattered accumulate commits through the "
                   "target's atomic add, and only a floating accumulate plane has one");
-@ARM@
+@WING@
 }
 "####;
 /// The value of rank above zero a plane with axes holds at one position: each component is the view's call form with the
@@ -135,7 +135,7 @@ template <class E, class T>
     static_assert(std::is_integral_v<E> && sizeof(E) == 4,
                   "hawk_abi::accum_or_at: a scattered OR commits through the "
                   "target's atomic OR, on a 32-bit integer plane");
-@ARM@
+@WING@
 }
 "####;
 /// The atomic or helper.
@@ -148,7 +148,7 @@ template <class ViewT, class T>
     static_assert(std::is_integral_v<E> && sizeof(E) == 4,
                   "hawk_abi::accum_or: a scattered OR commits through the "
                   "target's atomic OR, on a 32-bit integer plane");
-@ARM@
+@WING@
 }
 "####;
 /// The helper that folds a companion into its target.
@@ -242,7 +242,7 @@ template <class T>
 @QUAL@ T spacing(T x)
 {
     const T a = x < T(0) ? -x : x;
-@ARM@
+@WING@
     return x < T(0) ? -up : up;
 }
 "####;
@@ -253,7 +253,7 @@ template <class ViewT>
 {
     auto* cells = const_cast<std::uint32_t*>(
         reinterpret_cast<const std::uint32_t*>(mix.data()));
-@ARM@
+@WING@
 }
 "####;
 /// The include of the integer helpers.
@@ -278,7 +278,7 @@ template <class ViewT>
     // over a whole run. Read only after the launch, in stream / team order.
     auto* cell = const_cast<@COUNT@*>(
         reinterpret_cast<const @COUNT@*>(counter.data()));
-@ARM@
+@WING@
 }
 "####;
 /// The row sum of sample sums.
@@ -389,7 +389,7 @@ template <class ViewT, class T>
     static_assert(std::is_floating_point_v<E>,
                   "hawk_abi::accum_add: a scattered accumulate commits through the "
                   "target's atomic add, and only a floating accumulate plane has one");
-@ARM@
+@WING@
 }
 @HELPERS@
 }  // namespace hawk_abi

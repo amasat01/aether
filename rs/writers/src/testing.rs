@@ -1,5 +1,5 @@
-//! Fixtures the tests of the writer core and of every arm share; built for the core's own tests and, through the `testing`
-//! feature, for an arm's.
+//! Fixtures the tests of the writer core and of every wing share; built for the core's own tests and, through the `testing`
+//! feature, for a wing's.
 use aether_contract::types::{Active, MapBits, MapFault};
 
 /// A caller's lane set over the map `lk_map` of `bits`-bit words in groups of `group`, range-checked

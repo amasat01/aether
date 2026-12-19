@@ -3,7 +3,7 @@
 //! A team stage's walk only names those planes, so its body does not come from the walk: it comes
 //! from the stage record.
 use crate::body::frame::needs::{Need, Needs, Rendered};
-use crate::unit::arm::{ArmSpelling, ArmView, BandedSteps};
+use crate::unit::wing::{BandedSteps, WingSpelling, WingView};
 use aether_contract::names::binding_name;
 use aether_contract::names::KEPT_PLANE;
 use aether_contract::refuse::{fault, nib, unknown, Refusal};
@@ -141,14 +141,14 @@ fn halving_tree(width: usize) -> Vec<String> {
         "        hawk_sh[hawk_i] += hawk_sh[hawk_i + hawk_w];", "    hawk_tm.barrier();", "}"])
 }
 
-/// What a stage's steps read of the arm they are written for: whether the team is spread over threads, the arm's spelling and,
-/// in the banded mode, the arm's banded steps.
+/// What a stage's steps read of the wing they are written for: whether the team is spread over threads, the wing's spelling and,
+/// in the banded mode, the wing's banded steps.
 struct Forms<'a> {
     /// Whether the team's lanes are threads (one sample per thread) rather than one thread.
     device: bool,
-    /// The arm's words for the forms the stage writes.
-    spelling: &'a ArmSpelling,
-    /// The arm's banded steps, in the banded mode.
+    /// The wing's words for the forms the stage writes.
+    spelling: &'a WingSpelling,
+    /// The wing's banded steps, in the banded mode.
     band: Option<&'a BandedSteps>,
 }
 
@@ -537,7 +537,7 @@ fn device_walk(n: i64, forms: &Forms) -> Result<Vec<String>, Refusal> {
     let shuffle = forms
         .spelling
         .lane_shuffle
-        .ok_or_else(|| nib("a team walk over a chunk's slots on an arm that shuffles no lane"))?;
+        .ok_or_else(|| nib("a team walk over a chunk's slots on a wing that shuffles no lane"))?;
     let bins = forms.band.map(|band| (band.bin_forms)());
     let decl = bins.as_ref().map_or(
         format!("{}Real hawk_bin[1024];", forms.spelling.shared_qualifier),
@@ -675,7 +675,7 @@ fn step_lines(
 /// The eigenvalues of an order-32 matrix, worked by one warp on the device (lane `l` of the team keeps the `l`-th smallest) and by
 /// the one-thread routine on the host, whose team is one thread. A preprocessor line starts at the left margin (`stage_body` does
 /// not indent it); the routine's own barrier is not the team's, so the stage ends with the team's.
-fn eigh_warp(step: &Step, spelling: &ArmSpelling) -> Result<Vec<String>, Refusal> {
+fn eigh_warp(step: &Step, spelling: &WingSpelling) -> Result<Vec<String>, Refusal> {
     // the routines are written for exactly this order
     if step.n != 32 {
         return Err(nib(format!("a warp eigh of order {}", step.n)));
@@ -710,29 +710,29 @@ pub fn stage_body(
     ctx: RxCtxPtr,
     unit: &Unit,
     stage: &TeamStage,
-    arm: ArmView,
+    wing: WingView,
 ) -> Result<Rendered, Refusal> {
     if stage.active.is_some() && !stage.reads.is_empty() {
         return Err(nib(
             "a team stage over a lane set that reads an input plane in place",
         ));
     }
-    // only an arm that writes the banded mode writes the banded forms of the ordered sums and scatters
+    // only a wing that writes the banded mode writes the banded forms of the ordered sums and scatters
     let banded = unit.scalar == Scalar::Banded;
-    if banded && !arm.facts.writes_banded {
+    if banded && !wing.facts.writes_banded {
         return Err(nib(format!(
             "a team stage in a banded scalar mode on the {}",
-            arm.facts.name
+            wing.facts.name
         )));
     }
     let forms = Forms {
-        device: arm.facts.sample_per_thread,
-        spelling: &arm.spelling,
+        device: wing.facts.sample_per_thread,
+        spelling: &wing.spelling,
         band: if banded {
-            Some(arm.banded.as_ref().ok_or_else(|| {
+            Some(wing.banded.as_ref().ok_or_else(|| {
                 fault(format!(
                     "the {} states the banded mode and no banded steps",
-                    arm.facts.name
+                    wing.facts.name
                 ))
             })?)
         } else {
@@ -777,7 +777,7 @@ mod tests {
     use super::*;
 
     /// The spelling of the steps these tests write, none of which spells a qualifier or a shuffle.
-    const PLAIN: ArmSpelling = ArmSpelling {
+    const PLAIN: WingSpelling = WingSpelling {
         helper_qualifier: "",
         shared_qualifier: "",
         device_shared: "SHARED ",

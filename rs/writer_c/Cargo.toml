@@ -4,7 +4,7 @@ version = "0.0.1"
 edition = "2021"
 license = "Apache-2.0"
 
-# The arm depends on the writer core, the contract the core reads and raptor's door crate only.
+# The wing depends on the writer core, the contract the core reads and raptor's door crate only.
 [dependencies]
 aether_contract = { path = "../contract" }
 aether_writers = { path = "../writers" }

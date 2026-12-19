@@ -1,16 +1,16 @@
-//! The door of the c arm: `aw_arm_c` of `aether_writer.h`, the arm a backend hands to `aw_render`.
+//! The door of the c wing: `aw_wing_c` of `aether_writer.h`, the wing a backend hands to `aw_render`.
 use crate::C;
-use aether_writers::door::aw_arm;
-use aether_writers::unit::arm::Arm;
+use aether_writers::door::aw_wing;
+use aether_writers::unit::wing::Wing;
 
-/// The c arm, as the door reaches it.
-static ARM: aw_arm = aw_arm {
+/// The c wing, as the door reaches it.
+static WING: aw_wing = aw_wing {
     facts: C::FACTS,
     render: crate::render,
 };
 
-/// The c arm.
+/// The c wing.
 #[no_mangle]
-pub extern "C" fn aw_arm_c() -> *const aw_arm {
-    &raw const ARM
+pub extern "C" fn aw_wing_c() -> *const aw_wing {
+    &raw const WING
 }

@@ -1,15 +1,16 @@
-//! The writer door (`include/aether_writer.h`): the C entries every arm shares. An arm crate defines its `aw_arm_<id>` over
-//! an `aw_arm`; `aw_render` writes a unit through the arm it is handed and answers the texts as raw buffers and the facts as
-//! one JSON object, and a refusal as the record `{"kind","reason"}` with its kind as the status. Three calls need no arm: the
+//! The writer door (`include/aether_writer.h`): the C entries every wing shares. A wing crate defines its `aw_wing_<id>` over
+//! an `aw_wing`; `aw_render` writes a unit through the wing it is handed and answers the texts as raw buffers and the facts as
+//! one JSON object, and a refusal as the record `{"kind","reason"}` with its kind as the status. Three calls need no wing: the
 //! planes of a unit's group, the exports block of a library set and the author text of a kernel.
 #![allow(non_camel_case_types)]
 use crate::ir::refused;
 use crate::unit::entry::Written;
 use crate::unit::{exports, group, LIBRARY_SIZES};
-use aether_contract::arm::ArmFacts;
+use aether_contract::answer::render_facts_text;
 use aether_contract::json::{Contract, Json};
 use aether_contract::refuse::{bad, Refusal, RefusalKind};
 use aether_contract::types::Exports;
+use aether_contract::wing::WingFacts;
 use raptor_door::decl::rx_ctx;
 use raptor_door::safe::{self, RxCtxPtr};
 use std::ffi::{c_char, c_int, CStr};
@@ -38,11 +39,11 @@ pub struct aw_written {
     pub facts: aw_text,
 }
 
-/// One arm as the door reaches it: its facts and the writer of its units.
-pub struct aw_arm {
-    /// The arm's stated properties.
-    pub facts: ArmFacts,
-    /// The unit the JSON text describes, written by the arm over a walk of the context.
+/// One wing as the door reaches it: its facts and the writer of its units.
+pub struct aw_wing {
+    /// The wing's stated properties.
+    pub facts: &'static WingFacts,
+    /// The unit the JSON text describes, written by the wing over a walk of the context.
     pub render: fn(RxCtxPtr, u32, &[u8]) -> Result<Written, Refusal>,
 }
 
@@ -88,41 +89,34 @@ fn record(refusal: &Refusal) -> String {
     .to_text()
 }
 
-/// The facts of a written unit as one JSON object: the facts JSON members, then what the writer decided.
-fn facts_object(written: &Written) -> String {
-    let mut members = written.meta.members();
-    members.extend(written.facts.members());
-    Json::Obj(members).to_text()
-}
-
-/// The arm's facts record into `out`.
+/// The wing's facts record into `out`.
 ///
 /// # Safety
-/// `arm` is null or an arm an `aw_arm_<id>` answered; `out` is null or valid for one write.
+/// `wing` is null or a wing an `aw_wing_<id>` answered; `out` is null or valid for one write.
 #[no_mangle]
-pub unsafe extern "C" fn aw_arm_facts(arm: *const aw_arm, out: *mut aw_text) -> c_int {
+pub unsafe extern "C" fn aw_wing_facts(wing: *const aw_wing, out: *mut aw_text) -> c_int {
     // SAFETY: the caller states `out` is null or valid for one write.
     let Some(out) = (unsafe { out.as_mut() }) else {
         return 2;
     };
-    // SAFETY: the caller states `arm` is null or one of the static arms.
-    let Some(arm) = (unsafe { arm.as_ref() }) else {
-        let why = bad("aw_arm_facts was handed no arm");
+    // SAFETY: the caller states `wing` is null or one of the static wings.
+    let Some(wing) = (unsafe { wing.as_ref() }) else {
+        let why = bad("aw_wing_facts was handed no wing");
         *out = owned(record(&why));
         return status(&why);
     };
-    *out = owned(arm.facts.to_json());
+    *out = owned(wing.facts.to_json());
     0
 }
 
-/// The unit the JSON text `unit` describes, written by `arm` over the walk `walk` of `ctx`, into `out`.
+/// The unit the JSON text `unit` describes, written by `wing` over the walk `walk` of `ctx`, into `out`.
 ///
 /// # Safety
-/// `arm` is null or an arm an `aw_arm_<id>` answered; `ctx` is a live context or null; `unit` is null or valid for `unit_len`
+/// `wing` is null or a wing an `aw_wing_<id>` answered; `ctx` is a live context or null; `unit` is null or valid for `unit_len`
 /// bytes; `out` is null or valid for one write.
 #[no_mangle]
 pub unsafe extern "C" fn aw_render(
-    arm: *const aw_arm,
+    wing: *const aw_wing,
     ctx: *mut rx_ctx,
     walk: u32,
     unit: *const c_char,
@@ -137,7 +131,7 @@ pub unsafe extern "C" fn aw_render(
         let size = u32::try_from(std::mem::size_of::<aw_written>()).unwrap_or(u32::MAX);
         match written {
             Ok(w) => {
-                let facts = owned(facts_object(&w));
+                let facts = owned(render_facts_text(&w.meta, &w.facts));
                 *out = aw_written {
                     struct_size: size,
                     text: owned(w.text),
@@ -159,9 +153,9 @@ pub unsafe extern "C" fn aw_render(
             }
         }
     };
-    // SAFETY: the caller states `arm` is null or one of the static arms.
-    let Some(arm) = (unsafe { arm.as_ref() }) else {
-        return answer(out, Err(bad("aw_render was handed no arm")));
+    // SAFETY: the caller states `wing` is null or one of the static wings.
+    let Some(wing) = (unsafe { wing.as_ref() }) else {
+        return answer(out, Err(bad("aw_render was handed no wing")));
     };
     if unit.is_null() || ctx.is_null() {
         return answer(
@@ -173,7 +167,7 @@ pub unsafe extern "C" fn aw_render(
     let text = unsafe { std::slice::from_raw_parts(unit.cast::<u8>(), unit_len) };
     // SAFETY: the caller states `ctx` is a live context.
     let ctx = unsafe { RxCtxPtr::new(ctx) };
-    answer(out, (arm.render)(ctx, walk, text))
+    answer(out, (wing.render)(ctx, walk, text))
 }
 
 /// Releases a text the writers answered; a null or empty text is left as it is.

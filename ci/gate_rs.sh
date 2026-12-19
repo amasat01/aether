@@ -1,8 +1,8 @@
 #!/bin/sh
 # The Rust legs of the gate. Usage: sh ci/gate_rs.sh [leg ...]   (no argument: every leg, in this order)
 #   fmt deps globals test clippy modules
-# The fmt, test and clippy legs examine the seven crates of rs/ (contract, the writer core, its three arms, reader, raise) and print what
-# each examined; deps examines the writer core and each arm, globals the core and the arms, modules the core alone.
+# The fmt, test and clippy legs examine the seven crates of rs/ (contract, the writer core, its three wings, reader, raise) and print what
+# each examined; deps examines the writer core and each wing, globals the core and the wings, modules the core alone.
 # RAPTOR_IR_LIB names the built raptor_ir static library (default: the sibling raptor checkout's release build).
 # The raise crate's tests run the real compiler: CXX names it (the test leg is RED without it) and RAPTOR_IR names the raptor checkout (default: the sibling).
 # The writers' tests build a host unit with CXX against HAWK_EAGLE_INCLUDE, the eagle checkout (default: the sibling).
@@ -10,8 +10,8 @@
 cd "$(dirname "$0")/.." || exit 2
 JOBS=${JOBS:-2}
 CRATE=rs/writers
-ARMS="rs/writer_host rs/writer_device rs/writer_c"
-CRATES="rs/contract rs/writers $ARMS rs/reader rs/raise"
+WINGS="rs/writer_host rs/writer_device rs/writer_c"
+CRATES="rs/contract rs/writers $WINGS rs/reader rs/raise"
 RAPTOR_IR_LIB=${RAPTOR_IR_LIB:-$(cd .. && pwd)/raptor/target/release/libraptor_ir.a}
 export RAPTOR_IR_LIB
 RAPTOR_IR=${RAPTOR_IR:-$(cd .. && pwd)/raptor}
@@ -37,7 +37,7 @@ entries() {
 }
 
 # The writer core depends on exactly the contract crate (`aether_contract`) and raptor's door crate (`raptor_door`), and its tests
-# on exactly the three arms; each arm depends on exactly the core, the contract crate and the door crate. No other crate is named.
+# on exactly the three wings; each wing depends on exactly the core, the contract crate and the door crate. No other crate is named.
 leg_deps() {
   n=0
   for want in "$CRATE|dependencies|aether_contract raptor_door " "$CRATE|dev-dependencies|writer_c writer_device writer_host " \
@@ -50,8 +50,8 @@ leg_deps() {
     echo "examined: [$table] of $crate: $got"
     [ "$got" = "$names" ] || { echo "RED: [$table] of $crate names '$got', not '$names'"; return 1; }
   done
-  # an arm's tests name only the core, with the fixtures it shares (feature `testing`)
-  for crate in $ARMS; do
+  # a wing's tests name only the core, with the fixtures it shares (feature `testing`)
+  for crate in $WINGS; do
     other=$(entries $crate/Cargo.toml dev-dependencies)
     [ -z "$other" ] || [ "$other" = "aether_writers " ] || { echo "RED: $crate has dev-dependencies: $other"; return 1; }
   done
@@ -60,8 +60,8 @@ leg_deps() {
 
 leg_globals() {
   # shellcheck disable=SC2086
-  files=$(for crate in $CRATE $ARMS; do git ls-files $crate/src; done | grep '\.rs$'); n=$(echo "$files" | grep -c .)
-  echo "examined: $n rust files in the src of $CRATE $ARMS"; need globals "$n" || return 1
+  files=$(for crate in $CRATE $WINGS; do git ls-files $crate/src; done | grep '\.rs$'); n=$(echo "$files" | grep -c .)
+  echo "examined: $n rust files in the src of $CRATE $WINGS"; need globals "$n" || return 1
   # shellcheck disable=SC2086
   hits=$(grep -nE 'static +mut|thread_local!|OnceLock|LazyLock|OnceCell|lazy_static|static +[A-Za-z_0-9]+ *: *[A-Za-z_:]*(Mutex|RwLock|Atomic[A-Za-z0-9]*)' $files)
   [ -z "$hits" ] || { echo "$hits" | head -10; echo "RED: global mutable state: $(echo "$hits" | wc -l | tr -d ' ') site(s)"; return 1; }
@@ -88,7 +88,7 @@ leg_test() {
   done
 }
 
-# clippy with every warning denied: the contract, the writer core and its arms, the reader and the raise crate
+# clippy with every warning denied: the contract, the writer core and its wings, the reader and the raise crate
 leg_clippy() {
   n=0
   for run in "rs/contract|" "$CRATE|" "rs/writer_host|" "rs/writer_device|" "rs/writer_c|" "rs/reader|" "rs/raise|"; do
@@ -103,25 +103,25 @@ leg_clippy() {
 }
 
 # The edges between the crate's modules (see WRITERS_DESIGN.md section 1): one line per `crate::` path in code, as
-# "file line from to". `from` and `to` are top-level modules; `unit/arm` (the arm a unit is written for) is its own module.
+# "file line from to". `from` and `to` are top-level modules; `unit/wing` (the wing a unit is written for) is its own module.
 module_edges() {
   for f in $(git ls-files $CRATE/src | grep '\.rs$'); do
     rel=${f#$CRATE/src/}
     [ "$rel" = lib.rs ] && continue
     awk -v file="$rel" '
-      BEGIN { split(file, p, "/"); from = p[1]; sub(/\.rs$/, "", from); if (file == "unit/arm.rs") from = "unit/arm" }
+      BEGIN { split(file, p, "/"); from = p[1]; sub(/\.rs$/, "", from); if (file == "unit/wing.rs") from = "unit/wing" }
       /^[ \t]*\/\// { next }
       { code = $0; sub(/\/\/.*/, "", code)
         while (match(code, /crate::[A-Za-z_0-9]+(::[A-Za-z_0-9]+)?/)) {
           path = substr(code, RSTART + 7, RLENGTH - 7); code = substr(code, RSTART + RLENGTH)
           split(path, q, "::"); to = q[1]
-          if (to == "unit" && q[2] == "arm") to = "unit/arm"
+          if (to == "unit" && q[2] == "wing") to = "unit/wing"
           print file, NR, from, to } }' "$f"
   done
 }
 
-# whether `from` may use `to`: kind uses nothing; ir and spell use only kind; body uses the leaves and reads the arm (`unit/arm`); lanes uses
-# body, the arm and the leaves; unit and unit/arm use all. A module may always use itself.
+# whether `from` may use `to`: kind uses nothing; ir and spell use only kind; body uses the leaves and reads the wing (`unit/wing`); lanes uses
+# body, the wing and the leaves; unit and unit/wing use all. A module may always use itself.
 leg_modules() {
   module_edges >"$out.edges"
   n=$(grep -c . "$out.edges"); echo "examined: $n crate:: paths in $CRATE/src"
@@ -133,8 +133,8 @@ leg_modules() {
       if (f == t) return 1
       if (f == "kind") return 0
       if (f == "ir" || f == "spell") return t == "kind"
-      if (f == "body") return leaf(t) || t == "unit/arm"
-      if (f == "lanes") return leaf(t) || t == "body" || t == "unit/arm"
+      if (f == "body") return leaf(t) || t == "unit/wing"
+      if (f == "lanes") return leaf(t) || t == "body" || t == "unit/wing"
       return 1 }
     { if (!ok($3, $4)) c[$1 ":" $3 ">" $4]++ }
     END { for (k in c) print k ":" c[k] }' "$out.edges" | sort >"$out.now"

@@ -2,7 +2,7 @@
 //! spellings of its slots, the
 //! prelude with the helpers a body asks for, the export block, the run-commit frame and the
 //! unpacking of the entry's
-//! arguments. The host and device arms differ only in the arguments they pass here.
+//! arguments. The host and device wings differ only in the arguments they pass here.
 use crate::body::frame::needs::{Need, Needs as BodyNeeds, RunState};
 use crate::spell::integers::{integer_type, Text};
 use aether_contract::names::FINISHED_PLANE;
@@ -10,13 +10,10 @@ use aether_contract::names::{binding_name, extent_name};
 use aether_contract::names::{written_role, KEPT_PLANE, ZEROED_PLANE};
 use aether_contract::refuse::{bad, fault, nib, not_written, unknown, Refusal};
 use aether_contract::types::Role;
-use aether_contract::types::{
-    Active, Axis, Exports, MapFault, Scalar, ThreadBox, Walk as TypedWalk,
-};
+use aether_contract::types::{Active, Axis, Exports, MapFault, Scalar, Walk as TypedWalk};
 use raptor_door::safe::RxCtxPtr;
 use text::*;
 
-pub mod arm;
 pub mod boxed;
 pub mod entry;
 pub mod fused;
@@ -25,10 +22,11 @@ pub mod sums;
 pub mod team_stage;
 pub mod text;
 pub mod two_path;
+pub mod wing;
 use crate::ir::analysis as an;
 
-/// The target's spellings of the helpers that have one arm per target.
-pub struct Arms {
+/// The target's spellings of the helpers that have one wing per target.
+pub struct Wings {
     /// Spelling of the atomic add of a term into a slot.
     pub accum_add: &'static str,
     /// Spelling of the compensated atomic add.
@@ -116,9 +114,9 @@ pub const DERIVED_SIZES: [&str; 5] = [
     "sizeof(eagle::plugin::PartitionTriple)",
 ];
 
-/// The template with its qualifier and arm markers filled.
-pub fn fill(t: &str, qual: &str, arm: &str) -> String {
-    t.replace("@QUAL@", qual).replace("@ARM@", arm)
+/// The template with its qualifier and wing markers filled.
+pub fn fill(t: &str, qual: &str, wing: &str) -> String {
+    t.replace("@QUAL@", qual).replace("@WING@", wing)
 }
 
 /// The scalar mode by value: its id and `Real` spelling and headers.
@@ -131,19 +129,6 @@ pub struct Mode {
     pub includes: &'static str,
     /// Whether the mode is the banded one.
     pub cells: bool,
-}
-
-/// The facts of a rendered unit that its caller reads back: a typed record, written as one JSON object by `json`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Meta {
-    /// The `target` word of the JSON: the `meta_word` of the arm that wrote the unit.
-    pub target: &'static str,
-    /// The scalar mode's id.
-    pub mode: &'static str,
-    /// Whether the lane loop runs its lanes side by side; the device text never does.
-    pub vectorised: bool,
-    /// The thread box, when each thread serves several samples and the box has an axis.
-    pub thread_box: Option<ThreadBox>,
 }
 
 /// One argument slot of the entry: role, name, element type and shape.
@@ -289,17 +274,17 @@ fn runtime_extents(
 /// The row-sum text of a banded mode: value-initialised zeros (an accumulator has no `E(0)`), the
 /// warp shuffle through
 /// the accumulator's own, and the generic output helpers in place of the pinning one.
-fn banded_sample_sum(text: &str, q: &str, arms: &Arms) -> String {
+fn banded_sample_sum(text: &str, q: &str, wings: &Wings) -> String {
     let mut text = text
         .replace("E(0)", "E{}")
         .replace("-static_cast<E>(__builtin_inf())", "ssInf_<E>(-1.0f)")
         .replace("static_cast<E>(__builtin_inf())", "ssInf_<E>(1.0f)");
-    for (shuffle, own) in arms.banded_shuffles {
+    for (shuffle, own) in wings.banded_shuffles {
         text = text.replace(shuffle, own);
     }
     text.replacen(
         &format!("template <class E>\n{q} void ssPin_"),
-        arms.banded_ss_helpers,
+        wings.banded_ss_helpers,
         1,
     )
 }
@@ -332,11 +317,11 @@ pub fn finish_count_dtype(walk: &Walk) -> Result<Option<String>, Refusal> {
     }
 }
 
-/// The finished-count helper for the count dtype `count`: the core's text at the count's type, with the arm's commit at its bits.
-fn finish_count(q: &str, arms: &Arms, count: &str) -> Result<String, Refusal> {
+/// The finished-count helper for the count dtype `count`: the core's text at the count's type, with the wing's commit at its bits.
+fn finish_count(q: &str, wings: &Wings, count: &str) -> Result<String, Refusal> {
     let row = crate::spell::integers::row(count)
         .ok_or_else(|| unknown(format!("a count of dtype {count}")))?;
-    let commit = (arms.finish_count)(row.bits)
+    let commit = (wings.finish_count)(row.bits)
         .ok_or_else(|| nib(format!("a count of finished samples of {} bits", row.bits)))?;
     let spelled = crate::spell::integers::integer_type(crate::spell::integers::Text::Unit, count)
         .ok_or_else(|| unknown(format!("a count of dtype {count}")))?;
@@ -397,25 +382,31 @@ pub struct Needs {
     pub row: i64,
 }
 
-/// The includes, the real alias and the ABI helpers of the unit; `arms` are the target's
-/// spellings of the helpers.
+/// The includes, the real alias and the ABI helpers of the unit; `unit_includes` are the include lines the wing's units start
+/// with (its stated `unit_includes`), `wings` the target's spellings of the helpers.
 ///
 /// # Errors
-/// The refusal of a count of finished samples whose width the arm commits no count at.
-pub fn prelude(m: &Mode, q: &str, arms: &Arms, n: &Needs) -> Result<String, Refusal> {
-    let includes = include_block(m, arms, n);
-    let helpers = helper_block(m, q, arms, n)?;
+/// The refusal of a count of finished samples whose width the wing commits no count at.
+pub fn prelude(
+    m: &Mode,
+    q: &str,
+    unit_includes: &str,
+    wings: &Wings,
+    n: &Needs,
+) -> Result<String, Refusal> {
+    let includes = include_block(m, unit_includes, wings, n);
+    let helpers = helper_block(m, q, wings, n)?;
     Ok(format!(
         "{includes}\nusing Real = {};\n\n{}{}",
         m.real,
         fill(CLAMP_COUNT, q, ""),
-        fill(ABI_HELPERS, q, arms.accum_add).replace("@HELPERS@", &helpers)
+        fill(ABI_HELPERS, q, wings.accum_add).replace("@HELPERS@", &helpers)
     ))
 }
 
-/// The include block: the common includes, then those the mode and the needs add after the marker.
-fn include_block(m: &Mode, arms: &Arms, n: &Needs) -> String {
-    let mut includes = UNIT_INCLUDES.to_string();
+/// The include block: the wing's include lines, then those the mode and the needs add after the marker.
+fn include_block(m: &Mode, unit_includes: &str, wings: &Wings, n: &Needs) -> String {
+    let mut includes = unit_includes.to_string();
     let extra = [
         (n.linalg || n.rays || n.team, FACTS_INCLUDE),
         (!m.includes.is_empty(), m.includes),
@@ -432,7 +423,7 @@ fn include_block(m: &Mode, arms: &Arms, n: &Needs) -> String {
         (n.rt, RT_INCLUDE),
         (
             m.cells && (n.sample_sum || n.team || n.warp_sum),
-            arms.banded_include,
+            wings.banded_include,
         ),
         (n.rays, RAY_INCLUDE),
         (n.team, TEAM_INCLUDE),
@@ -452,7 +443,7 @@ fn include_block(m: &Mode, arms: &Arms, n: &Needs) -> String {
 }
 
 /// The helper definitions the needs ask for, in the order the text lists them.
-fn helper_block(m: &Mode, q: &str, arms: &Arms, n: &Needs) -> Result<String, Refusal> {
+fn helper_block(m: &Mode, q: &str, wings: &Wings, n: &Needs) -> Result<String, Refusal> {
     let mut helpers = String::new();
     if n.compensated || n.store_compensated || n.fold || n.sample_sum {
         helpers += &fill(TWO_SUM_ERR, q, "")
@@ -473,11 +464,11 @@ fn helper_block(m: &Mode, q: &str, arms: &Arms, n: &Needs) -> Result<String, Ref
             .map(|k| (n.row >> k).to_string())
             .collect();
         if m.cells {
-            helpers += &fill(arms.banded_sum, q, "")
+            helpers += &fill(wings.banded_sum, q, "")
         }
-        let sums = format!("{SAMPLE_SUM}{}", arms.sample_sum_warp);
+        let sums = format!("{SAMPLE_SUM}{}", wings.sample_sum_warp);
         let sums = if m.cells {
-            banded_sample_sum(&sums, q, arms)
+            banded_sample_sum(&sums, q, wings)
         } else {
             sums
         };
@@ -487,40 +478,40 @@ fn helper_block(m: &Mode, q: &str, arms: &Arms, n: &Needs) -> Result<String, Ref
             .replace("@OFFSETS@", &halves.join(", "));
     }
     if n.compensated {
-        helpers += &fill(ACCUM_ADD_COMPENSATED, q, arms.accum_add_compensated)
+        helpers += &fill(ACCUM_ADD_COMPENSATED, q, wings.accum_add_compensated)
     }
     if n.compensated_at {
-        helpers += &fill(ACCUM_ADD_COMPENSATED_AT, q, arms.accum_add_compensated)
+        helpers += &fill(ACCUM_ADD_COMPENSATED_AT, q, wings.accum_add_compensated)
     }
     if n.store_compensated {
         helpers += &fill(STORE_COMPENSATED, q, "")
     }
     if let Some(count) = &n.finish {
-        helpers += &finish_count(q, arms, count)?
+        helpers += &finish_count(q, wings, count)?
     }
     if n.spacing {
-        helpers += &fill(SPACING, q, arms.spacing)
+        helpers += &fill(SPACING, q, wings.spacing)
     }
     if n.mix {
-        helpers += &fill(MIX_COUNT, q, arms.mix_count)
+        helpers += &fill(MIX_COUNT, q, wings.mix_count)
     }
     if n.scatter_or {
-        helpers += &fill(ACCUM_OR, q, arms.accum_or)
+        helpers += &fill(ACCUM_OR, q, wings.accum_or)
     }
     if n.view_item {
         helpers += &fill(VIEW_ITEM, q, "")
     }
     if n.scatter_or_at {
-        helpers += &fill(ACCUM_OR_AT, q, arms.accum_or)
+        helpers += &fill(ACCUM_OR_AT, q, wings.accum_or)
     }
     if n.scatter_at {
-        helpers += &fill(ACCUM_ADD_AT, q, arms.accum_add)
+        helpers += &fill(ACCUM_ADD_AT, q, wings.accum_add)
     }
     if n.tiled {
-        helpers += &fill(arms.tiled, q, "")
+        helpers += &fill(wings.tiled, q, "")
     }
     if n.warp_sum {
-        helpers += &fill(arms.warp_sum, q, "")
+        helpers += &fill(wings.warp_sum, q, "")
     }
     Ok(helpers)
 }
@@ -657,7 +648,7 @@ pub fn walk_from(walk: &TypedWalk) -> Walk {
 }
 
 /// The export block of the unit: the layout self-check, its array declared as `sizes` spells the array's qualifiers and
-/// element type for the arm, or the finished text the unit carries.
+/// element type for the wing, or the finished text the unit carries.
 pub fn exports(exports: &Exports, sizes: &str) -> Result<String, Refusal> {
     let values: Vec<String> = match exports {
         Exports::Text(text) => return Ok(text.clone()),
@@ -829,9 +820,9 @@ mod tests {
             .unwrap()
             .contains("extern \"C\" volatile unsigned eagle_layout_sizes[5] = {"));
     }
-    /// Arms with no text: the tests below look at the helper text, not at an arm's.
-    fn empty_arms() -> Arms {
-        Arms {
+    /// Wings with no text: the tests below look at the helper text, not at a wing's.
+    fn empty_wings() -> Wings {
+        Wings {
             accum_add: "",
             accum_add_compensated: "",
             accum_or: "",
@@ -851,10 +842,10 @@ mod tests {
     fn a_fold_of_a_plane_without_axes_keeps_the_flat_helper() {
         let m = mode_of(Scalar::Float32);
         let mut n = needs_of_body(&BodyNeeds::default(), false, true, None, false, 0);
-        let plain = helper_block(&m, "static inline", &empty_arms(), &n).unwrap();
+        let plain = helper_block(&m, "static inline", &empty_wings(), &n).unwrap();
         assert!(plain.contains("fold_companion") && !plain.contains("flat_element"));
         n.fold_axes = true;
-        let walked = helper_block(&m, "static inline", &empty_arms(), &n).unwrap();
+        let walked = helper_block(&m, "static inline", &empty_wings(), &n).unwrap();
         assert!(walked.contains("flat_element"));
     }
     #[test]
@@ -862,16 +853,16 @@ mod tests {
         let m = mode_of(Scalar::Float32);
         let mut n = needs_of_body(&BodyNeeds::default(), false, false, None, false, 0);
         n.compensated = true;
-        let flat = helper_block(&m, "static inline", &empty_arms(), &n).unwrap();
+        let flat = helper_block(&m, "static inline", &empty_wings(), &n).unwrap();
         assert!(flat.contains("ViewT& target, ViewT& comp") && !flat.contains("compensated_at"));
         n.compensated = false;
         n.compensated_at = true;
-        let at = helper_block(&m, "static inline", &empty_arms(), &n).unwrap();
+        let at = helper_block(&m, "static inline", &empty_wings(), &n).unwrap();
         assert!(at.contains("accum_add_compensated_at") && !at.contains("ViewT& target"));
     }
     #[test]
     fn a_unit_needing_integers_includes_the_header_and_carries_no_helper_text() {
-        let arms = Arms {
+        let wings = Wings {
             accum_add: "",
             accum_add_compensated: "",
             accum_or: "",
@@ -915,16 +906,16 @@ mod tests {
             row: 0,
         };
         n.integers = true;
-        let with = prelude(&m, "static inline", &arms, &n).unwrap();
+        let with = prelude(&m, "static inline", text::UNIT_INCLUDES, &wings, &n).unwrap();
         assert!(with.contains("#include \"aether/integer/integer.h\""));
         assert!(!with.contains("int_traits"));
         n.integers = false;
-        let without = prelude(&m, "static inline", &arms, &n).unwrap();
+        let without = prelude(&m, "static inline", text::UNIT_INCLUDES, &wings, &n).unwrap();
         assert!(!without.contains("aether/integer/integer.h"));
     }
     #[test]
     fn prelude_is_filled() {
-        let arms = Arms {
+        let wings = Wings {
             accum_add: "",
             accum_add_compensated: "",
             accum_or: "",
@@ -967,7 +958,7 @@ mod tests {
             sample_sum: false,
             row: 0,
         };
-        let p = prelude(&m, "static inline", &arms, &n).unwrap();
+        let p = prelude(&m, "static inline", text::UNIT_INCLUDES, &wings, &n).unwrap();
         assert!(
             p.contains("using Real = float;\n\n") && !p.contains("using Int") && !p.contains('@')
         );

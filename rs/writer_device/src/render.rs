@@ -8,32 +8,33 @@ use super::text::*;
 use crate::entry_symbol;
 use crate::persist;
 use aether_contract::answer::Facts;
+use aether_contract::answer::Meta;
 use aether_contract::names::binding_name;
 use aether_contract::names::ZEROED_PLANE;
 use aether_contract::refuse::{nib, Refusal};
 use aether_contract::types::{SinkPolicy, Unit};
 use aether_writers::body::frame::needs::Need;
 use aether_writers::ir::analysis as an;
-use aether_writers::unit::arm::ArmView;
-use aether_writers::unit::arm::{Arm, BodyArm};
 use aether_writers::unit::entry::{Render, Written};
 use aether_writers::unit::sums;
 use aether_writers::unit::two_path;
-use aether_writers::unit::{self, Arms, Meta, Walk};
+use aether_writers::unit::wing::WingView;
+use aether_writers::unit::wing::{BodyWing, Wing};
+use aether_writers::unit::{self, Walk, Wings};
 use raptor_door::safe::RxCtxPtr;
 
-/// The device's spellings of the helpers that have one arm per target.
-const DEVICE_ARMS: Arms = Arms {
-    accum_add: ARM_ACCUM_ADD,
-    accum_add_compensated: ARM_ACCUM_ADD_COMPENSATED,
-    accum_or: ARM_ACCUM_OR,
+/// The device's spellings of the helpers that have one wing per target.
+const DEVICE_WINGS: Wings = Wings {
+    accum_add: WING_ACCUM_ADD,
+    accum_add_compensated: WING_ACCUM_ADD_COMPENSATED,
+    accum_or: WING_ACCUM_OR,
     finish_count: |bits| match bits {
-        32 => Some(ARM_FINISH_COUNT),
-        64 => Some(ARM_FINISH_COUNT_64),
+        32 => Some(WING_FINISH_COUNT),
+        64 => Some(WING_FINISH_COUNT_64),
         _ => None,
     },
-    mix_count: ARM_MIX_COUNT,
-    spacing: ARM_SPACING,
+    mix_count: WING_MIX_COUNT,
+    spacing: WING_SPACING,
     tiled: TILED,
     warp_sum: WARP_SUM,
     sample_sum_warp: SAMPLE_SUM_WARP,
@@ -47,18 +48,18 @@ const DEVICE_ARMS: Arms = Arms {
 };
 
 /// The device's spellings for a scalar mode: the banded mode's warp sum is an accumulator fold.
-fn arms_of(banded: bool) -> Arms {
+fn wings_of(banded: bool) -> Wings {
     if banded {
-        Arms {
+        Wings {
             warp_sum: BANDED_WARP_SUM,
-            ..DEVICE_ARMS
+            ..DEVICE_WINGS
         }
     } else {
-        DEVICE_ARMS
+        DEVICE_WINGS
     }
 }
 
-/// Refuses the forms of the call the device arm does not write yet, by name. A stage that stores a run-wide value once
+/// Refuses the forms of the call the device wing does not write yet, by name. A stage that stores a run-wide value once
 /// needs none: it is the plain lane entry, which the launch calls with one lane over the range (0, 1).
 fn refuse_unwritten(unit: &Unit) -> Result<(), Refusal> {
     unit::refuse_bad_fault(unit.active.as_ref())?;
@@ -140,7 +141,7 @@ fn lane_split_of(
             ctx,
             walk,
             unit,
-            ArmView::of::<crate::Device>(),
+            WingView::of::<crate::Device>(),
             "        ",
         )? {
             Some((split, _)) if split.count.is_some() => Some(split),
@@ -320,7 +321,7 @@ fn two_path_entry(
 ) -> Result<(Vec<String>, Vec<String>), Refusal> {
     let unit = input.unit;
     let two_path::BodyParts { single, fused, .. } =
-        two_path::parts(ctx, walk, unit, ArmView::of::<crate::Device>())?;
+        two_path::parts(ctx, walk, unit, WingView::of::<crate::Device>())?;
     let step_sinks = two_path::step_of(unit).map_or(&[][..], |step| &step.sinks[..]);
     let single_frame = path_frame(ctx, input, geometry, step_sinks)?;
     let fused_frame = path_frame(ctx, input, geometry, &unit.sinks)?;
@@ -400,7 +401,8 @@ pub fn render(ctx: RxCtxPtr, walk: u32, input: &Render) -> Result<Written, Refus
         unit::prelude(
             &mode,
             crate::Device::SPELLING.helper_qualifier,
-            &arms_of(mode.cells),
+            &crate::Device::FACTS.unit_includes,
+            &wings_of(mode.cells),
             &needs,
         )?,
         exports,
@@ -437,8 +439,8 @@ pub fn render(ctx: RxCtxPtr, walk: u32, input: &Render) -> Result<Written, Refus
         body: input.body.clone(),
         entry: name,
         meta: Meta {
-            target: crate::Device::FACTS.meta_word,
-            mode: mode.id,
+            target: crate::Device::FACTS.meta_word.to_string(),
+            mode: mode.id.into(),
             vectorised: false,
             thread_box: unit.thread_box.clone(),
         },

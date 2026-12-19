@@ -1,4 +1,4 @@
-//! Functions: a function is written once per unit as a definition (the arm's helper qualifier: `static inline` on the host, force-inlined on the
+//! Functions: a function is written once per unit as a definition (the wing's helper qualifier: `static inline` on the host, force-inlined on the
 //! device, where a call frame would cost registers), and a call writes the function's name over the texts of its arguments. A traced body is written by the same frame as a kernel's: it is a walk over one result
 //! sink, whose value ends the body as `return <value>;`, and a parameter reads as its own name. A native body is the author's
 //! text for the target, placed inside the definition: it sees the parameters the signature declares and nothing else.
@@ -6,7 +6,7 @@ use super::{Frame, Out};
 use crate::body::frame::needs::Needs;
 use crate::ir::refused;
 use crate::spell;
-use crate::unit::arm::ArmView;
+use crate::unit::wing::WingView;
 use aether_contract::refuse::{nib, Refusal};
 use aether_contract::types::{FunctionBody, FunctionUnit, Unit};
 use raptor_door::safe;
@@ -75,12 +75,12 @@ pub(super) fn call(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
 pub(crate) fn definitions(
     ctx: RxCtxPtr,
     unit: &Unit,
-    arm: ArmView,
+    wing: WingView,
 ) -> Result<(String, Needs), Refusal> {
     let mut needs = Needs::default();
     let mut text = String::new();
     for function in unit.functions.iter().flatten() {
-        text += &definition(ctx, unit, arm, function, &mut needs)?;
+        text += &definition(ctx, unit, wing, function, &mut needs)?;
     }
     Ok((text, needs))
 }
@@ -101,7 +101,7 @@ fn type_text(dtype: &str, shape: &[i64], parameter: bool) -> Result<String, Refu
 fn definition(
     ctx: RxCtxPtr,
     unit: &Unit,
-    arm: ArmView,
+    wing: WingView,
     function: &FunctionUnit,
     needs: &mut Needs,
 ) -> Result<String, Refusal> {
@@ -126,7 +126,7 @@ fn definition(
                 ctx,
                 traced.walk,
                 &body_unit,
-                arm,
+                wing,
                 "    ",
                 traced.sink,
             )?;
@@ -142,7 +142,7 @@ fn definition(
             )
         }
     };
-    let qualifier = arm.spelling.helper_qualifier;
+    let qualifier = wing.spelling.helper_qualifier;
     Ok(format!(
         "{qualifier} {} {}({})\n{{\n{}\n}}\n\n",
         type_text(&function.result, &function.result_shape, false)?,

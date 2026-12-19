@@ -1,6 +1,6 @@
-//! The device arm of the writers: one sample per thread in a translation unit the device compiler builds into a module of
+//! The device wing of the writers: one sample per thread in a translation unit the device compiler builds into a module of
 //! its own, written around the body the writer core renders. It holds the device's unit text, its group body, its fast
-//! persistent entries, and states the arm's facts and spelling (`Device`).
+//! persistent entries, and states the wing's facts and spelling (`Device`).
 #![warn(missing_docs)]
 #![warn(clippy::missing_docs_in_private_items)]
 pub mod banded;
@@ -15,30 +15,32 @@ pub mod staged;
 pub mod sums;
 pub mod text;
 
-use aether_contract::arm::ArmFacts;
 use aether_contract::refuse::Refusal;
 use aether_contract::types::Unit;
+use aether_contract::wing::WingFacts;
 use aether_writers::body::frame::needs::Rendered;
-use aether_writers::unit::arm::{Arm, ArmSpelling, BandedSteps, BodyArm};
 use aether_writers::unit::entry::{Render, Written};
+use aether_writers::unit::wing::{BandedSteps, BodyWing, Wing, WingSpelling};
 use raptor_door::safe::RxCtxPtr;
+use std::borrow::Cow;
 
-/// The device arm: one sample per thread in a translation unit the device compiler builds into a module of its own.
+/// The device wing: one sample per thread in a translation unit the device compiler builds into a module of its own.
 pub struct Device;
 
-impl Arm for Device {
-    const FACTS: ArmFacts = ArmFacts {
-        name: "device",
-        meta_word: "cuda",
+impl Wing for Device {
+    const FACTS: &'static WingFacts = &WingFacts {
+        name: Cow::Borrowed("device"),
+        meta_word: Cow::Borrowed("cuda"),
         sample_per_thread: true,
         writes_banded: true,
         writes_warp_form: true,
         unit_image: true,
+        unit_includes: Cow::Borrowed(aether_writers::unit::text::UNIT_INCLUDES),
     };
 }
 
-impl BodyArm for Device {
-    const SPELLING: ArmSpelling = ArmSpelling {
+impl BodyWing for Device {
+    const SPELLING: WingSpelling = WingSpelling {
         helper_qualifier: "__device__ __forceinline__",
         shared_qualifier: "__shared__ ",
         device_shared: "__shared__ ",

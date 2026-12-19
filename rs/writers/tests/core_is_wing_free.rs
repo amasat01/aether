@@ -1,4 +1,4 @@
-//! The core is arm-free: no source of the writer core spells a word only one arm's target means, or names an arm's writer.
+//! The core is wing-free: no source of the writer core spells a word only one wing's target means, or names a wing's writer.
 //! The words are those of the writer door's specification; an identifier is matched as a whole word, so a longer name that
 //! only contains one (a `CompensatedTarget`) is not a hit, nor is the language's own `Deref::Target` (`type Target = ..`).
 use std::path::{Path, PathBuf};
@@ -13,8 +13,8 @@ const TARGET_WORDS: [&str; 6] = [
     "threadIdx",
 ];
 
-/// Names of a per-arm choice or writer; matched as whole identifiers.
-const ARM_NAMES: [&str; 4] = ["Target", "host_render", "cuda_render", "c_render"];
+/// Names of a per-wing choice or writer; matched as whole identifiers.
+const WING_NAMES: [&str; 4] = ["Target", "host_render", "cuda_render", "c_render"];
 
 /// Every Rust source under `dir`.
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -39,7 +39,7 @@ fn names(line: &str, name: &str) -> bool {
 }
 
 #[test]
-fn the_core_is_arm_free() {
+fn the_core_is_wing_free() {
     let mut files = vec![];
     sources(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
@@ -52,7 +52,7 @@ fn the_core_is_arm_free() {
         for (n, line) in text.lines().enumerate() {
             let words = TARGET_WORDS.iter().filter(|w| line.contains(*w));
             let deref = line.trim_start().starts_with("type Target = ");
-            let idents = ARM_NAMES.iter().filter(|w| !deref && names(line, w));
+            let idents = WING_NAMES.iter().filter(|w| !deref && names(line, w));
             for word in words.chain(idents) {
                 hits.push(format!("{}:{}: {word}", file.display(), n + 1));
             }

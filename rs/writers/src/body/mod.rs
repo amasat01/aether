@@ -18,7 +18,7 @@ mod team;
 mod values;
 
 use crate::ir::refused;
-use crate::unit::arm::ArmView;
+use crate::unit::wing::WingView;
 
 use raptor_door::safe::RxCtxPtr;
 
@@ -207,8 +207,8 @@ pub struct Frame<'e> {
     pub pointer_outputs: Vec<String>,
     /// Whether the walk is a function's: its one sink is the returned value, written as `return <value>;`.
     pub returns: bool,
-    /// The arm the unit is written for, as the core reads it.
-    arm: ArmView,
+    /// The wing the unit is written for, as the core reads it.
+    wing: WingView,
     /// The banded `sincos` pairs bound so far, by the position of the shared operand: the names of the sine and the cosine.
     sincos: Vec<(usize, String, String)>,
 }
@@ -241,9 +241,9 @@ impl<'e> Frame<'e> {
 }
 
 impl Frame<'_> {
-    /// The arm the unit is written for.
-    pub fn arm(&self) -> ArmView {
-        self.arm
+    /// The wing the unit is written for.
+    pub fn wing(&self) -> WingView {
+        self.wing
     }
     /// The text a node's field holds, without quotes; empty when the field holds nothing.
     pub fn field_text(&self, h: u32, f: &str) -> Result<String, Refusal> {
@@ -512,10 +512,10 @@ pub fn render_body(
     ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
-    arm: ArmView,
+    wing: WingView,
     indent: &str,
 ) -> Result<String, Refusal> {
-    Ok(render_body_with_needs(ctx, walk, unit, arm, indent)?.text)
+    Ok(render_body_with_needs(ctx, walk, unit, wing, indent)?.text)
 }
 
 /// `render_body` with the needs recorded while its text was written.
@@ -523,10 +523,10 @@ pub fn render_body_with_needs(
     ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
-    arm: ArmView,
+    wing: WingView,
     indent: &str,
 ) -> Result<frame::needs::Rendered, Refusal> {
-    let frame = render::render_frame_over(ctx, walk, (unit, arm), indent, &[], None, None)?.0;
+    let frame = render::render_frame_over(ctx, walk, (unit, wing), indent, &[], None, None)?.0;
     Ok(frame::needs::Rendered {
         text: frame.buf.lines.join("\n"),
         needs: frame.recorded_needs(),
@@ -541,11 +541,11 @@ pub fn render_body_over(
     ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
-    arm: ArmView,
+    wing: WingView,
     indent: &str,
     sinks: &[u32],
 ) -> Result<String, Refusal> {
-    Ok(render_body_over_with_needs(ctx, walk, unit, arm, indent, sinks)?.text)
+    Ok(render_body_over_with_needs(ctx, walk, unit, wing, indent, sinks)?.text)
 }
 
 /// `render_body_over` with the needs recorded while its text was written.
@@ -553,14 +553,14 @@ pub fn render_body_over_with_needs(
     ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
-    arm: ArmView,
+    wing: WingView,
     indent: &str,
     sinks: &[u32],
 ) -> Result<frame::needs::Rendered, Refusal> {
     let frame = render::render_frame_over(
         ctx,
         walk,
-        (unit, arm),
+        (unit, wing),
         indent,
         &[],
         None,
@@ -583,7 +583,7 @@ pub(crate) fn render_function_body(
     ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
-    arm: ArmView,
+    wing: WingView,
     indent: &str,
     sink: u32,
 ) -> Result<frame::needs::Rendered, Refusal> {
@@ -591,7 +591,7 @@ pub(crate) fn render_function_body(
     let frame = render::render_frame_over(
         ctx,
         walk,
-        (unit, arm),
+        (unit, wing),
         indent,
         &[],
         None,
@@ -624,7 +624,7 @@ pub fn render_phase_with_needs(
     ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
-    arm: ArmView,
+    wing: WingView,
     indent: &str,
     sinks: &[u32],
     form: PhaseForm<'_>,
@@ -632,7 +632,7 @@ pub fn render_phase_with_needs(
     let frame = render::render_frame_over(
         ctx,
         walk,
-        (unit, arm),
+        (unit, wing),
         indent,
         &[],
         None,
@@ -655,13 +655,13 @@ pub(crate) fn render_cut(
     ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
-    arm: ArmView,
+    wing: WingView,
     indent: &str,
     cut: &[u32],
     emit: &mut dyn LoopEmitter,
 ) -> Result<(), Refusal> {
     let (mut f, guard) =
-        render::render_frame_over(ctx, walk, (unit, arm), indent, cut, Some(emit), None)?;
+        render::render_frame_over(ctx, walk, (unit, wing), indent, cut, Some(emit), None)?;
     if let Some(emit) = f.loop_emitter.take() {
         emit.finish(&f, guard)?;
     }

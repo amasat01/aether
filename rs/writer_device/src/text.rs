@@ -1,25 +1,25 @@
-//! The device arms of the helpers.
+//! The device wings of the helpers.
 /// Device spelling of the atomic add.
-pub const ARM_ACCUM_ADD: &str = r####"    atomicAdd(&slot, static_cast<E>(term));"####;
+pub const WING_ACCUM_ADD: &str = r####"    atomicAdd(&slot, static_cast<E>(term));"####;
 /// Device spelling of the compensated atomic add.
-pub const ARM_ACCUM_ADD_COMPENSATED: &str = r####"    const E old = atomicAdd(&slot, t);
+pub const WING_ACCUM_ADD_COMPENSATED: &str = r####"    const E old = atomicAdd(&slot, t);
     const E s = old + t;
     atomicAdd(&compSlot, aether::accum::twoSumErrAtomic(old, t, s));"####;
 /// Device spelling of the atomic or.
-pub const ARM_ACCUM_OR: &str = r####"    atomicOr(reinterpret_cast<unsigned int*>(&slot), static_cast<unsigned int>(bits));"####;
+pub const WING_ACCUM_OR: &str = r####"    atomicOr(reinterpret_cast<unsigned int*>(&slot), static_cast<unsigned int>(bits));"####;
 /// Device spelling of the fault claim of a map word outside the samples: one compare-and-swap of
 /// cell 0 from -1 to the map's slot ordinal (`@SLOT@`); only the lane that wins it stores the word.
 pub const FAULT_CLAIM: &str = r####"            unsigned long long* const hawk_cells = reinterpret_cast<unsigned long long*>(hawk_fault);
             if (atomicCAS(hawk_cells, ~0ull, @SLOT@ull) == ~0ull)
                 atomicExch(hawk_cells + 1, static_cast<unsigned long long>(hawk_w));"####;
 /// Device spelling of the finished-count commit.
-pub const ARM_FINISH_COUNT: &str =
+pub const WING_FINISH_COUNT: &str =
     r####"    atomicAdd(reinterpret_cast<unsigned int*>(cell), 1u);"####;
 /// Device spelling of the finished-count commit into a 64-bit count: CUDA's 64-bit `atomicAdd` takes `unsigned long long`.
-pub const ARM_FINISH_COUNT_64: &str =
+pub const WING_FINISH_COUNT_64: &str =
     r####"    atomicAdd(reinterpret_cast<unsigned long long*>(cell), 1u);"####;
 /// Device spelling of the mix-count commit.
-pub const ARM_MIX_COUNT: &str = r####"    const unsigned active = __activemask();
+pub const WING_MIX_COUNT: &str = r####"    const unsigned active = __activemask();
     unsigned below;
     asm("mov.u32 %0, %%lanemask_lt;" : "=r"(below));
     const bool leader = (active & below) == 0u;
@@ -30,7 +30,7 @@ pub const ARM_MIX_COUNT: &str = r####"    const unsigned active = __activemask()
                       static_cast<unsigned int>(__popc(picked)));
     }"####;
 /// Device spelling of the spacing helper.
-pub const ARM_SPACING: &str = r####"    const T up = ::nextafter(a, a * T(2) + T(1)) - a;"####;
+pub const WING_SPACING: &str = r####"    const T up = ::nextafter(a, a * T(2) + T(1)) - a;"####;
 /// The tile helper of the device text.
 pub const TILED: &str = r####"
 template <class T, std::size_t W>
