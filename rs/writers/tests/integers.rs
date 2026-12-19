@@ -984,10 +984,79 @@ fn a_finished_count_of_a_signed_dtype_is_refused_by_name_in_every_arm() {
 #[test]
 fn every_integer_operation_of_every_row_compiles_under_the_embedded_build_card() {
     for dtype in ["i32", "i64", "int32", "uint32", "uint64"] {
-        for kind in ["shl", "shr", "floordiv", "mod", "band", "bor", "bxor"] {
-            let f = planes("Float64", kind, dtype, &[dtype, dtype]);
+        for (kind, arity) in [
+            ("shl", 2),
+            ("shr", 2),
+            ("floordiv", 2),
+            ("mod", 2),
+            ("band", 2),
+            ("bor", 2),
+            ("bxor", 2),
+            ("min", 2),
+            ("max", 2),
+            ("clamp_index", 2),
+            ("abs", 1),
+            ("neg", 1),
+        ] {
+            let f = planes("Float64", kind, dtype, &vec![dtype; arity]);
             embedded_c::embedded_build(&format!("{kind}_{dtype}"), f.ctx, f.walk, &f.unit)
                 .unwrap_or_else(|why| panic!("{kind} of {dtype}: {why}"));
+        }
+    }
+}
+
+/// `y = table[k]` under the edge rule `edge`, over a one-axis table of reals and an index plane `k` of dtype `index`.
+fn table_at(index: &str, edge: &str) -> Fixture {
+    let slots = vec![
+        slot(Role::Lookup, "table", Dtype::F64, 1),
+        slot(Role::PlaneIn, "k", dtype_of(index), 2),
+    ];
+    stored("Float64", "f64", slots, |c| {
+        let table = make(
+            c,
+            "Leaf",
+            "f64",
+            &[],
+            "(('kind', 'table_read'), ('role', 'lookup'), ('name', 'table'), ('quantity', None), ('wire_index', 1), ('sorted', False), ('axes', ()))",
+        );
+        let k = leaf(c, "plane_in", "k", index, 2);
+        make(
+            c,
+            "At",
+            "f64",
+            &[table, k],
+            &format!("(('kind', 'at'), ('literal', None), ('edge', '{edge}'))"),
+        )
+    })
+}
+
+/// Oracle: the embedded backend's build card: a read of a table at an index of each index row (the IR reads a table only at
+/// `i32` or `i64`, both signed), under every edge rule, compiles with no warning.
+#[test]
+fn a_table_read_at_an_index_of_every_index_row_compiles_under_the_embedded_build_card() {
+    for index in ["i32", "i64"] {
+        for edge in ["clamp", "wrap", "zero", "unchecked"] {
+            let f = table_at(index, edge);
+            embedded_c::embedded_build(&format!("at_{index}_{edge}"), f.ctx, f.walk, &f.unit)
+                .unwrap_or_else(|why| panic!("{edge} read at {index}: {why}"));
+        }
+    }
+}
+
+/// Oracle: the embedded backend's build card: a draw of each distribution from a seed plane of every integer row and a constant
+/// counter writes its stream words in `uint64_t` alone, so the C text compiles with no warning.
+#[test]
+fn a_draw_from_a_seed_of_every_integer_row_compiles_under_the_embedded_build_card() {
+    for seed in ["i32", "i64", "int32", "uint32", "uint64"] {
+        for kind in ["random_uniform", "random_normal"] {
+            let slots = vec![slot(Role::PlaneIn, "seed", dtype_of(seed), 1)];
+            let f = stored("Float64", "f64", slots, |c| {
+                let s = leaf(c, "plane_in", "seed", seed, 1);
+                let counter = make(c, "Const", "i32", &[], "(('literal', 3),)");
+                op(c, kind, "f64", &[s, counter])
+            });
+            embedded_c::embedded_build(&format!("{kind}_{seed}"), f.ctx, f.walk, &f.unit)
+                .unwrap_or_else(|why| panic!("{kind} from {seed}: {why}"));
         }
     }
 }

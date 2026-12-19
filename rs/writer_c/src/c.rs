@@ -296,6 +296,15 @@ pub(crate) fn integer_element(dtype: &Dtype) -> Option<String> {
     integer_type(Text::C, dtype.name())
 }
 
+/// A seed or counter of a draw as the 64-bit word of its stream, by one stated conversion: an integer of any row converts to
+/// `uint64_t` by its value modulo 2^64, a real first to the 64-bit signed integer it holds.
+fn stream_word(value: &Value) -> String {
+    match value.integer {
+        Some(_) => format!("((uint64_t){})", value.parts[0]),
+        None => format!("((uint64_t)(int64_t){})", value.parts[0]),
+    }
+}
+
 /// The C spelling of the integer dtype `dtype`, for the text that names one dtype outright.
 fn c_integer(dtype: &str) -> String {
     integer_type(Text::C, dtype).expect("the C text holds every integer dtype of the IR")
@@ -1537,9 +1546,9 @@ impl Writer {
                 self.counts[3] += 1;
                 // the stream of a draw is its seed, salted by the distribution, its sample and its counter
                 let (name, salt) = if kind == OpKind::RandomUniform {
-                    ("hawk_uniform01", "0x243F6A8885A308D3ULL")
+                    ("hawk_uniform01", "UINT64_C(0x243F6A8885A308D3)")
                 } else {
-                    ("hawk_standard_normal", "0x13198A2E03707344ULL")
+                    ("hawk_standard_normal", "UINT64_C(0x13198A2E03707344)")
                 };
                 if kind == OpKind::RandomNormal {
                     for libm in ["sqrt", "log", "sin"] {
@@ -1547,8 +1556,9 @@ impl Writer {
                     }
                 }
                 vec![format!(
-                    "{name}(((uint64_t)(int64_t){}) ^ {salt}, i, (uint64_t)(int64_t){})",
-                    seed.parts[0], counter.parts[0]
+                    "{name}({} ^ {salt}, i, {})",
+                    stream_word(seed),
+                    stream_word(counter)
                 )]
             }
             (OpKind::Fma, [a, b, c]) => {
@@ -1718,6 +1728,8 @@ impl Writer {
                 wrapped(&int(a), op, &int(b), dtype)
             }
             (OpKind::Neg, [a]) => wrapped("0", "-", &int(a), dtype),
+            // a sign test is written for a signed row only: an unsigned value is never below zero
+            (OpKind::Abs, [a]) if !integer.signed => int(a),
             (OpKind::Abs, [a]) => {
                 let x = int(a);
                 let negated = wrapped("0", "-", &x, dtype);
@@ -1730,8 +1742,11 @@ impl Writer {
             }
             (OpKind::Div | OpKind::Floordiv | OpKind::Mod, [a, b]) => {
                 let (x, y) = (int(a), int(b));
+                // an unsigned row's floor division is its division, and its remainder the remainder
                 let quotient = match kind {
                     OpKind::Div => format!("({x} / {y})"),
+                    OpKind::Floordiv if !integer.signed => format!("({x} / {y})"),
+                    OpKind::Mod if !integer.signed => format!("({x} % {y})"),
                     OpKind::Floordiv => format!(
                         "(({x} / {y}) - ((({x} % {y}) != 0) && (({x} < 0) != ({y} < 0)) ? 1 : 0))"
                     ),
@@ -1778,7 +1793,12 @@ impl Writer {
             (OpKind::ClampIndex, [k, n]) => {
                 let (k, n) = (int(k), int(n));
                 let last = wrapped(&n, "-", "1", dtype);
-                format!("(({k} < 0) ? 0 : (({k} >= {n}) ? {last} : {k}))")
+                let above = format!("(({k} >= {n}) ? {last} : {k})");
+                if integer.signed {
+                    format!("(({k} < 0) ? 0 : {above})")
+                } else {
+                    above
+                }
             }
             _ => {
                 return Err(nib(format!(

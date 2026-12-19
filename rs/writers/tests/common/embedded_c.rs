@@ -1,10 +1,16 @@
 //! The C text compiled as the embedded backend's build checks it: every warning of its card an error, in each C standard it
-//! builds for.
+//! builds for, with the stricter warnings of the targets' other compilers.
 use aether_contract::types::Unit;
 use raptor_door::safe::RxCtxPtr;
 
-/// The warnings the embedded backend's build card states for a unit, each an error.
-const CARD: [&str; 8] = [
+/// The warnings the embedded backend's build card states for a unit, each an error, with those a stricter compiler of the
+/// targets turns on under them: a test of an unsigned value against zero, and a mix of signedness in a comparison or a conversion.
+const CARD: [&str; 13] = [
+    "-Wtype-limits",
+    "-Wtautological-unsigned-zero-compare",
+    "-Wtautological-compare",
+    "-Wsign-conversion",
+    "-Wsign-compare",
     "-pedantic",
     "-Wall",
     "-Wextra",
