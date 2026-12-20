@@ -46,6 +46,7 @@ impl BodyWing for Host {
         helper_qualifier: "static inline",
         shared_qualifier: "",
         device_shared: "__shared__ ",
+        register_index_loop: "",
         lane_shuffle: None,
     };
     fn group_body(ctx: RxCtxPtr, walk: u32, unit: &Unit, group: u32) -> Result<Rendered, Refusal> {

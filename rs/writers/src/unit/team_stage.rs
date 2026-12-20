@@ -781,6 +781,7 @@ mod tests {
         helper_qualifier: "",
         shared_qualifier: "",
         device_shared: "SHARED ",
+        register_index_loop: "",
         lane_shuffle: None,
     };
 

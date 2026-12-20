@@ -19,6 +19,10 @@ pub struct WingSpelling {
     /// The qualifier, with its trailing space, of a team's shared scratch in a branch that only a device compile of the text
     /// reads (`#if defined(__CUDA_ARCH__)`): stated by every wing whose text holds such a branch, whatever its own team is.
     pub device_shared: &'static str,
+    /// The statement written on the line before a loop of a constant trip count whose counter indexes a value held in
+    /// registers: `#pragma unroll` on the device, empty on the host. A run-time index into a register array puts the whole
+    /// array in local memory unless the loop is unrolled, and the device compiler does not unroll this shape unprompted.
+    pub register_index_loop: &'static str,
     /// The read of `var` from lane `src` of the warp; none for a wing whose team is one thread, which shuffles no lane.
     pub lane_shuffle: Option<fn(var: &str, src: &str) -> String>,
 }
