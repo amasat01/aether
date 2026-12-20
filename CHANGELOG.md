@@ -40,6 +40,7 @@ This section covers what changes from 0.7.3. aether is no longer a Python packag
 - Device allocation works on GPUs without memory pools (`cudaDevAttrMemoryPoolsSupported == 0`, common on virtualised GPUs): a stream-ordered `Chunk::allocate` falls back to plain `cudaMalloc` there, the chunk reports `streamOrdered() == false`, and allocating during a stream capture throws an error that names the missing pools.
 - `Assign` with a long unrolled fold builds under clang: the fold is chunked so clang's 256-operand limit is not hit.
 - A device loop of a fixed trip count whose counter indexes a vector held in registers is unrolled, so the vector stays in registers instead of local memory.
+- `aether::edge::clamp` compares an index of 32 bits or fewer in its own width, so a device kernel with many clamped indices keeps fewer registers.
 
 ## 0.7.3 (2026-11-05)
 
