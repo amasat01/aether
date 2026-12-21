@@ -245,6 +245,7 @@ gate-cpp: gate-need-cxx gate-need-integers
 	  AETHER_INTEGERS_DIR=$(gate_integers) AETHER_FACTS_DIR=$(call gate_facts,cpu) tests/compile_fail/check_$$s.sh || exit 1
 	done
 	AETHER_INTEGERS_DIR=$(gate_integers) AETHER_FACTS_DIR=$(call gate_facts,cpu) tests/packaging/check_consumer_flags.sh
+	AETHER_INTEGERS_DIR=$(gate_integers) tests/packaging/check_emulated_consumer.sh
 
 # The same suite under ASan and UBSan, with the non-vacuity checks
 gate-sanitize: gate-need-cxx gate-need-integers

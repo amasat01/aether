@@ -31,7 +31,8 @@ impl Wing for C {
         name: Cow::Borrowed("c"),
         meta_word: Cow::Borrowed("host"),
         sample_per_thread: false,
-        writes_banded: false,
+        writes_emulated: false,
+        emulated: aether_contract::wing::EMULATED,
         writes_warp_form: false,
         unit_image: false,
         unit_includes: Cow::Borrowed(c::UNIT_INCLUDES),
@@ -58,7 +59,7 @@ pub fn render(ctx: RxCtxPtr, walk: u32, unit: &[u8]) -> Result<Written, Refusal>
         body: written.source,
         meta: Meta {
             target: C::FACTS.meta_word.to_string(),
-            mode: "float64".into(),
+            precision: "float64".into(),
             vectorised: false,
             thread_box: None,
         },

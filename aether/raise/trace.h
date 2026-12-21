@@ -392,6 +392,26 @@ inline Bool operator!(Bool b)
     return { makeOp("lnot", { b.node }) };
 }
 
+/**
+ * @brief The logical joins of two traced conditions: the `land` and `lor`
+ * nodes. An overloaded `&&` or `||` evaluates both operands, so a traced
+ * condition never short-circuits; the two operands are recorded in the order
+ * written. That is the same program only while an operand has no side
+ * effect. Text the writers emit has none: a condition is spelled from the
+ * IR's operation nodes, which assign nothing (an assignment is a statement of
+ * its own). Hand-written source keeps the rule itself: an assignment inside
+ * the second operand would run on every sample, not only where the first
+ * operand leaves the outcome open.
+ */
+inline Bool operator&&(Bool a, Bool b)
+{
+    return { makeOp("land", { a.node, b.node }) };
+}
+inline Bool operator||(Bool a, Bool b)
+{
+    return { makeOp("lor", { a.node, b.node }) };
+}
+
 inline Real binary(const char* kind, const Real& a, const Real& b)
 {
     return Real(makeOp(kind, { a.node(), b.node() }));
@@ -762,8 +782,13 @@ __attribute__((noinline)) auto chooseBelow(const char* boundary,
     --tape().branchDepth;
     guard.check("a branch that returns");
     merge(condition, before, afterThen, snapshot());
-    return Value(makeNode("Select", a.dtype(), a.shape(),
-        { condition.node, a.node(), b.node() }, "()"));
+    // a choice between two traced conditions is a condition: the select of two truth values
+    if constexpr (std::is_same_v<Value, Bool>)
+        return Bool { makeNode(
+            "Select", "bool", { }, { condition.node, a.node, b.node }, "()") };
+    else
+        return Value(makeNode("Select", a.dtype(), a.shape(),
+            { condition.node, a.node(), b.node() }, "()"));
 }
 
 /** @brief `chooseBelow`, from a frame of its own that bounds the guard's range

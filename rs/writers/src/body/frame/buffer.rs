@@ -191,7 +191,7 @@ pub fn tokens(text: &str) -> impl Iterator<Item = &str> {
 impl Frame<'_> {
     /// Whether the unit's scalar mode is the banded one.
     pub(crate) fn banded(&self) -> bool {
-        self.unit.scalar == Scalar::Banded
+        self.unit.scalar == Scalar::Emulated
     }
 
     /// Whether a banded local of the node at `p` flows on unnormalised: a computed value whose every reader is an operation that

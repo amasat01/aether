@@ -12,7 +12,7 @@ use crate::lane_text::{
     TRIP_ITERATIONS,
 };
 use aether_contract::refuse::{nib, Refusal};
-use aether_contract::types::Unit;
+use aether_contract::types::{Caches, Unit};
 use aether_writers::body::Ty;
 use aether_writers::lanes::cut::Carry;
 use aether_writers::lanes::split::LaneSplit;
@@ -27,7 +27,7 @@ const GUARD_BLOCK: i64 = 64;
 /// A step of at most this many operations is short.
 const SHORT_STEP_OPS: usize = 256;
 /// The caches a build that states none is assumed to have: 32 KiB of L1d and 1 MiB of L2.
-const FALLBACK_CACHES: (i64, i64, &str) = (32 * 1024, 1024 * 1024, "fallback");
+const FALLBACK_CACHES: (i64, i64) = (32 * 1024, 1024 * 1024);
 
 /// What the tile rule decided and every input it decided from.
 pub struct TileRule {
@@ -45,8 +45,6 @@ pub struct TileRule {
     l1d: i64,
     /// The second-level cache size the rule assumed.
     l2: i64,
-    /// Where the cache sizes came from (the build or the fallback).
-    source: String,
 }
 
 /// The interchanged loop's tile size, from the lane arrays' bytes per sample and the machine's
@@ -55,14 +53,10 @@ pub fn tile_rule(
     lane_bytes: i64,
     op_count: usize,
     stop: i64,
-    caches: Option<(i64, i64, String)>,
+    caches: Option<&Caches>,
     tile_bounds: (i64, i64),
 ) -> TileRule {
-    let (l1d, l2, source) = caches.unwrap_or((
-        FALLBACK_CACHES.0,
-        FALLBACK_CACHES.1,
-        FALLBACK_CACHES.2.to_string(),
-    ));
+    let (l1d, l2) = caches.map_or(FALLBACK_CACHES, |c| (c.l1d_bytes, c.l2_bytes));
     let lane_bytes = lane_bytes.max(1);
     let l1 = (l1d as f64 * CACHE_SHARE) as i64;
     let budget = if lane_bytes * GUARD_BLOCK <= l1 {
@@ -82,7 +76,6 @@ pub fn tile_rule(
         stop,
         l1d,
         l2,
-        source,
     }
 }
 
@@ -94,8 +87,8 @@ impl TileRule {
         } else {
             "L2"
         };
-        format!("// hawk host tile rule: tile={} k={} level={level} (lane_bytes={} op_count={} finishes={} stop={} l1d={} l2={} caches={})",
-                self.tile, self.stop, self.lane_bytes, self.op_count, self.finishes as i32, self.stop, self.l1d, self.l2, self.source)
+        format!("// hawk host tile rule: tile={} k={} level={level} (lane_bytes={} op_count={} finishes={} stop={} l1d={} l2={})",
+                self.tile, self.stop, self.lane_bytes, self.op_count, self.finishes as i32, self.stop, self.l1d, self.l2)
     }
 }
 
@@ -738,11 +731,6 @@ pub fn split_unit(
     else {
         return Ok(None);
     };
-    let caches = unit
-        .machine
-        .caches
-        .as_ref()
-        .map(|c| (c.l1d_bytes, c.l2_bytes, c.source.clone()));
     let bounds = unit
         .build
         .lanes
@@ -752,7 +740,7 @@ pub fn split_unit(
         lane_bytes(&split, guards.len(), real_bytes),
         split.op_count,
         split.stop,
-        caches,
+        unit.machine.caches.as_ref(),
         bounds,
     );
     let text = interchange_text(&split, guards, finish, rule.tile)
@@ -774,6 +762,29 @@ pub fn split_unit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Oracle: the rule decides from the cache sizes, not from where the caller read them: the record written into the text
+    /// is the same bytes when the sizes were read from a path of the writing machine and from elsewhere, and holds no path.
+    #[test]
+    fn the_tile_rule_written_into_the_text_holds_no_fact_of_the_writing_machine() {
+        let path = "/sys/devices/system/cpu/cpu0/cache";
+        let record = |source: &str| {
+            tile_rule(
+                24,
+                12,
+                64,
+                Some(&Caches {
+                    l1d_bytes: 65536,
+                    l2_bytes: 4194304,
+                    source: source.to_string(),
+                }),
+                (4, 64),
+            )
+            .comment()
+        };
+        assert_eq!(record(path), record("probe"));
+        assert!(!record(path).contains(path), "{}", record(path));
+    }
 
     /// A split of a loop whose index is the 32-bit `k`, with a static bound and nothing carried.
     fn split() -> LaneSplit {

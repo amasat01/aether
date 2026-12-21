@@ -1,10 +1,11 @@
 #!/bin/sh
 # The Rust legs of the gate. Usage: sh ci/gate_rs.sh [leg ...]   (no argument: every leg, in this order)
-#   fmt deps globals test clippy modules imports
+#   fmt deps globals test clippy modules imports strategy
 # The fmt, test and clippy legs examine the seven crates of rs/ (contract, the writer core, its three wings, reader, raise) and print what
 # each examined; deps examines the writer core and each wing, globals the core and the wings, modules the core alone.
 # The raise crate's tests run the real compiler: CXX names it (the test leg is RED without it) and RAPTOR_IR names the raptor checkout (default: the sibling).
 # The writers' tests build a host unit with CXX against HAWK_EAGLE_INCLUDE, the eagle checkout (default: the sibling).
+# strategy examines what raises to the IR: it names no part of how the emulated precision is emulated.
 # imports examines every tracked file: none may import the front end, whose tests of the raise live in its own tree.
 # Each leg prints what it examined and is RED when it examined nothing. The exit status is non-zero when any leg is red.
 cd "$(dirname "$0")/.." || exit 2
@@ -169,7 +170,16 @@ leg_imports() {
   [ -z "$hits" ] || { echo "$hits" | head -10; echo "RED: $(echo "$hits" | wc -l | tr -d ' ') line(s) import the front end"; return 1; }
 }
 
-legs=${*:-fmt deps globals test clippy modules imports}
+# The IR is not affected by how the emulated precision is emulated: what raises kernels to the IR and the raise tests' documents
+# name none of the emulation's own types, limbs or widths, which stay in aether's headers and its readers and writers.
+leg_strategy() {
+  n=$(git ls-files rs/raise aether/raise tests/raise | grep -c .); echo "examined: $n files that raise to the IR or hold its documents"
+  need strategy "$n" || return 1
+  hits=$(git grep -n -i -E 'banded|Band(Accum|Partial|Cell|edReal)|limbs?\b|(cell|partial)_bytes' -- rs/raise aether/raise tests/raise)
+  [ -z "$hits" ] || { echo "$hits" | head -10; echo "RED: $(echo "$hits" | wc -l | tr -d ' ') line(s) name how the precision is emulated"; return 1; }
+}
+
+legs=${*:-fmt deps globals test clippy modules imports strategy}
 green=; red=
 for l in $legs; do
   echo "== $l"

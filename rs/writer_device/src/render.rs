@@ -395,7 +395,7 @@ pub fn render(ctx: RxCtxPtr, walk: u32, input: &Render) -> Result<Written, Refus
     let exports = unit::exports(&unit.exports, LAYOUT_SIZES)?;
     let mut parts = vec![
         format!(
-            "// HAWK-emitted cuda translation unit (scalar mode: {}).\n{}",
+            "// HAWK-emitted cuda translation unit (precision: {}).\n{}",
             mode.id, "// Body text is the ONE renderer's; this file is the entry wrapper.\n"
         ),
         unit::prelude(
@@ -440,7 +440,7 @@ pub fn render(ctx: RxCtxPtr, walk: u32, input: &Render) -> Result<Written, Refus
         entry: name,
         meta: Meta {
             target: crate::Device::FACTS.meta_word.to_string(),
-            mode: mode.id.into(),
+            precision: mode.id.into(),
             vectorised: false,
             thread_box: unit.thread_box.clone(),
         },

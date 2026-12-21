@@ -8,14 +8,14 @@ use crate::refuse::{unknown, Refusal};
 use crate::types::ThreadBox;
 use crate::wire::{fields, Fields, Wire};
 
-/// What a rendered unit states about its text: the word of the wing that wrote it, its scalar mode, whether its lanes run side
+/// What a rendered unit states about its text: the word of the wing that wrote it, its precision, whether its lanes run side
 /// by side and its thread box.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Meta {
     /// The `target` word of the JSON: the `meta_word` of the wing that wrote the unit.
     pub target: String,
-    /// The scalar mode's id.
-    pub mode: String,
+    /// The precision's word: `float64`, `float32` or `emulated`.
+    pub precision: String,
     /// Whether the lane loop runs its lanes side by side; the device text never does.
     pub vectorised: bool,
     /// The thread box, when each thread serves several samples; the answer states only a box with an axis.
@@ -23,7 +23,7 @@ pub struct Meta {
 }
 
 impl Meta {
-    /// The members of the answer object: `target`, `mode`, `vectorised` and `box` (`{axis, T, stride}`, null when there is
+    /// The members of the answer object: `target`, `precision`, `vectorised` and `box` (`{axis, T, stride}`, null when there is
     /// no box with an axis).
     #[must_use]
     pub fn members(&self) -> Vec<(String, Json)> {
@@ -42,7 +42,7 @@ impl Meta {
         };
         vec![
             ("target".into(), Json::Str(self.target.clone())),
-            ("mode".into(), Json::Str(self.mode.clone())),
+            ("precision".into(), Json::Str(self.precision.clone())),
             ("vectorised".into(), Json::Bool(self.vectorised)),
             ("box".into(), boxed),
         ]
@@ -188,9 +188,12 @@ pub fn render_facts_text(meta: &Meta, facts: &Facts) -> String {
 pub fn read_render_facts(text: &str) -> Result<(Meta, Facts), Refusal> {
     let parsed = Contract::parse(text)?;
     let mut f = fields(&parsed.0, "render facts")?;
+    if f.opt("mode").is_some() {
+        return Err(unknown("contract key mode is now named precision"));
+    }
     let meta = Meta {
         target: String::get(&mut f, "target")?,
-        mode: String::get(&mut f, "mode")?,
+        precision: String::get(&mut f, "precision")?,
         vectorised: bool::get(&mut f, "vectorised")?,
         thread_box: f.opt("box").map(read_box).transpose()?,
     };
@@ -294,7 +297,7 @@ mod tests {
     fn full() -> (Meta, Facts) {
         let meta = Meta {
             target: "cuda".into(),
-            mode: "float32".into(),
+            precision: "float32".into(),
             vectorised: false,
             thread_box: Some(ThreadBox {
                 axis: Some(1),
@@ -343,6 +346,20 @@ mod tests {
         assert_eq!(
             read_render_facts(&render_facts_text(&bare, &Facts::default())),
             Ok((bare, Facts::default()))
+        );
+    }
+
+    /// Oracle: the precision of the unit is the member `precision`; an answer naming the retired member `mode` is refused by
+    /// name.
+    #[test]
+    fn a_render_answer_states_its_precision_and_the_retired_member_mode_is_refused() {
+        let (meta, facts) = full();
+        let text = render_facts_text(&meta, &facts);
+        assert!(text.contains(r#""precision":"float32""#), "{text}");
+        let retired = text.replacen(r#""precision":"#, r#""mode":"#, 1);
+        assert_eq!(
+            read_render_facts(&retired),
+            Err(unknown("contract key mode is now named precision"))
         );
     }
 

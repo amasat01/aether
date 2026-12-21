@@ -718,8 +718,8 @@ pub fn stage_body(
         ));
     }
     // only a wing that writes the banded mode writes the banded forms of the ordered sums and scatters
-    let banded = unit.scalar == Scalar::Banded;
-    if banded && !wing.facts.writes_banded {
+    let banded = unit.scalar == Scalar::Emulated;
+    if banded && !wing.facts.writes_emulated {
         return Err(nib(format!(
             "a team stage in a banded scalar mode on the {}",
             wing.facts.name

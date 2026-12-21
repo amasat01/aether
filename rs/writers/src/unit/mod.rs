@@ -121,7 +121,7 @@ pub fn fill(t: &str, qual: &str, wing: &str) -> String {
 
 /// The scalar mode by value: its id and `Real` spelling and headers.
 pub struct Mode {
-    /// The scalar mode's id.
+    /// The precision's word, as the written header and the rendered facts state it.
     pub id: &'static str,
     /// The spelling of `Real`.
     pub real: &'static str,
@@ -614,8 +614,8 @@ pub fn mode_of(scalar: Scalar) -> Mode {
             includes: "",
             cells: false,
         },
-        Scalar::Banded => Mode {
-            id: "banded",
+        Scalar::Emulated => Mode {
+            id: "emulated",
             real: "aether::banded::BandedReal",
             includes:
                 "#include <aether/banded/banded.h>\n#include <aether/banded/BandedRealOps.h>\n",
@@ -777,6 +777,15 @@ fn word_check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Oracle: the precision's words as a consumer and a person read them (the setting is named precision, its values
+    /// float64, float32 and emulated).
+    #[test]
+    fn each_precision_states_its_word() {
+        assert_eq!(mode_of(Scalar::Float64).id, "float64");
+        assert_eq!(mode_of(Scalar::Float32).id, "float32");
+        assert_eq!(mode_of(Scalar::Emulated).id, "emulated");
+    }
 
     /// A run state opens on the plane it names and closes after the loop.
     #[test]

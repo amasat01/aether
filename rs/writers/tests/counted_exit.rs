@@ -122,6 +122,34 @@ fn a_counted_loop_with_an_exit_is_written_by_every_wing() {
     }
 }
 
+/// Oracle: two units that differ only in where the caller read the cache sizes from: a path of the writing machine, and a
+/// word. The text of every writer of a unit is the same bytes for both, and none holds the path (the author writer reads no
+/// unit, so no fact of a machine reaches it; the host's tile rule, which reads the caches, has its own row in `split.rs`).
+#[test]
+fn the_written_texts_hold_no_fact_of_the_machine_that_wrote_them() {
+    let f = counted_with_exit();
+    let path = "/sys/devices/system/cpu/cpu0/cache";
+    let texts = |source: &str| {
+        let mut unit = f.unit.clone();
+        if let Some(caches) = unit.machine.caches.as_mut() {
+            caches.source = source.to_string();
+        }
+        let unit = unit.to_json();
+        let host = render_with::<Host>(f.ctx, f.walk, unit.as_bytes()).unwrap();
+        let device = render_with::<Device>(f.ctx, f.walk, unit.as_bytes()).unwrap();
+        let c = writer_c::render(f.ctx, f.walk, unit.as_bytes()).unwrap();
+        [host.text, device.text, c.text]
+    };
+    let (on_this, on_that) = (texts(path), texts("probe"));
+    for (wing, (this, that)) in ["host", "device", "c"]
+        .iter()
+        .zip(on_this.iter().zip(&on_that))
+    {
+        assert_eq!(this, that, "{wing}");
+        assert!(!this.contains(path), "{wing}: {this}");
+    }
+}
+
 /// `y = tape(s)[k]` after `for j in range(24): s = s + x` from `s = 0`: the carried value at the top of the trip of the `i32`
 /// uniform `k`, over a real plane `x`.
 fn tape_at_an_integer() -> Fixture {

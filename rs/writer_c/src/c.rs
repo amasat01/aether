@@ -320,7 +320,7 @@ fn reads(role: Role) -> bool {
 
 /// Refuses what the unit's own record says the writer does not build.
 fn check_unit(unit: &Unit) -> Result<(), Refusal> {
-    if unit.scalar == Scalar::Banded {
+    if unit.scalar == Scalar::Emulated {
         return Err(nib("the C target does not write the banded mode"));
     }
     if !matches!(unit.form, Form::Plain | Form::Once) {

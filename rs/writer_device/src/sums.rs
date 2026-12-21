@@ -190,8 +190,8 @@ pub(super) fn refuse_banded_mixed_folds(name: &str, sinks: &[SumSink]) -> Result
     Ok(())
 }
 
-/// The refusal of a sample sum whose unit does not run its samples by launch position: a mapped lane set or a segment. The
-/// warp rows here are written for a plain or a prefix launch only; a prefix lane set runs lane `t` as sample `t` and stays.
+/// The refusal of a sample sum whose unit does not run its samples by launch position: a mapped index set or a segment. The
+/// warp rows here are written for a plain or a prefix launch only; a prefix index set runs lane `t` as sample `t` and stays.
 pub(super) fn refuse_unwritten_sum_geometry(
     name: &str,
     active: Option<&Active>,
@@ -199,7 +199,7 @@ pub(super) fn refuse_unwritten_sum_geometry(
 ) -> Result<(), Refusal> {
     if active.is_some_and(|set| set.map_binding.is_some()) {
         return Err(not_written(format!(
-            "{name}: a sum over samples with a mapped lane set is not written on the device yet"
+            "{name}: a sum over samples with a mapped index set is not written on the device yet"
         )));
     }
     if segment.is_some() {
@@ -301,7 +301,7 @@ mod tests {
             aether_contract::refuse::RefusalKind::NotWritten
         );
         assert!(mapped.reason.contains(
-            "k: a sum over samples with a mapped lane set is not written on the device yet"
+            "k: a sum over samples with a mapped index set is not written on the device yet"
         ));
         let run = Segment {
             offsets_binding: "offsets".into(),

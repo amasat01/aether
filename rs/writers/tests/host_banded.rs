@@ -30,7 +30,7 @@ fn unit_in(mode: &str) -> Unit {
 
 #[test]
 fn the_host_refuses_a_banded_unit_by_name_before_it_reads_the_graph() {
-    let unit = unit_in("Banded");
+    let unit = unit_in("Emulated");
     let input = Render {
         unit: &unit,
         body: String::new(),
@@ -62,7 +62,7 @@ fn stage_unit(mode: &str) -> (Unit, TeamStage) {
 
 #[test]
 fn the_host_refuses_a_banded_team_stage_by_name_and_the_device_writes_it() {
-    let (unit, stage) = stage_unit("Banded");
+    let (unit, stage) = stage_unit("Emulated");
     // the stage is written before the host entry refuses its mode, so the stage refuses on its own
     let why = stage_body(
         unsafe { RxCtxPtr::new(std::ptr::null_mut()) },
@@ -78,7 +78,7 @@ fn the_host_refuses_a_banded_team_stage_by_name_and_the_device_writes_it() {
         "{}",
         why.reason
     );
-    let (unit, stage) = stage_unit("Banded");
+    let (unit, stage) = stage_unit("Emulated");
     assert!(stage_body(
         unsafe { RxCtxPtr::new(std::ptr::null_mut()) },
         &unit,

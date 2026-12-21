@@ -33,9 +33,12 @@ pub(crate) trait Wire: Sized {
     }
 }
 
-/// Gives a plain enum its wire names: each member is its own name.
+/// Gives a plain enum its wire names: each member is its own name; a retired name is refused naming the member it is now.
 macro_rules! members {
     ($ty:ident, [$($member:ident),*]) => {
+        members!($ty, [$($member),*], retired []);
+    };
+    ($ty:ident, [$($member:ident),*], retired [$($old:ident => $now:ident),*]) => {
         impl Wire for $ty {
             fn write(&self) -> Json {
                 Json::Str(match self { $($ty::$member => stringify!($member)),* }.to_string())
@@ -43,6 +46,9 @@ macro_rules! members {
             fn read(j: &Json, key: &str) -> Result<$ty, Refusal> {
                 match j.str().ok_or_else(|| wrong(key, "not a name"))? {
                     $(stringify!($member) => Ok($ty::$member),)*
+                    $(stringify!($old) => Err(unknown(format!(
+                        "member {} of {key} is now named {}", stringify!($old), stringify!($now)
+                    ))),)*
                     other => Err(unknown(format!("member {other} of {key}"))),
                 }
             }
@@ -167,7 +173,8 @@ impl<T: Wire> Wire for Option<T> {
     }
 }
 
-members!(Scalar, [Float64, Float32, Banded]);
+// a unit written for the retired word is refused naming the word it is now
+members!(Scalar, [Float64, Float32, Emulated], retired [Banded => Emulated]);
 impl Wire for Dtype {
     fn write(&self) -> Json {
         Json::Str(match self {
@@ -575,6 +582,17 @@ impl<'a> Fields<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Oracle: the precision's wire words: the emulated one reads as `Emulated`, and the retired word is refused naming it.
+    #[test]
+    fn the_emulated_precision_reads_by_its_word_and_the_retired_word_is_refused_naming_it() {
+        let read = |word: &str| Scalar::read(&Json::Str(word.into()), "scalar");
+        assert_eq!(read("Emulated"), Ok(Scalar::Emulated));
+        assert_eq!(
+            read("Banded"),
+            Err(unknown("member Banded of scalar is now named Emulated"))
+        );
+    }
 
     /// A small unit with the optional parts filled in or left out as given.
     fn unit(form: Form, walk: Option<Walk>) -> Unit {

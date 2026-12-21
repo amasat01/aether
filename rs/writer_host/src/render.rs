@@ -662,7 +662,7 @@ pub fn render(ctx: RxCtxPtr, walk: u32, input: &Render) -> Result<Written, Refus
     let extra = extra_prelude(&interchange, masks, blend, shape.lane.finish.as_ref());
     let entry = entry_lines(ctx, walk, input, &shape, frame, &interchange.text, &sums)?;
     let mut parts = vec![
-        format!("// HAWK-emitted host translation unit (scalar mode: {}).\n// Body text is the ONE renderer's; this file is the entry wrapper.\n", m.id),
+        format!("// HAWK-emitted host translation unit (precision: {}).\n// Body text is the ONE renderer's; this file is the entry wrapper.\n", m.id),
         prelude(
             &m,
             super::Host::SPELLING.helper_qualifier,
@@ -689,7 +689,7 @@ pub fn render(ctx: RxCtxPtr, walk: u32, input: &Render) -> Result<Written, Refus
         entry: name,
         meta: Meta {
             target: super::Host::FACTS.meta_word.to_string(),
-            mode: m.id.into(),
+            precision: m.id.into(),
             vectorised,
             thread_box: unit.thread_box.clone(),
         },

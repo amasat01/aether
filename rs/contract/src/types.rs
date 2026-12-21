@@ -28,8 +28,8 @@ pub enum Scalar {
     Float64,
     /// `float`.
     Float32,
-    /// A banded accumulator type; the unit carries cells instead of plain numbers.
-    Banded,
+    /// The emulated precision: the unit carries cells instead of plain numbers.
+    Emulated,
 }
 
 /// The element type of one argument slot of the entry function.

@@ -819,7 +819,14 @@ impl<'g> Emitter<'g> {
                 unparen(&condition)
             ));
         }
-        Ok(format!("({} ? {then} : {otherwise})", unparen(&condition)))
+        // `?:` binds more loosely than every other operator the text writes, so the condition's own parentheses are
+        // dropped unless it is itself a choice, which would otherwise take this choice's first value into its own
+        let condition = if self.g.class(operands[0])? == "Select" {
+            condition.as_str()
+        } else {
+            unparen(&condition)
+        };
+        Ok(format!("({condition} ? {then} : {otherwise})"))
     }
 
     /// A read of a lookup plane or a scratch plane at a computed index under an edge rule.
