@@ -50,6 +50,7 @@ impl BodyWing for Device {
         helper_qualifier: "__device__ __forceinline__",
         shared_qualifier: "__shared__ ",
         device_shared: "__shared__ ",
+        register_index_loop: "#pragma unroll",
         lane_shuffle: Some(lane_shuffle),
     };
     fn group_body(ctx: RxCtxPtr, walk: u32, unit: &Unit, group: u32) -> Result<Rendered, Refusal> {

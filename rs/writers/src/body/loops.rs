@@ -5,10 +5,11 @@
 //! class writers work on them as on any node; closing the scope removes them again, as a name made
 //! inside does not leak out.
 use super::frame::disp::ScopeKind;
-use super::{node_out, Frame, Name, NameKind, Out};
+use super::{kind_of, node_out, Frame, Name, NameKind, Out};
 use crate::body::{Class, Ty};
 use crate::ir::analysis::{is_resident, is_scratch};
 use crate::ir::refused;
+use crate::kind::OpKind;
 use crate::spell::{self, ident};
 use aether_contract::refuse::{fault, nib, Refusal};
 use raptor_door::safe;
@@ -516,7 +517,7 @@ fn emit_loop(f: &mut Frame, lp: u32) -> Result<(), Refusal> {
         planed.push(in_plane);
     }
     let locals = declare_locals(f, &head, planed)?;
-    let index = emit_header(f, &head)?;
+    let index = emit_header(f, &head, &locals.planed)?;
     let scope = open_trip(f, &head, &locals, &index)?;
     let base = scope.base;
     let sf = body_fanout(f, &head, base)?;
@@ -578,8 +579,44 @@ fn declare_locals(
     })
 }
 
-/// Writes the `for` header and returns the index variable's name.
-fn emit_header(f: &mut Frame, head: &LoopHead) -> Result<String, Refusal> {
+/// Whether the loop's counter indexes, at run time, a value held in registers (not one of the plane views): a read or
+/// write of a component at that counter, in the loop's body or a loop nested in it. `planed` tells which carries live in
+/// planes.
+fn indexes_registers(f: &Frame, head: &LoopHead, planed: &[bool]) -> Result<bool, Refusal> {
+    let ctx = f.ctx();
+    let mut pending = head.body.clone();
+    while let Some(h) = pending.pop() {
+        let class = Class::of(ctx, h)?;
+        if class == Class::Loop {
+            pending.extend(safe::body_nodes(ctx, h).map_err(refused)?);
+            continue;
+        }
+        if !matches!(
+            kind_of(ctx, h, &class)?,
+            Some(OpKind::ComponentAt | OpKind::SetComponentAt | OpKind::AddAt)
+        ) {
+            continue;
+        }
+        let operands = safe::operands(ctx, h).map_err(refused)?;
+        let (held, at) = (operands[0], &operands[1..]);
+        let in_plane = Class::of(ctx, held)? == Class::Leaf
+            || is_resident(ctx, held)?
+            || is_scratch(ctx, held)?
+            || head
+                .carries
+                .iter()
+                .zip(planed)
+                .any(|(&carry, &planed)| planed && carry == held);
+        if !in_plane && at.contains(&head.index_h) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Writes the `for` header and returns the index variable's name; a loop of a constant trip count that indexes a value
+/// held in registers has the wing's unroll statement on the line before it.
+fn emit_header(f: &mut Frame, head: &LoopHead, planed: &[bool]) -> Result<String, Refusal> {
     let (ctx, lp) = (f.ctx(), head.lp);
     let index = f
         .names
@@ -605,6 +642,10 @@ fn emit_header(f: &mut Frame, head: &LoopHead) -> Result<String, Refusal> {
         count.as_deref().map(|c| (c, count_tail)),
         &index_type(f, head)?,
     );
+    let unroll = f.wing().spelling.register_index_loop;
+    if count.is_none() && !unroll.is_empty() && indexes_registers(f, head, planed)? {
+        f.emit(unroll.to_string());
+    }
     f.emit(header.text());
     Ok(index)
 }
