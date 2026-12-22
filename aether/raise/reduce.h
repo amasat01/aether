@@ -97,7 +97,7 @@ private:
     rx_node divisor(std::size_t i) const
     {
         return makeNode("RoleConst", "i32", { },
-            "(('literal', " + std::to_string(stride(i)) + "), ('label', 'lane_"
+            "(('literal', " + std::to_string(stride(i)) + "), ('label', 'sample_"
                 + grid_[i].first + "_stride'))");
     }
     rx_node quotient(std::size_t i) const
