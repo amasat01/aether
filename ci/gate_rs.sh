@@ -36,13 +36,13 @@ entries() {
 }
 
 # The writer core depends on exactly the contract crate (`aether_contract`) and raptor's door crate (`raptor_door`), and its tests
-# on exactly the three wings and raptor's IR core and wing analyses, which resolve what the door declares; each wing depends on exactly the core, the contract crate and the door crate. No other crate is named.
+# on exactly the three wings and raptor's IR core and wing analyses, which resolve what the door declares; each wing depends on exactly the core, the contract crate and the door crate, the C wing also on raptor's codec crate (the digest its report states). No other crate is named.
 leg_deps() {
   n=0
   for want in "$CRATE|dependencies|aether_contract raptor_door " "$CRATE|dev-dependencies|raptor_ir raptor_wings writer_c writer_device writer_host " \
     "rs/writer_host|dependencies|aether_contract aether_writers raptor_door " \
     "rs/writer_device|dependencies|aether_contract aether_writers raptor_door " \
-    "rs/writer_c|dependencies|aether_contract aether_writers raptor_door "; do
+    "rs/writer_c|dependencies|aether_contract aether_writers codec raptor_door "; do
     crate=${want%%|*}; rest=${want#*|}; table=${rest%%|*}; names=${rest#*|}
     got=$(entries $crate/Cargo.toml "$table")
     n=$((n + 1))

@@ -20,6 +20,7 @@ use aether_contract::wing::WingFacts;
 use aether_writers::unit::entry::{lowered, mix_planes, Written};
 use aether_writers::unit::wing::Wing;
 use c::{ArgumentRecord, CReport, DomainSite, IndexSite};
+use codec::sha256;
 use raptor_door::safe::RxCtxPtr;
 use std::borrow::Cow;
 
@@ -55,10 +56,11 @@ pub fn render(ctx: RxCtxPtr, walk: u32, unit: &[u8]) -> Result<Written, Refusal>
     if !hits.is_empty() {
         return Err(nib(hits.join("\n")));
     }
+    let report = c_report_json(&written.report, &written.source, &written.header);
     let document = Json::Obj(vec![
         ("c".into(), Json::Str(written.source.clone())),
         ("h".into(), Json::Str(written.header)),
-        ("report".into(), c_report_json(&written.report)),
+        ("report".into(), report),
     ]);
     Ok(Written {
         text: document.to_text(),
@@ -78,8 +80,9 @@ pub fn render(ctx: RxCtxPtr, walk: u32, unit: &[u8]) -> Result<Written, Refusal>
     })
 }
 
-/// The report the plain-C writer started, as the document's JSON object.
-fn c_report_json(report: &CReport) -> Json {
+/// The report the plain-C writer started, as the document's JSON object; its audit states the SHA-256 of the source and of the
+/// header it read, as written, so a build can tell the text the audit read from any other.
+fn c_report_json(report: &CReport, source: &str, header: &str) -> Json {
     let number = |n: i64| Json::Num(n.to_string());
     let text = |t: &str| Json::Str(t.into());
     let argument = |a: &ArgumentRecord| {
@@ -201,7 +204,16 @@ fn c_report_json(report: &CReport) -> Json {
         // the writer ran the audit on its own text and refused a hit, so a text that is answered has none
         (
             "audit".into(),
-            Json::Obj(vec![("hits".into(), Json::Arr(vec![]))]),
+            Json::Obj(vec![
+                ("hits".into(), Json::Arr(vec![])),
+                (
+                    "sha256".into(),
+                    Json::Obj(vec![
+                        ("c".into(), text(&sha256::hex(source.as_bytes()))),
+                        ("h".into(), text(&sha256::hex(header.as_bytes()))),
+                    ]),
+                ),
+            ]),
         ),
     ])
 }

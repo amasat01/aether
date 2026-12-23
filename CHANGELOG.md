@@ -32,6 +32,7 @@ This section covers what changes from 0.7.3. aether is no longer a Python packag
 
 ### Changed
 
+- **The embedded-C report states the digest of the text its audit read.** `audit.sha256` holds the SHA-256 of the C source and of the header, each as written, beside `hits`; a build can refuse a text that is not the audited one.
 - **Banded storage handles values outside the cell's range by label.** A magnitude at or above 2^126 is stored as signed infinity, one below 2^-94 as signed zero, and infinities and NaN keep their own words; it is one range test and a select, with no branch.
 - Banded inverse trigonometry is tighter: a one-float sector tangent with a matched `atan` phase, exact `1 - |x|` in `asin` and `acos`.
 - CI takes the release version from the top heading of `CHANGELOG.md`; the label is only checked against it. Memo digests are narrowed to real inputs, and the sdist-install job needs no pip cache.

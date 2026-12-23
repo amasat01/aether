@@ -9,6 +9,7 @@ use raptor_wings as _;
 
 use aether_contract::json::{Contract, Json};
 use aether_contract::types::{Access, Dtype, Role, Slot, Unit, Walk};
+use codec::sha256;
 use raptor_door::decl::{rx_canonical, rx_ctx_free, rx_ctx_new, rx_last_error, rx_make};
 use raptor_door::safe::RxCtxPtr;
 use raptor_ir::record::Ctx;
@@ -154,8 +155,9 @@ fn rendered(kind: &str) -> Json {
     let written = render(ctx, walk, unit.to_json().as_bytes()).expect("a unit text");
     // SAFETY: the context was made above and nothing reads it after this.
     unsafe { rx_ctx_free(ctx.raw()) };
-    let document = Contract::parse(&written.text).expect("the document is JSON");
-    document.get("report").expect("a report").clone()
+    Contract::parse(&written.text)
+        .expect("the document is JSON")
+        .0
 }
 
 /// The report's member of the name, as its JSON text.
@@ -167,13 +169,28 @@ fn member(report: &Json, name: &str) -> String {
 }
 
 /// Oracle: the verdict and the three reasons the report of an embedded-C unit has always stated, worked by hand: the audit is
-/// clean (the writer ran it on its own text), and the deviations are the checker rules the text cannot satisfy, three of them,
+/// clean (the writer ran it on its own text) and states the SHA-256 of the source and the header it read, as the document holds them, and the deviations are the checker rules the text cannot satisfy, three of them,
 /// a fourth for the exact comparison of reals the kernel makes, naming the walk position of the site.
 #[test]
 fn the_report_states_the_audit_verdict_and_four_deviations_for_an_exact_float_compare() {
-    let report = rendered("eq");
-    assert_eq!(member(&report, "audit"), r#"{"hits":[]}"#);
-    let sites = member(&report, "fp_equality_sites");
+    let document = rendered("eq");
+    let report = document.get("report").expect("a report");
+    let digest = |key: &str| {
+        sha256::hex(
+            document
+                .get(key)
+                .and_then(Json::str)
+                .expect("a text")
+                .as_bytes(),
+        )
+    };
+    let audited = format!(
+        r#"{{"hits":[],"sha256":{{"c":"{}","h":"{}"}}}}"#,
+        digest("c"),
+        digest("h")
+    );
+    assert_eq!(member(report, "audit"), audited);
+    let sites = member(report, "fp_equality_sites");
     assert_ne!(sites, "[]", "the kernel compares reals for equality");
     let deviations = report.get("deviations").expect("deviations").arr().to_vec();
     let rules: Vec<_> = deviations
@@ -201,7 +218,8 @@ fn the_report_states_the_audit_verdict_and_four_deviations_for_an_exact_float_co
 /// Oracle: the same kernel with an ordering compare states no equality site and so only the three standing deviations.
 #[test]
 fn a_kernel_without_an_exact_compare_states_three_deviations() {
-    let report = rendered("lt");
-    assert_eq!(member(&report, "fp_equality_sites"), "[]");
+    let document = rendered("lt");
+    let report = document.get("report").expect("a report");
+    assert_eq!(member(report, "fp_equality_sites"), "[]");
     assert_eq!(report.get("deviations").expect("deviations").arr().len(), 3);
 }
