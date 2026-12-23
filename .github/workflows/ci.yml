@@ -182,6 +182,13 @@ jobs:
           path: raptor
           token: ${{ secrets.SIBLING_READ_TOKEN || github.token }}
           pins: aether/.github/companions
+      # the writers' tests build a host unit against the layout header of the eagle checkout
+      - uses: ./aether/.github/actions/companion
+        with:
+          repo: eagle
+          path: eagle
+          token: ${{ secrets.SIBLING_READ_TOKEN || github.token }}
+          pins: aether/.github/companions
       - run: cargo build --release -p raptor_ir -p raptor_wings
         working-directory: raptor
       - run: make gate-rs GATE_JOBS=$(nproc)

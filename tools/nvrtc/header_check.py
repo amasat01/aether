@@ -43,6 +43,8 @@ MANIFEST = Path(__file__).resolve().parent / "clean_headers.txt"
 FACTS_HEADER = "raptor_facts.h"
 #: The IR contract's integer header, which ``aether/typedefs.h`` includes by this name.
 INTEGERS_HEADER = "raptor_integers.h"
+#: The C name of the fixed-width integer header, which the integer header includes.
+C_STDINT = "stdint.h"
 
 
 def manifest_paths() -> list[str]:
@@ -208,6 +210,9 @@ def check_headers_nvrtc_clean(headers: Mapping[str, bytes], *,
         served[FACTS_HEADER] = facts_header
     if integers_header is not None:
         served[INTEGERS_HEADER] = integers_header
+        # the integer header is a C header and includes <stdint.h>, which NVRTC does not have: the cstdint shim
+        # answers that name too, as every real runtime compile serves it.
+        served[C_STDINT] = headers["rtc/cstdint"]
     names = sorted(served)
     top_level = [n for n in sorted(headers)
                  if not n.startswith("rtc/")]
@@ -218,7 +223,7 @@ def check_headers_nvrtc_clean(headers: Mapping[str, bytes], *,
     _, prog = nvrtc.nvrtcCreateProgram(
         src.encode(), b"header_check.cu",
         len(names), [served[n] for n in names],
-        [(n if n in (FACTS_HEADER, INTEGERS_HEADER) else served_name(n)).encode() for n in names])
+        [(n if n in (FACTS_HEADER, INTEGERS_HEADER, C_STDINT) else served_name(n)).encode() for n in names])
     try:
         nvrtc.nvrtcCompileProgram(prog, len(opts), [o.encode() for o in opts])
         _, log_size = nvrtc.nvrtcGetProgramLogSize(prog)
