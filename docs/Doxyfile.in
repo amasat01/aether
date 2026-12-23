@@ -21,6 +21,10 @@ OUTPUT_LANGUAGE        = English
 # repo actually uses (see tests/CMakeLists.txt's own glob).
 INPUT                  = ../aether ./overview.md
 FILE_PATTERNS          = *.h *.cu *.md
+# aether/raise holds the recording arm: its headers restate the names of the native ones (View, SampleIndex, the scalar
+# math) for a build that records a kernel. They are not a second API, and read together with the native headers they
+# make every such name ambiguous in the generated reference.
+EXCLUDE                = ../aether/raise
 RECURSIVE               = YES
 EXTENSION_MAPPING       = cu=c++
 

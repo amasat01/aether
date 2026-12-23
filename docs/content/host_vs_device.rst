@@ -1,114 +1,136 @@
-Host vs device code
-====================
+Host and device
+===============
 
-What does ``AETHER_DEVICEHOST`` mean, and when do I need a GPU kernel entry
-point (``__global__``)?
+aether is one source for two machines. The same function can run on the CPU
+(the *host*) or on a GPU (the *device*). This page says how a function is
+marked for that, and when you need more than the mark.
 
-``AETHER_DEVICEHOST()`` marks an ordinary function so it compiles correctly
-and runs correctly whether it is called from plain CPU code or from code
-running on the GPU; you only reach for a kernel entry point when you need
-to *launch* brand-new parallel work on the GPU from the CPU, one call
-spawning thousands of GPU threads at once. Almost everything in aether —
-``View`` indexing, expression-template arithmetic, ``Item`` construction —
-is written with ``AETHER_DEVICEHOST()`` precisely so the same source line
-works unchanged on both sides; kernel entry points are the exception, not
-the rule.
+Words used on this page
+-----------------------
 
-Vocabulary
-----------
+Host
+   The CPU and its ordinary memory. Your program starts here.
 
-This is the one page where aether's CUDA vocabulary gets defined; every
-later page assumes these terms.
+Device
+   A GPU and its own memory. Host code cannot read that memory directly. It
+   needs a copy (see :doc:`memory_ownership`).
 
-- **Host** — the CPU and its ordinary system memory: the code that runs
-  when your program starts, allocates buffers and decides what work to do.
-- **Device** — the GPU and its own separate memory. Host code cannot read
-  device memory directly (and vice versa) without an explicit copy.
-- **Kernel** — a function launched *from* the host to run *on* the device.
-  A single kernel launch runs the SAME function body across many threads
-  at once, each thread working on a different piece of data. A kernel is
-  written with a kernel entry-point qualifier (CUDA's ``__global__``) and
-  cannot return a value directly to the caller.
-- **Thread / block / grid** — a kernel launch is shaped as a *grid* of
-  *thread blocks*, each block containing some number of *threads*. Every
-  thread runs the kernel body once, over its own slice of the data; the
-  block/grid shape is just bookkeeping for "how many threads, grouped how".
-- **Warp** — on CUDA GPUs, threads within a block execute in
-  hardware-scheduled groups of (typically) 32, called a warp. You rarely
-  address a warp directly in aether-level code, but some device machinery
-  is built around warp-sized groups.
-- **Register-resident / lane** — a value kept in a thread's own fast,
-  private on-chip storage (a *register*) rather than in memory. GPUs have
-  no CPU-style SIMD registers holding several samples side by side, so
-  aether's device "vectorization" instead gives one thread several
-  register-resident scalars, one per *lane* — see
-  :doc:`multi_device_residency` and the CPU-side analogue in
-  :doc:`cpu_simd` for the two different mechanisms this same idea takes.
-- **Stream** — an ordered queue of GPU work (copies, kernel launches) that
-  lets independent streams' work overlap. aether exposes a stream as
-  ``aether::Stream`` (a thin alias over the CUDA stream handle).
-- **Pinned memory** — host memory that the CUDA driver has locked in
-  physical RAM (never swapped, never moved), which is what makes a
-  host↔device copy fast and asynchronous-capable; aether calls a chunk of
-  it a ``kDLCUDAHost`` device kind.
+Kernel
+   A function that the host launches and the device runs on many threads at
+   once. Each thread runs the same body on its own piece of data. A kernel
+   returns ``void``. Results go back through memory.
 
-The macro surface
-------------------
+Stream
+   An ordered queue of GPU work. aether spells it ``aether::Stream``. In a
+   CUDA build it is ``cudaStream_t``. In a build without CUDA it is
+   ``void*``, so code that passes one around still compiles.
 
-Every qualifier aether uses is spelled ``AETHER_<NAME>()``, declared in
-``aether/macros.h``:
+Pinned memory
+   Host memory that the driver keeps in place, so that copies to and from
+   the device are fast. aether names its device kind ``kDLCUDAHost``.
 
-- ``AETHER_DEVICEHOST()`` — context-aware: on the device compile
-  pass it is a device qualifier, on the host pass a host qualifier. This is
-  what nearly every aether function uses, including the plain example
-  below.
-- ``AETHER_DEVICE()`` / ``AETHER_HOST()`` / ``AETHER_DEVICEANDHOST()`` — the
-  narrower, non-context-aware qualifiers for a function that is ONLY ever
-  device code, ONLY ever host code, or explicitly both, respectively.
-- ``AETHER_KERNEL()`` — a kernel entry point (``__global__``). You write one
-  when you need to start new parallel work from the host; a kernel cannot
-  itself be called the way an ordinary function is, and it returns
-  ``void`` — results come back through memory a ``View`` (see
-  :doc:`views_and_items`) points at.
-- ``AETHER_GRID_CONSTANT()`` — marks a kernel parameter as read-only and
-  shared across the whole launch, letting the compiler cache it more
-  cheaply than a per-thread copy.
-- ``AETHER_SHARED()`` — declares a block-local scratch variable, visible to
-  every thread in the same block only.
-- ``AETHER_NOINLINE()`` / ``AETHER_FORCEINLINE()`` — inlining hints, same
-  idea as on the host.
+Mark a function once
+--------------------
 
-In a build with no GPU toolchain at all (``AETHER_CPP_MODE``), every one of
-these collapses to a plain host function — the SAME source compiles and
-runs as an ordinary CPU library, which is how the runnable example below
-executes even though it uses a device-aware qualifier.
+Mark a function with ``AETHER_DEVICEHOST()`` and it is legal wherever you
+call it: from plain CPU code, or from code running on the GPU. Almost
+everything in aether is marked this way, so indexing a ``View``, adding
+expressions and building an ``Item`` read the same on both sides.
 
-Two headers, two audiences
----------------------------
+The macros are in ``aether/macros.h``. They are all spelled
+``AETHER_<NAME>()``:
 
-``aether/device.h`` is the device-safe SLICE of the library — expression
-templates, ``View``/``Item`` arithmetic — with every host-only piece
-(allocation, error throwing, DLPack interop) left out, so it can be parsed
-by tools that only understand device code. ``aether/aether.h`` is
-everything: it includes ``aether/device.h`` and then adds the host-only
-machinery on top. Day to day you just ``#include <aether/aether.h>`` and
-get both; the split mostly matters to codegen tooling that consumes only
-the device-safe half.
+``AETHER_DEVICEHOST()``
+   Follows the pass that compiles it: ``__device__`` in the device pass,
+   ``__host__`` in the host pass. Use this one by default.
 
-Two more device-side pieces worth knowing the names of: ``aether::cuda::
-launchConfig`` (``aether/backend/cuda/Launch.h``) turns a sample count into
-a grid/block shape for a launch, and ``aether::DeviceBundle``
-(``aether/backend/cuda/DeviceBundle.h``) is the register-resident,
-multi-lane value a kernel thread uses to process several samples at once —
-the device-side counterpart to the CPU packet type in :doc:`cpu_simd`.
+``AETHER_DEVICE()``, ``AETHER_HOST()``, ``AETHER_DEVICEANDHOST()``
+   The fixed forms: device only, host only, or both at once.
 
-A runnable example
--------------------
+``AETHER_KERNEL()``
+   A kernel entry point (``__global__``). You need one only to start new
+   parallel work from the host.
 
-The smoke test below defines a function with ``AETHER_DEVICEHOST()`` and
-calls it directly from host code — no kernel launch needed, because the
-function itself is not a kernel, just an ordinary function that also
-happens to be legal to call from device code:
+``AETHER_GRID_CONSTANT()``
+   Marks a kernel parameter as read only for the whole launch. It is
+   ``const __grid_constant__`` on devices of compute capability 7.0 and
+   later, and plain ``const`` before that.
+
+``AETHER_SHARED()``
+   A scratch variable shared by the threads of one block.
+
+``AETHER_NOINLINE()`` and ``AETHER_FORCEINLINE()``
+   Inlining hints. ``AETHER_FORCEINLINE()`` is ``__forceinline__`` on the
+   device and ``inline`` on the host.
+
+Two choices, kept apart
+-----------------------
+
+Two separate facts decide what a file can contain.
+
+The build mode is chosen when aether is configured: CUDA mode, or
+``AETHER_CPP_MODE``. It decides which types have which members, and whether
+a GPU backend exists at all. It is the same for every file linked into one
+program.
+
+The compiler decides what syntax one file may use. ``AETHER_DEVICE_COMPILER``
+is ``1`` when the file is compiled by ``nvcc`` and ``0`` otherwise. In a CUDA
+build, a file compiled with the host compiler still sees the same types, with
+the same layout. It can allocate, copy, view and index. It cannot define a
+kernel or write a ``<<<...>>>`` launch.
+
+So when a file in a CUDA build needs the host compiler, compile it with the
+host compiler. Do not define ``AETHER_CPP_MODE`` for that one file. That would
+change the members of aether's types for that file only, which breaks the
+one-definition rule in a way the linker does not report.
+
+``AETHER_DEVICE_COMPILE`` (without the final R) is a third, narrower macro. It
+is defined only during the device pass of ``nvcc``.
+
+What the macros become without a GPU
+------------------------------------
+
+In an ``AETHER_CPP_MODE`` build, ``AETHER_DEVICE()``, ``AETHER_HOST()``,
+``AETHER_DEVICEANDHOST()``, ``AETHER_DEVICEHOST()``, ``AETHER_SHARED()`` and
+``AETHER_GRID_CONSTANT()`` expand to nothing. The same source builds as an
+ordinary C++ library.
+
+``AETHER_KERNEL()`` is not defined there, and it is not defined in a
+host-compiler file of a CUDA build either. A kernel written in such a file
+fails to compile with "not declared", instead of quietly becoming a host
+function.
+
+Two headers
+-----------
+
+``aether/device.h`` is the part of the library that is safe to compile for the
+device. It holds the expression templates and the ``View`` and ``Item``
+arithmetic, and none of the host-only parts (allocation, errors that throw,
+DLPack, text output).
+
+``aether/aether.h`` includes ``device.h`` and adds the host side. Day to day,
+write ``#include <aether/aether.h>``. Include ``device.h`` directly only when a
+tool must read the device-safe half alone.
+
+Two helpers for launching
+-------------------------
+
+``aether::cuda::launchConfig(n, block)`` in ``aether/backend/cuda/Launch.h``
+turns a sample count into a one-dimensional grid. The block size defaults to
+256. ``AETHER_CHECK_CUDA(call)`` in the same header throws ``aether::Error``
+when a CUDA call fails.
+
+``aether::DeviceBundle`` is the device counterpart of the CPU packet in
+:doc:`cpu_simd`. It holds ``W`` samples per thread, one scalar per sample,
+kept in registers. The type itself does not need CUDA: without a GPU, every
+operation on it is a loop of ``W`` steps.
+
+A function that runs anywhere
+-----------------------------
+
+The smoke test defines a function with ``AETHER_DEVICEHOST()`` and calls it
+from host code. It is not a kernel. It is an ordinary function that is also
+legal on the device.
 
 .. aether-example:: tests/test_Smoke.cpp:18-21
 
@@ -120,3 +142,6 @@ happens to be legal to call from device code:
    }
 
 .. aether-example-end::
+
+Where to go next: :doc:`views_and_items` for the data these functions work
+on, and :doc:`multi_device_residency` for more than one GPU.

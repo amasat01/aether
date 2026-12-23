@@ -1,53 +1,57 @@
-Plain-C reference core
-======================
+The plain C arm
+===============
 
-Can I get aether's arithmetic as standalone C that gives the same bits?
+Can I get aether's arithmetic as plain C that gives the same bits?
 
-Yes: the committed corpus under ``tests/c_core/`` is C99 that reproduces, bit for bit, what aether's expression
-templates evaluate on the host. It needs no aether header and no C++ compiler.
+Yes. The committed corpus in ``tests/c_core/`` is C99 that gives, bit for bit,
+the results of aether's expression templates on the host. It needs no aether
+header and no C++ compiler. It needs ``<math.h>``, and nothing else.
 
 What it holds
 -------------
 
-Each function is a ``static inline`` C99 function over small value structs.
-The corpus covers vectors (``vec_dot``, ``vec_norm``, ``vec_sum``,
-``vec_cross``, the componentwise operators and math functions), matrices
-(their elementwise mirrors plus ``mat_mv``, ``mat_mm``, ``mat_transpose`` and
-``vec_outer``), quaternions (``quat_mul``, ``quat_conj``, ``quat_recip``,
-``quat_rotate`` and the pure/vec3 conversions) and four scalar formulas
-(``rsqrt``, ``sign``, ``clip``, ``remainder``). Every kind exists at both
-real widths, ``f64`` (``double``) and ``f32`` (``float``); ``f32`` text uses
-the ``f``-suffixed libm and never promotes to ``double``. The format version tag is ``aether-c/1``.
+Each function is a ``static inline`` C99 function over small value structs. A
+name is ``aether_c_<width>_<shape>_<operation>``, for example
+``aether_c_f64_vec3_dot``. The corpus has:
 
-The contract
-------------
+- vectors of 1, 2, 3, 4 and 6 components: ``dot``, ``norm``, ``sum``,
+  ``cross``, ``outer``, and the componentwise operators and math functions;
+- matrices of shape 2x2, 3x3, 4x4, 2x3 and 3x2: the same componentwise forms,
+  plus ``mv``, ``mm`` and ``transpose``;
+- quaternions: ``mul``, ``conj``, ``recip``, ``rotate``, ``as_pure`` and
+  ``as_vec3``;
+- rays: ``ray_tri``, ``ray_aabb`` and ``ray_sphere``;
+- four scalar formulas: ``rsqrt``, ``sign``, ``clip`` and ``remainder``.
 
-The functions follow the evaluation order in the
-:doc:`numerics_contract`: right-nested folds with no zero seed, division by
-one reciprocal, ``neg`` as ``x * -1``, ``norm`` as ``sqrt`` of the sum of
-squares, no promotion. The page also holds the table of arithmetic
-and the exact extent of the bit guarantee.
+Every part exists in two widths, ``f64`` for ``double`` and ``f32`` for
+``float``. The ``f32`` text uses the ``f``-suffixed math functions and never
+promotes to ``double``. The format tag is ``aether-c/1``.
 
-Build conditions
-~~~~~~~~~~~~~~~~
+The files are one small header per width and shape, such as
+``corpus/f64/vec3.h`` and ``corpus/f32/mat2x3.h``. The umbrella
+``aether_c_corpus.h`` includes all of them.
 
-The bit-identity holds under two conditions: compile the C translation unit
-with ``-ffp-contract=off``, and compare against the templates' default
-``std::`` host route (no ``AETHER_HOST_VECTOR_MATH``, no fast-math). The
-sign of a zero from ``min`` or ``max`` of ``+0`` and ``-0`` is the one
-exception. The reasons are in :doc:`numerics_contract`.
+The rules it follows
+--------------------
 
-How it is pinned
-----------------
+The functions follow the order of operations of :doc:`numerics_contract`:
+right-nested folds with no zero seed, division by one reciprocal, ``neg`` as
+``x * -1``, ``norm`` as the square root of the sum of squares, and no
+promotion. That page also states the exact extent of the bit guarantee.
 
-Two checks keep the corpus and the templates from drifting apart:
+Two conditions apply. Compile the C file with ``-ffp-contract=off``, and
+compare against the templates' default host route, which is the C++ standard
+library, with neither ``AETHER_HOST_VECTOR_MATH`` nor fast-math. The sign of a
+zero from ``min`` or ``max`` of ``+0`` and ``-0`` is the one exception.
+:doc:`numerics_contract` gives the reasons.
 
-* The ``CCore`` gtest suite (``tests/test_CCore.cpp`` and ``.cu``) compiles
-  the corpus header and asserts that every generated function is
-  ``memcmp``-equal to the corresponding template expression.
-* ``tests/c_core/check_c99.sh`` compiles the corpus under a strict C99
-  gate: the umbrella header, and every part on its own.
+How it is kept true
+-------------------
 
-The corpus is committed as one small header per width and shape (``corpus/f64/vec3.h``, ``corpus/f32/mat2x3.h``, ...),
-with an umbrella ``aether_c_corpus.h`` that includes them all. CI runs the C99 check before building; the ``CCore``
-suite runs in CI's normal build-and-test job.
+Two checks stop the corpus and the templates from drifting apart.
+
+- The ``CCore`` tests (``tests/test_CCore.cpp`` and ``tests/test_CCore.cu``)
+  include the corpus and check that every function gives results that are
+  ``memcmp``-equal to the template expression it mirrors.
+- ``tests/c_core/check_c99.sh`` compiles the umbrella header, and then every
+  part alone, with ``-std=c99 -pedantic`` and warnings as errors.

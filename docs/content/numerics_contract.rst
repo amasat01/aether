@@ -36,11 +36,11 @@ Division by a scalar
 rounded division per component: ``x * (1/s)`` can differ from ``x / s`` in the
 last bit, and a tiny ``s`` whose reciprocal overflows gives ``inf * x``.
 
-Per-lane linear algebra
------------------------
+Per-sample linear algebra
+-------------------------
 
 ``aether::linalg`` (``aether/linalg/``) factors and solves one small matrix
-per lane. A factorisation is not a fold of an item, so it states its own
+per sample. A factorisation is not a fold of an item, so it states its own
 order:
 
 * Every sum runs in ascending index. LU reduces each entry by one finished

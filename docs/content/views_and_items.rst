@@ -1,54 +1,58 @@
-Views and Items
-================
+Views and items
+===============
 
-What is a ``View``, and why is ``Item`` register-resident?
+What is a ``View``, and why does an ``Item`` live in registers?
 
-A ``View`` is a lightweight, non-owning handle over memory that lets you
-index it like a small tensor — ``v(component, sample)`` — while the bytes
-themselves live somewhere else (a ``Chunk``, or any raw pointer you hand
-it); an ``Item`` is the opposite number, a small, all-static-shape value
-(one vector or matrix) that the compiler is free to keep entirely in a
-thread's own registers, with no memory address at all.
+A ``View`` is a light handle over memory that someone else owns. You index it
+like a small tensor, ``v(component, sample)``. An ``Item`` is one small value
+of fixed shape, such as a vector or a matrix, that the compiler can keep
+entirely in a thread's registers, with no address at all.
 
-``View``: a typed, zero-copy tensor
--------------------------------------
+View: a typed window, no copy
+-----------------------------
 
-``aether::View`` (``aether/view/View.h``) wraps a pointer plus a shape
-(``aether::extents``, ``aether/layout/Extents.h``) plus a layout mapping
-(``aether/layout/Layout.h``) that turns a multi-index into a flat offset.
-It owns nothing and copies nothing — building one is just arithmetic. You
-build one with ``aether::make_view<T, Es..., aether::dyn>(...)`` over a
-``Chunk`` or a raw pointer (see :doc:`memory_ownership`); the trailing
-``aether::dyn`` mode is the dynamic SAMPLE dimension every batched view
-carries.
+``aether::View`` (``aether/view/View.h``) holds a pointer, a shape
+(``aether::extents``, ``aether/layout/Extents.h``) and a layout that turns an
+index into an offset (``aether/layout/Layout.h``). Building one copies
+nothing.
 
-The default layout, ``aether::layout_right``, is what makes a ``View``
-structure-of-arrays (SoA): for a 3-component view over ``N`` samples,
-``v(c, i)`` maps to flat offset ``c*N + i`` — every component's ``N``
-samples are stored contiguously, one component block after another,
-rather than one sample's 3 components interleaved (array-of-structures).
-That layout is what lets a GPU kernel read the SAME component from many
-threads' samples in one coalesced memory transaction.
+Build one with ``aether::make_view<T, Es..., aether::dyn>(...)``, either over
+a ``Chunk`` or over a raw pointer and a device (``aether/view/MakeView.h``,
+included by ``aether/aether.h``). See :doc:`memory_ownership`. The last mode,
+``aether::dyn``, is the sample dimension. It is chosen when you build the
+view, and every batched view has one. ``make_view`` throws ``aether::Error``
+when the memory is too small for the shape.
 
-``Item``: a register-resident value
---------------------------------------
+The default layout ``aether::layout_right`` stores components one after
+another. This is the structure-of-arrays layout. For three components over
+``N`` samples, ``v(c, i)`` sits at offset ``c*N + i``. All the samples of one
+component are contiguous. When a GPU kernel reads one component from
+neighbouring threads, the reads are neighbours in memory.
 
-``aether::Item<T, Es...>`` (``aether/view/Item.h``) is what one sample's
-worth of data materializes into: ``Item<double,3>`` (aliased ``Vec3d``) is
-a 3-vector, ``Item<double,3,3>`` (``Mat33d``) a 3x3 matrix. Every extent in
-``Es...`` must be static — no ``aether::dyn`` mode is allowed, because an
-``Item`` never carries a batch dimension; that is exactly what makes it
-small and shape-known enough for a compiler to keep it in registers rather
-than spilling it to memory, on host or device alike. Reading ``v[i].get()``
-off a ``View`` at one ``SampleIndex`` is how you turn a batched sample into
-a register-resident ``Item`` to work with directly.
+``aether::layout_stride`` lets a view carry its own strides. ``Array`` views
+use it, because the gap between two components of an ``Array`` is its
+capacity, which can be larger than its sample count.
 
-A runnable example
+Item: a value in registers
+--------------------------
+
+``aether::Item<T, Es...>`` (``aether/view/Item.h``) is what one sample
+becomes when you read it. ``Item<double,3>`` is spelled ``Vec3d``.
+``Item<double,3,3>`` is spelled ``Mat33d``.
+
+Every extent of an ``Item`` is static. It cannot carry ``aether::dyn``,
+because an ``Item`` has no batch dimension. That is what makes it small enough
+for the compiler to hold in registers, on the host and on the device.
+
+To get an ``Item`` from a view, write ``v[i].get()``. Here ``i`` is a
+``SampleIndex`` and ``v[i]`` is a small proxy for that sample. Assigning an
+expression to ``v[i]`` writes the sample back.
+
+A check you can run
 -------------------
 
-The SoA layout claim above is not just a description — it is a checkable
-identity, ``&v(c, i) - v.data() == c*N + i``, over a full sweep of every
-component and sample:
+The layout claim is an identity, ``&v(c, i) - v.data() == c*N + i``. The test
+below sweeps every component and sample.
 
 .. aether-example:: tests/test_View.cpp:27-38
 
@@ -69,6 +73,5 @@ component and sample:
 
 .. aether-example-end::
 
-From here, :doc:`expression_templates` covers what happens when you combine
-several ``View``\ s/``Item``\ s with ``+``/``-``/``*`` instead of reading
-them one at a time.
+Next: :doc:`expression_templates` shows what happens when you combine several
+views and items with ``+``, ``-`` and ``*``.

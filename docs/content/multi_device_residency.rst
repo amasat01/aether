@@ -1,56 +1,72 @@
-Multi-device residency
-========================
+Residency on several devices
+============================
 
-How do I keep a replica per GPU, or partition data across several?
+How do I keep a copy of the data on every GPU, or split it across several?
 
-Use ``aether::ReplicaSet`` when you want the SAME data copied onto every
-device in a list (``rs.broadcast(src)``); use ``aether::partition_view``
-instead when you want to slice ONE view's sample dimension into several
-non-overlapping blocks, one per device or worker, without allocating or
-copying anything at all.
+Use ``aether::ReplicaSet`` when every device needs the same bytes. Use
+``aether::partition_view`` when you want to cut one batched view into blocks,
+one per device or worker. Use ``aether::PartitionedArray`` when you want the
+owning array that does the cutting and the moving for you.
 
-Replicating: ``ReplicaSet``
--------------------------------
+aether does not discover devices. You pass the list of ``Device`` values.
 
-``aether::ReplicaSet`` (``aether/residency/Replica.h``) holds one
-``aether::Chunk`` per ``Device`` in an explicit list you pass at
-construction — there is no automatic device discovery or topology probing
-in this v1 surface. ``rs.chunk(i)`` accesses the ``i``-th replica's
-``Chunk`` directly, and ``rs.broadcast(source)`` copies one source
-``Chunk``'s bytes into every replica, bit-exactly, using
-``aether::copy``/``copyAsync`` under the hood (see
-:doc:`memory_ownership` for the legal device-pair rules that copy obeys).
+Replicate: ReplicaSet
+---------------------
 
-Partitioning: ``partition_view``
--------------------------------------
+``aether::ReplicaSet`` (``aether/residency/Replica.h``) holds one ``Chunk`` on
+each device of the list you give its constructor, all of the same size.
+``rs.chunk(i)`` is the ``i``-th replica. ``rs.broadcast(source)`` copies the
+bytes of one source chunk into every replica, using ``aether::copy`` (see
+:doc:`memory_ownership` for the pairs it accepts). There is also an
+asynchronous form that takes a stream, in CUDA builds only.
 
-``aether::PartitionSpec`` / ``aether::padded_block_samples`` /
-``aether::partition_view`` (``aether/residency/Partition.h``) instead slice
-an EXISTING batched ``View``'s trailing sample dimension into ``parts``
-blocks, each block's start rounded up to a ``pad_to``-sample granularity
-(32 by default) — "real extent, padded stride": every block but possibly
-the last has exactly the padded number of real samples, while block
-BOUNDARIES still fall at regular, padded intervals regardless of how full
-the last one actually is. No allocation and no copy happens here either —
-``partition_view`` slices the original view's own memory in place.
+Split: partition_view
+---------------------
+
+``aether::PartitionSpec``, ``aether::padded_block_samples`` and
+``aether::partition_view`` (``aether/residency/Partition.h``) cut the sample
+dimension of an existing ``View`` into ``parts`` blocks. Each block is padded
+up to ``pad_to`` samples, 32 by default. The blocks have the real sample count
+in their shape and the padded count in their stride. Only the last block can be
+short.
+
+No memory is allocated and nothing is copied. The blocks are windows on the
+memory of the original view.
+
+An owning array: PartitionedArray
+---------------------------------
+
+``aether::PartitionedArray`` (``aether/residency/PartitionedArray.h``) owns a
+host chunk and one device chunk per rank, laid out with the padded block
+pitch. ``scatter()`` moves each block from the host to its device, and
+``gather()`` moves them back. Padding is never copied. ``deviceView(r)``
+returns the view of rank ``r``.
+
+Moving data between two GPUs
+----------------------------
+
+A CUDA-to-CUDA ``copy`` is a plain device-to-device copy, and the driver
+decides whether it goes straight across or through the host.
+``aether::peerRoute`` (``aether/residency/PeerAccess.h``) is the explicit
+alternative. It reports for an ordered pair of devices whether peer access is
+available and enables it once. If it is not available, the pair goes through a
+pinned host buffer, an ``aether::BounceBuffer``.
 
 The transport seam
------------------------
+------------------
 
-``aether::transport`` (``aether/residency/Transport.h``) is a small C++20
-concept — a type offering a blocking ``copy`` and (on a CUDA build) an
-async ``copyAsync`` between two ``Chunk``\ s — that ``ReplicaSet``-style
-data movement is built against. ``aether::StreamTransport`` is the one
-implementation this library ships (a thin wrapper over
-``aether::copy``/``copyAsync``); multi-node transports (NCCL, MPI, a
-peer-to-peer fabric) are future consumers of the SAME concept, not
-something this page's surface provides today.
+``aether::transport`` (``aether/residency/Transport.h``) is a C++20 concept.
+A type satisfies it when it offers a blocking ``copy`` between two chunks. In
+a CUDA build it also needs ``copyAsync`` with a stream.
+``aether::StreamTransport`` is the one implementation here, a thin wrapper
+over ``aether::copy`` and ``aether::copyAsync``. A transport for several
+machines would be another type satisfying the same concept. None is provided.
 
-A runnable example
--------------------
+An example
+----------
 
-Three CPU-kind devices standing in for three distinct devices, each
-getting its own 256-byte ``Chunk``:
+Three CPU-kind devices with different ids stand in for three devices. Each
+gets its own 256-byte chunk.
 
 .. aether-example:: tests/test_Replica.cpp:25-42
 
@@ -77,7 +93,5 @@ getting its own 256-byte ``Chunk``:
 
 .. aether-example-end::
 
-On an actual multi-GPU build, ``aether::Device(kDLCUDA, 0)``,
-``aether::Device(kDLCUDA, 1)``, ... would name the real devices; the CPU
-build shown here exercises the identical code path against distinct
-device IDs of the same kind.
+On a machine with several GPUs you would write ``aether::Device(kDLCUDA, 0)``,
+``aether::Device(kDLCUDA, 1)`` and so on. The code path is the same.

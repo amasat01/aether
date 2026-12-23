@@ -1,120 +1,136 @@
 Accumulation
-==============
+============
 
-Many producers need to land their contributions in the same per-sample
-slot — how do you add them up without a data race, and without forcing
-every producer onto its own private copy?
+Many producers need to add their contributions into the same per-sample slot.
+How do you do that without a data race, and without giving every producer its
+own copy?
 
-``aether::accum`` answers that with two small, independent pieces: an
-**accumulation plane** for "many writers, one running total per sample"
-(:doc:`vector_matrix_cookbook`-shaped terms summed into one vector), and
-an **append counter** for "many writers, an unknown number of them, one
-shared destination array" — both usable from a CUDA kernel or an OpenMP
-loop through the exact same call spelling.
+``aether::accum`` has two independent pieces for this:
 
-The problem: one thread per contribution, not one thread per sample
-------------------------------------------------------------------------
+- An *accumulation plane*: many writers, one running total per sample.
+- An *append counter*: many writers, an unknown number of results, one shared
+  destination array.
 
-Most of this library's expression templates assume one thread (or OMP
-task) owns a sample outright and writes it once. A force-model
-accumulator breaks that assumption on purpose: several independent terms
-(gravity, drag, solar pressure, ...) are often cheaper to compute as
-separate kernels, each contributing to the *same* per-sample acceleration.
-Two threads adding to the same ``double`` with a plain ``+=`` is a race,
-and serializing every contribution defeats the reason the terms were
-split apart in the first place. ``aether::AccumPlane`` exists to make that
-``+=`` safe without the caller reasoning about launch order.
+Both work from a CUDA kernel or from an OpenMP loop, with the same spelling.
+
+The problem: one thread per contribution
+----------------------------------------
+
+Most expression code assumes that one thread owns a sample and writes it once.
+A force model breaks that on purpose. Several independent terms, such as
+gravity and drag, can be cheaper as separate kernels that all add into the same
+acceleration. Two threads running ``+=`` on the same ``double`` is a race, and
+making the terms wait for each other removes the point of splitting them.
+``aether::AccumPlane`` makes the ``+=`` safe without any ordering between
+launches.
 
 Accumulation planes
-----------------------
+-------------------
 
-``aether::AccumPlane<Real, VD, Policy>`` (``aether/accum/AccumPlane.h``,
-alias of ``aether::accum::Plane``) is an owning, per-sample accumulator of
-``VD`` lanes of ``Real`` (``double`` is the only scalar currently
-supported), constructed once from a sample count. ``plane.hostView()``/
-``plane.deviceView()`` hand a kernel the non-owning
-``aether::AccumPlaneView`` it actually accumulates into — the only type a
-device function ever touches — and ``zeroHost()``/``zeroDeviceAsync()`` on
-the owning ``Plane`` clear the whole allocation before a step starts.
+``aether::AccumPlane<Real, VD, Policy>`` (``aether/accum/AccumPlane.h``) owns
+``VD`` lanes of ``Real`` per sample. It is built once from a sample count.
+``double`` is the only ``Real`` that is supported today.
 
-From inside a kernel or an OMP loop, ``view[i]`` returns a
-``aether::accum::LaneView`` — a thin, stateless handle over one sample,
-cheap to create and discard on every write — and ``view[i] +=
-gravityTerm`` (equivalently, the named ``view[i].accumulate(term)``) folds
-a ``VD``-component expression term into that sample's lanes, in ascending
-component order so a host run and a device run accumulate the identical
-bits. What the ``+=`` actually does underneath depends on the plane's
-``Policy``:
+A kernel gets the non-owning ``aether::AccumPlaneView`` from
+``plane.hostView()`` or ``plane.deviceView()``. ``zeroHost()`` and
+``zeroDeviceAsync()`` on the owning plane clear everything before a step.
 
-- ``aether::accum::CompensatedAtomic`` (the default for ``double``) pairs
-  a hardware ``atomicAdd`` with a companion residual lane, combined
-  through ``aether::accum::atomic::compensatedSum`` — a Knuth two-sum, so
-  the delivered value (``value + comp``) does not depend on the order
-  concurrent producers happened to run in. Concurrency-safe by
-  construction.
-- ``aether::accum::Serialized`` is a direct ``+=`` with no atomic and no
-  companion lane: cheaper, but the caller owes serialization of every
-  write to one sample (a reduction already staged into one thread per
-  sample, say).
+In a kernel or loop, ``view[i]`` gives a ``LaneView``, a stateless handle for
+one sample. ``view[i] += term`` folds a ``VD``-component expression into that
+sample. ``view[i].accumulate(term)`` is the same call by name. The components
+are added in ascending order, so the host and the device add up to the same
+bits. What the ``+=`` does depends on the policy:
 
-Both policies read back through ``LaneView::delivered()`` / ``deliver()``,
-which fold the lanes into a register-resident ``aether::Item<Real, VD>``
-or write it straight into a destination expression. ``zero()`` — on the
-view, per sample, or ``zeroHost()``/``zeroDeviceAsync()`` on the owning
-``Plane`` for the whole allocation — always clears both lanes
-unconditionally: there is no "first producer" flag to get wrong on a
-replayed step.
+``aether::accum::CompensatedAtomic`` (the default for ``double``)
+   Pairs a hardware atomic add with a second lane that holds the rounding
+   error, using a two-sum. The delivered value, ``value + comp``, does not
+   depend on the order in which the producers ran. It is safe for any number
+   of concurrent producers.
+
+``aether::accum::Serialized``
+   A plain ``+=``, with no atomic and no second lane. It costs less, but you
+   must make sure that only one producer writes a given sample at a time. A
+   reduction that is already staged as one thread per sample is an example.
+
+Both are read back with ``LaneView::delivered()``, which gives an
+``Item<Real, VD>`` in registers, or with ``deliver(out, i)``, which writes
+straight into a destination. ``zero()`` always clears both lanes, so there is
+no "first producer" flag that a replayed step could get wrong.
 
 Variable-count producers: append counters
-----------------------------------------------
+-----------------------------------------
 
-A plane fits "the destination count is fixed, the contributor count
-varies." The complementary shape is "the DESTINATION count is unknown
-ahead of time" — detecting candidate events, say, where only some samples
-produce one. ``aether::accum::AppendCounter`` (``aether/accum/
-AppendCounter.h``) hands out slots, one atomic ``fetch_add`` per claim,
-over an ``Array``'s reserved ``spare()`` capacity: a kernel calls
-``view.tryAppend()`` on the ``aether::accum::AppendCounterView``
-(``counter.deviceView()``) to claim the next slot, writes its candidate
-there, and the host later calls ``counter.commit(arr)`` to adopt the
-claimed slots into ``arr`` and reset the counter for the next step.
+A plane fits the case where the number of destinations is fixed and the number
+of contributors varies. An append counter fits the opposite case: you do not
+know how many results there will be. Detecting events is an example, where only
+some samples produce one.
 
-``tryAppend()`` never returns a slot ``>= capacity``; past that point it
-sets an overflow flag and returns the ``aether::accum::npos`` sentinel, so
-every accepted write is safe even when more producers claim a slot than
-the array can hold. ``commit()`` is the one-line pattern that closes the
-loop: read the raw count back, clamp it to ``capacity()``, adopt that many
-newly-written samples into the ``Array`` via its own ``commit()``, and
-reset the counter for the next step — never throwing itself, so a
-rejected overflow does not discard the samples that did fit.
+``aether::accum::AppendCounter`` (``aether/accum/AppendCounter.h``) hands out
+slots in the spare capacity of an ``Array``, one atomic increment per claim.
+A kernel calls ``tryAppend()`` on the ``AppendCounterView`` from
+``counter.deviceView()``, then writes its result into the slot it got. Later
+the host calls ``counter.commit(arr)``.
+
+``tryAppend()`` never returns a slot at or beyond the capacity. Past that
+point it sets an overflow flag and returns ``aether::accum::npos``, so every
+accepted write is safe. ``commit()`` reads the claimed count, limits it to the
+capacity, adopts that many samples into the array and resets the counter. It
+never throws. A refused overflow does not discard the samples that fit. Ask
+``counter.overflowed()`` whether it happened.
 
 Keyed sums: one atomic per run
----------------------------------
+------------------------------
 
-When many lanes add into the same slot of a keyed sum, ``aether::accum::run``
-(``aether/accum/run.h``) adds a run of lanes that share a slot with ONE
-atomic instead of one per lane:
+When many lanes add into one slot of a keyed sum, ``aether::accum::run``
+(``aether/accum/run.h``) adds a whole run of lanes that share a slot with one
+atomic instead of one per lane. There are three forms.
 
-- ``add<W>(target, at, term, own, open)``: the caller knows the slot is the
-  same over every aligned group of ``W`` lanes (a power of two up to 32).
-- ``addTested(target, at, term, open)``: no such knowledge; one vote checks
-  that the whole warp shares the slot.
-- ``addSorted(target, at, term, open)``: equal slots are adjacent in lane
-  order; each run is found at run time.
+``add<W>(target, at, term, own, open)``
+   You know the slot is the same over every aligned group of ``W`` lanes.
+   ``W`` is a power of two up to 32.
+
+``addTested(target, at, term, open)``
+   You know nothing. One warp vote checks whether the whole warp shares the
+   slot.
+
+``addSorted(target, at, term, open)``
+   Equal slots are next to each other in lane order. Each run is found at run
+   time.
 
 ``addCompensated<W>``, ``addTestedCompensated`` and ``addSortedCompensated``
-take a companion view ``comp`` after ``target``: the run is summed plainly
-and its one commit is compensated, so ``target + comp`` holds the sum (see
-:doc:`numerics_contract`). On the device a warp that does not meet a form's
-condition commits lane by lane, so every call is correct for any key. On the
-host each call adds into ``open``, the caller's open run
-(``auto open = run::open(target);``): one per target for a serial range of
-lanes, committed when the slot changes and by ``run::close(open)`` at the
-end of the range. ``tests/test_Run.cu`` and ``tests/test_Run.cpp`` check
-the commit counts and the error of every form on both paths.
+take a second view, ``comp``, after ``target``. The run is summed plainly and
+committed once with compensation, so ``target + comp`` holds the sum. See
+:doc:`numerics_contract`.
 
-A runnable example
--------------------
+On the device, a warp that does not meet the condition of a form commits lane
+by lane. Every call is therefore correct for any key. On the host, each call
+adds into ``open``, your open run, made with ``auto open = run::open(target);``.
+Keep one per target for a serial range of lanes. It is committed when the slot
+changes, and by ``run::close(open)`` at the end of the range.
+
+Other tools in the same folder
+------------------------------
+
+``aether::accum::atomic`` has one named atomic update per operation:
+``fetchAddAt``, ``minAt``, ``maxAt``, ``andAt``, ``orAt``, ``xorAt``,
+``exchangeAt`` and ``compareExchangeAt``. They run on the host through
+``std::atomic_ref`` and on the device through the atomic instructions. Each
+returns the value the element held before. The folds leave the element at the
+same value in any order, while the returned old values and the winner of an
+exchange depend on the order.
+
+``aether/accum/Contract.h`` names how a sum or a scatter adds:
+``contract::ordered`` adds in sample order, so the result does not depend on
+the launch. ``contract::compensated`` carries the rounding error of each
+addition. ``contract::automatic`` states no rule, so the build chooses.
+``aether/accum/Scatter.h`` and ``SampleReduce.h`` write a scatter and a sum
+over all samples as a kernel body states them, for example
+``aether::scatter(bins, aether::contract::ordered)[key] += v;``. Those forms
+have a meaning only when the kernel is run as a whole batch. Called on their
+own they stop the build with a message.
+
+An example
+----------
 
 .. aether-example:: tests/test_AppendCounter.cpp:26-36
 
@@ -134,10 +150,7 @@ A runnable example
 
 .. aether-example-end::
 
-This runs on the CPU host path (``AETHER_CPP_MODE``, one OMP-visible
-atomic per claim); ``tests/test_AppendCounter.cu`` exercises the identical
-contract from a CUDA kernel with thousands of concurrent claimants,
-checking that every slot in ``[0, capacity)`` is handed out exactly once.
-Both ``AccumPlane`` and ``AppendCounter`` share that same promise: the
-same call spelling, the same result, whether the producers are OpenMP
-tasks or CUDA threads.
+This runs on the CPU, in an ``AETHER_CPP_MODE`` build, with one atomic per
+claim. ``tests/test_AppendCounter.cu`` checks the same contract from a CUDA
+kernel with thousands of claimants, and that every slot is handed out exactly
+once.
