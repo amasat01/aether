@@ -46,6 +46,9 @@ pub struct WingFacts {
     pub emulated: Emulated,
     /// The wing writes a team per lane (warp form).
     pub writes_warp_form: bool,
+    /// The most lanes one thread of a thread box may serve in the text this wing writes; a box of fewer than two lanes is no
+    /// box, and a wing that writes no box states 0. A card's box entry beyond this number is a card the wing cannot honour.
+    pub box_lanes_max: i64,
     /// Each unit is a loadable module of its own and keeps its exports block.
     pub unit_image: bool,
     /// The include lines every unit the wing writes starts with, as the unit's text carries them.
@@ -53,11 +56,11 @@ pub struct WingFacts {
 }
 
 impl WingFacts {
-    /// The record as one JSON object with the eleven members, in the order the fields are declared (`emulated` as its four).
+    /// The record as one JSON object with the twelve members, in the order the fields are declared (`emulated` as its four).
     #[must_use]
     pub fn to_json(&self) -> String {
         format!(
-            "{{\"name\":{},\"meta_word\":{},\"sample_per_thread\":{},\"writes_emulated\":{},\"cell_bytes\":{},\"partial_bytes\":{},\"partial_compensated\":{},\"sums_ordered\":{},\"writes_warp_form\":{},\"unit_image\":{},\"unit_includes\":{}}}",
+            "{{\"name\":{},\"meta_word\":{},\"sample_per_thread\":{},\"writes_emulated\":{},\"cell_bytes\":{},\"partial_bytes\":{},\"partial_compensated\":{},\"sums_ordered\":{},\"writes_warp_form\":{},\"box_lanes_max\":{},\"unit_image\":{},\"unit_includes\":{}}}",
             quoted(&self.name),
             quoted(&self.meta_word),
             self.sample_per_thread,
@@ -67,6 +70,7 @@ impl WingFacts {
             self.emulated.partial_compensated,
             self.emulated.sums_ordered,
             self.writes_warp_form,
+            self.box_lanes_max,
             self.unit_image,
             quoted(&self.unit_includes)
         )
@@ -74,7 +78,7 @@ impl WingFacts {
 }
 
 impl WingFacts {
-    /// The record the JSON text `text` states: one object of exactly the eleven members `to_json` writes.
+    /// The record the JSON text `text` states: one object of exactly the twelve members `to_json` writes.
     ///
     /// # Errors
     /// Text that is not one JSON object, a member that is missing or of the wrong kind, and a member the record does not hold
@@ -94,6 +98,7 @@ impl WingFacts {
                 sums_ordered: bool::get(&mut f, "sums_ordered")?,
             },
             writes_warp_form: bool::get(&mut f, "writes_warp_form")?,
+            box_lanes_max: i64::get(&mut f, "box_lanes_max")?,
             unit_image: bool::get(&mut f, "unit_image")?,
             unit_includes: Cow::Owned(String::get(&mut f, "unit_includes")?),
         };
@@ -116,7 +121,7 @@ mod tests {
 
     /// Oracle: the object written out by hand, read back by the crate's own reader member by member.
     #[test]
-    fn a_wing_record_is_one_object_with_its_eleven_members() {
+    fn a_wing_record_is_one_object_with_its_twelve_members() {
         let facts = WingFacts {
             name: Cow::Borrowed("host"),
             meta_word: Cow::Borrowed("host"),
@@ -124,12 +129,13 @@ mod tests {
             writes_emulated: true,
             emulated: EMULATED,
             writes_warp_form: false,
+            box_lanes_max: 16,
             unit_image: false,
             unit_includes: Cow::Borrowed("#include <a.h>\n#include \"b.h\"\n"),
         };
         assert_eq!(
             facts.to_json(),
-            r##"{"name":"host","meta_word":"host","sample_per_thread":false,"writes_emulated":true,"cell_bytes":8,"partial_bytes":16,"partial_compensated":true,"sums_ordered":true,"writes_warp_form":false,"unit_image":false,"unit_includes":"#include <a.h>\n#include \"b.h\"\n"}"##
+            r##"{"name":"host","meta_word":"host","sample_per_thread":false,"writes_emulated":true,"cell_bytes":8,"partial_bytes":16,"partial_compensated":true,"sums_ordered":true,"writes_warp_form":false,"box_lanes_max":16,"unit_image":false,"unit_includes":"#include <a.h>\n#include \"b.h\"\n"}"##
         );
         assert_eq!(WingFacts::from_json(&facts.to_json()), Ok(facts));
     }
@@ -137,7 +143,7 @@ mod tests {
     /// Oracle: the reader's refusals name the member: one the record does not hold, one that is missing, one of the wrong kind.
     #[test]
     fn a_wing_record_with_an_unknown_a_missing_or_a_mistyped_member_is_refused_by_name() {
-        let good = r#"{"name":"c","meta_word":"host","sample_per_thread":false,"writes_emulated":false,"cell_bytes":8,"partial_bytes":16,"partial_compensated":true,"sums_ordered":true,"writes_warp_form":false,"unit_image":true,"unit_includes":""}"#;
+        let good = r#"{"name":"c","meta_word":"host","sample_per_thread":false,"writes_emulated":false,"cell_bytes":8,"partial_bytes":16,"partial_compensated":true,"sums_ordered":true,"writes_warp_form":false,"box_lanes_max":0,"unit_image":true,"unit_includes":""}"#;
         assert!(WingFacts::from_json(good).is_ok());
         let extra = good.replacen('{', r#"{"lanes":4,"#, 1);
         assert_eq!(

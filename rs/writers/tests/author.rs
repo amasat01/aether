@@ -411,10 +411,10 @@ fn fold_text(op: &str, order: &str) -> Result<String, aether_contract::refuse::R
 }
 
 #[test]
-fn an_update_that_folds_a_minimum_or_a_maximum_in_lane_order_is_written_as_the_ordered_scatter_fold(
+fn an_update_that_folds_a_minimum_or_a_maximum_in_sample_order_is_written_as_the_ordered_scatter_fold(
 ) {
     for op in ["min", "max"] {
-        let text = fold_text(op, "lane").unwrap();
+        let text = fold_text(op, "sample").unwrap();
         let line = format!("aether::scatter(bins, aether::contract::ordered)[3].{op}(a);");
         assert!(text.contains(&line), "{line}\n{text}");
     }

@@ -4,6 +4,7 @@ use crate::body::values::text_field;
 use crate::body::Class;
 use crate::body::{CompensatedPlan, CompensatedTarget, Frame, Name, NameKind};
 use crate::ir::refused;
+use crate::kind::UpdateOrder;
 use crate::spell::{self, component_at, element_at};
 use aether_contract::names::binding_name;
 use aether_contract::names::ZEROED_PLANE;
@@ -282,9 +283,9 @@ pub(crate) fn accum(f: &mut Frame, sink: u32, _p: usize) -> Result<(), Refusal> 
 }
 
 /// The name the accumulate spells its form by: `or` for a bit-or, `compensated` or `plain` for an add by its summation, `auto`
-/// otherwise. An add in lane order is lowered by the wings before the writer, so it is refused here.
+/// otherwise. An add in sample order is lowered by the wings before the writer, so it is refused here.
 fn accumulate_contract(f: &mut Frame, h: u32) -> Result<String, Refusal> {
-    if text_field(f.ctx(), h, "order")? == "lane" {
+    if UpdateOrder::read(&text_field(f.ctx(), h, "order")?)? == UpdateOrder::Sample {
         return Err(nib("accumulate under contract ordered"));
     }
     if text_field(f.ctx(), h, "op")? == "or" {
@@ -329,11 +330,12 @@ fn element_call(
     helper: &str,
     component: &[usize],
 ) -> Result<(String, Option<String>), Refusal> {
-    // the value of a minimum or maximum does not depend on the order lanes arrive in, so the lane order changes nothing here: it
-    // fixes the winner, which a later launch records
+    // the value of a minimum or maximum does not depend on the order samples arrive in, so the sample order changes nothing
+    // here: it fixes the winner, which a later launch records
     let op = text_field(f.ctx(), h, "op")?;
-    if text_field(f.ctx(), h, "order")? == "lane" && op != "min" && op != "max" {
-        return Err(nib("an atomic update in lane order"));
+    let order = UpdateOrder::read(&text_field(f.ctx(), h, "order")?)?;
+    if order == UpdateOrder::Sample && op != "min" && op != "max" {
+        return Err(nib("an atomic update in sample order"));
     }
     let operands = safe::operands(f.ctx(), h).map_err(refused)?;
     let compare = text_field(f.ctx(), h, "op")? == "compare_exchange";
@@ -437,7 +439,7 @@ pub(crate) fn old_value(f: &mut Frame, p: usize) -> Result<(), Refusal> {
 /// The run the wings find for the keyed sink `sink` along the lane axes: its form, width and whether it holds over a block; none for
 /// a kernel run over a lane map (its lane facts read a dense lane id) and for a sink with no run.
 fn key_run_of(f: &mut Frame, sink: u32) -> Result<Option<(String, u32, bool)>, Refusal> {
-    if f.unit.kind.lanes {
+    if f.unit.kind.samples {
         return Ok(None);
     }
     let lane_settings = &f.unit.build.lanes;

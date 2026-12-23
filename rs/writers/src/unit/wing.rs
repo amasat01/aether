@@ -4,6 +4,7 @@
 //! `render_with` for the wing given and reads the wing only through `WingView` while it writes: it never names a wing.
 use crate::body::frame::needs::Rendered;
 use crate::unit::entry::{lowered, written, Render, Written};
+use aether_contract::answer::TeamAnswer;
 use aether_contract::refuse::{unknown, Refusal};
 use aether_contract::types::Unit;
 use aether_contract::wing::WingFacts;
@@ -88,6 +89,14 @@ pub trait BodyWing: Wing {
     /// # Errors
     /// A refusal names what the wing does not write.
     fn render(ctx: RxCtxPtr, walk: u32, input: &Render) -> Result<Written, Refusal>;
+    /// The launch of a unit whose form is the warp stage, decided from the unit alone before its body is written: the rows a block
+    /// serves and the team of that block. A wing that writes no warp form answers none.
+    ///
+    /// # Errors
+    /// A refusal names what the wing does not write.
+    fn team(_ctx: RxCtxPtr, _unit: &Unit) -> Result<Option<TeamAnswer>, Refusal> {
+        Ok(None)
+    }
     /// The symbol a unit's entry is exported under.
     fn symbol(entry: &str) -> String;
     /// The name of the entry that folds the companion plane of `target` into the unit's own.

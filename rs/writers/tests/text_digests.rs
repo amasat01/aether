@@ -144,7 +144,7 @@ fn digests() -> Vec<String> {
             ),
             (
                 "device",
-                render_with::<Device>(f.ctx, f.walk, f.unit.to_json().as_bytes()),
+                render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes()),
             ),
             (
                 "c",

@@ -14,7 +14,7 @@ use writer_host::render::render;
 use writer_host::Host;
 
 /// A unit as the contract writes it, in the 32-bit float mode, with its walk left out.
-const PLAIN_UNIT: &str = r#"{"v":2,"name":"k\"1","scalar":"Float32","kind":{"guard":{"Masks":["a"]},"lanes":true,"sink":"Plain"},"form":"Plain","sinks":[1,2],"segment":{"offsets_binding":"o","j":2},"thread_box":{"t":2,"stride":3},"planed_scratch":[],"rows":1,"team":{"threads":4,"warps":1},"build":{"form":{"lazy_leaf_width":8,"rolled_fold_min":4,"uniform_run":2},"fold_form":"Auto","lanes":{"run_max":8,"tile":[4,64]},"cells_row":0,"blend":true,"warps":1},"machine":{"isa":"Arm64","vector_isa":"neon","exact_libm":true,"routed_pow":false,"caches":{"l1d_bytes":65536,"l2_bytes":4194304,"source":"probe"},"select_weight":{"float64":1.5}},"exports":{"Sizes":[1,2,3,4,5]},"literal_table":false}"#;
+const PLAIN_UNIT: &str = r#"{"v":3,"name":"k\"1","scalar":"Float32","kind":{"guard":{"Masks":["a"]},"samples":true,"sink":"Plain"},"form":"Plain","sinks":[1,2],"segment":{"offsets_binding":"o","j":2},"thread_box":{"t":2,"stride":3},"planed_scratch":[],"rows":1,"team":{"threads":4,"warps":1},"build":{"form":{"lazy_leaf_width":8,"rolled_fold_min":4,"uniform_run":2},"fold_form":"Auto","lanes":{"run_max":8,"tile":[4,64]},"cells_row":0,"blend":true,"warps":1},"machine":{"isa":"Arm64","vector_isa":"neon","exact_libm":true,"routed_pow":false,"caches":{"l1d_bytes":65536,"l2_bytes":4194304},"select_weight":{"float64":1.5}},"exports":{"Sizes":[1,2,3,4,5]},"literal_table":false}"#;
 
 /// The unit with a walk of no slots, in the mode the contract names.
 fn unit_in(mode: &str) -> Unit {

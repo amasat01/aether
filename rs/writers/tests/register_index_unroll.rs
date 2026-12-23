@@ -209,8 +209,7 @@ fn line_before_for(text: &str) -> &str {
 }
 
 /// The text of the unit written by the wing `A`.
-fn text_of<A: aether_writers::unit::wing::BodyWing>(f: &Fixture) -> String {
-    let unit = f.unit.to_json();
+fn text_of<A: aether_writers::unit::wing::BodyWing>(f: &Fixture, unit: &str) -> String {
     render_with::<A>(f.ctx, f.walk, unit.as_bytes())
         .unwrap_or_else(|why| panic!("{why}"))
         .text
@@ -220,7 +219,7 @@ fn text_of<A: aether_writers::unit::wing::BodyWing>(f: &Fixture) -> String {
 #[test]
 fn a_device_loop_indexing_a_register_row_is_unrolled() {
     let f = register_row();
-    let text = text_of::<Device>(&f);
+    let text = text_of::<Device>(&f, &f.device_json());
     assert_eq!(line_before_for(&text), "#pragma unroll", "{text}");
 }
 
@@ -228,7 +227,7 @@ fn a_device_loop_indexing_a_register_row_is_unrolled() {
 #[test]
 fn a_host_loop_indexing_a_register_row_has_no_pragma() {
     let f = register_row();
-    let text = text_of::<Host>(&f);
+    let text = text_of::<Host>(&f, &f.unit.to_json());
     assert_ne!(line_before_for(&text), "#pragma unroll", "{text}");
     assert!(!text.contains("#pragma unroll"), "{text}");
 }
@@ -238,8 +237,8 @@ fn a_host_loop_indexing_a_register_row_has_no_pragma() {
 fn a_loop_indexing_only_a_plane_has_no_unroll_pragma() {
     let f = plane_row();
     for (wing, text) in [
-        ("device", text_of::<Device>(&f)),
-        ("host", text_of::<Host>(&f)),
+        ("device", text_of::<Device>(&f, &f.device_json())),
+        ("host", text_of::<Host>(&f, &f.unit.to_json())),
     ] {
         assert_ne!(line_before_for(&text), "#pragma unroll", "{wing}: {text}");
     }

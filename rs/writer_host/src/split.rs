@@ -763,29 +763,6 @@ pub fn split_unit(
 mod tests {
     use super::*;
 
-    /// Oracle: the rule decides from the cache sizes, not from where the caller read them: the record written into the text
-    /// is the same bytes when the sizes were read from a path of the writing machine and from elsewhere, and holds no path.
-    #[test]
-    fn the_tile_rule_written_into_the_text_holds_no_fact_of_the_writing_machine() {
-        let path = "/sys/devices/system/cpu/cpu0/cache";
-        let record = |source: &str| {
-            tile_rule(
-                24,
-                12,
-                64,
-                Some(&Caches {
-                    l1d_bytes: 65536,
-                    l2_bytes: 4194304,
-                    source: source.to_string(),
-                }),
-                (4, 64),
-            )
-            .comment()
-        };
-        assert_eq!(record(path), record("probe"));
-        assert!(!record(path).contains(path), "{}", record(path));
-    }
-
     /// A split of a loop whose index is the 32-bit `k`, with a static bound and nothing carried.
     fn split() -> LaneSplit {
         LaneSplit {

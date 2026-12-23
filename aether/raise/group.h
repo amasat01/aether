@@ -312,11 +312,21 @@ public:
     {
         return V(reduce("sum", "tree", x.node()));
     }
-    /** @brief The sum of `x` over the group, one lane after the other. */
+    /** @brief The sum of `x` over the group, one member after the other in
+     * the order of their samples. */
+    template<class V>
+    V sum(const V& x, order::Sample) const
+    {
+        return V(reduce("sum", "sample", x.node()));
+    }
+    /** @brief The retired spelling of the sum in sample order: it does not
+     * compile, and the error names `order::sample`. */
     template<class V>
     V sum(const V& x, order::Lane) const
     {
-        return V(reduce("sum", "lane", x.node()));
+        static_assert(order::retired<V>,
+            "aether::order::lane is now aether::order::sample");
+        return x;
     }
     /** @brief The minimum of `x` over the group. */
     template<class V>

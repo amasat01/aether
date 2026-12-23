@@ -355,7 +355,11 @@ fn stated_sizes(sizes: &str) -> Result<Exports, Refusal> {
     Ok(Exports::Sizes(five))
 }
 
-/// The exports block of a library set over the layout sizes the JSON text `sizes` states (see `stated_sizes`), into `out`.
+/// The include the exports block needs: the library's layout header, which declares what the block's sizes measure.
+const LAYOUT_INCLUDE: &str = "#include \"plugin/gref_layout.h\"\n";
+
+/// The exports block of a library set over the layout sizes the JSON text `sizes` states (see `stated_sizes`), into `out`: the
+/// include line the block needs, then the block.
 ///
 /// # Safety
 /// `sizes` is null or valid for `sizes_len` bytes; `out` is null or valid for one write.
@@ -372,7 +376,8 @@ pub unsafe extern "C" fn aw_exports_block(
     // SAFETY: the caller states `sizes` is null or valid for `sizes_len` bytes.
     let answer = unsafe { text_of(sizes, sizes_len, "sizes") }
         .and_then(stated_sizes)
-        .and_then(|sizes| exports(&sizes, LIBRARY_SIZES));
+        .and_then(|sizes| exports(&sizes, LIBRARY_SIZES))
+        .map(|block| format!("{LAYOUT_INCLUDE}{block}"));
     reply(out, answer)
 }
 

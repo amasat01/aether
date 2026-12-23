@@ -142,11 +142,22 @@ public:
     AETHER_DEVICEHOST()
     V sum(const V& x) const;
 
-    /** @brief The sum of `x` over the group, added one lane after the other in
-     * rank order. */
+    /** @brief The sum of `x` over the group, added one member after the other
+     * in the order of their samples. */
     template<class V>
     AETHER_DEVICEHOST()
-    V sum(const V& x, order::Lane) const;
+    V sum(const V& x, order::Sample) const;
+
+    /** @brief The retired spelling of the sum in sample order: it does not
+     * compile, and the error names `order::sample`. */
+    template<class V>
+    AETHER_DEVICEHOST()
+    V sum(const V& x, order::Lane) const
+    {
+        static_assert(order::retired<V>,
+            "aether::order::lane is now aether::order::sample");
+        return x;
+    }
 
     /** @brief The minimum of `x` over the group. */
     template<class V>

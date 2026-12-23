@@ -16,9 +16,20 @@
 namespace aether {
 
 namespace order {
-/** @brief Tag of `Group::sum`: add the lanes one by one in rank order. */
+/** @brief Tag of `Group::sum`: add the members' values one after another, in
+ * the order of their samples. */
+struct Sample { };
+inline constexpr Sample sample{ };
+
+/** @brief The retired name of `order::sample`: a sum given it does not
+ * compile, and the error names `order::sample`. */
 struct Lane { };
 inline constexpr Lane lane{ };
+
+/** @brief False for every `V`: a `static_assert` on it fails only where the
+ * template that holds it is used. */
+template<class V>
+inline constexpr bool retired = false;
 } // namespace order
 
 /** @brief Tag of `Group::scan`: the running sum leaves out the lane's own

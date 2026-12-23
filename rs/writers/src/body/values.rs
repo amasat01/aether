@@ -174,7 +174,7 @@ pub fn sample_position(f: &Frame, p: usize) -> Result<Out, Refusal> {
         format!(
             "static_cast<{}>({})",
             spell::index_integer(&f.node(p).ty.dtype)?,
-            if f.unit.kind.lanes {
+            if f.unit.kind.samples {
                 "hawk_t"
             } else {
                 "hawk_i"

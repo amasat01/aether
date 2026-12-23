@@ -49,7 +49,7 @@ extern "C" {
 /// A unit as the contract writes it, of the scalar given (`Float64`, `Float32`).
 fn unit_json(scalar: &str) -> String {
     format!(
-        r#"{{"v":2,"name":"k","scalar":"{scalar}","kind":{{"guard":{{"Masks":[]}},"lanes":false,"sink":"Plain"}},"form":"Plain","sinks":[],"segment":null,"thread_box":null,"planed_scratch":[],"rows":1,"team":null,"build":{{"form":{{"lazy_leaf_width":8,"rolled_fold_min":4,"uniform_run":2}},"fold_form":"Auto","lanes":{{"run_max":8,"tile":[4,64]}},"cells_row":0,"blend":true,"warps":1}},"machine":{{"isa":"Arm64","vector_isa":"neon","exact_libm":true,"routed_pow":false,"caches":{{"l1d_bytes":65536,"l2_bytes":4194304,"source":"probe"}},"select_weight":{{"float64":1.5}}}},"exports":{{"Sizes":[1,2,3,4,5]}},"literal_table":false}}"#
+        r#"{{"v":3,"name":"k","scalar":"{scalar}","kind":{{"guard":{{"Masks":[]}},"samples":false,"sink":"Plain"}},"form":"Plain","sinks":[],"segment":null,"thread_box":null,"planed_scratch":[],"rows":1,"team":null,"build":{{"form":{{"lazy_leaf_width":8,"rolled_fold_min":4,"uniform_run":2}},"fold_form":"Auto","lanes":{{"run_max":8,"tile":[4,64]}},"cells_row":0,"blend":true,"warps":1}},"machine":{{"isa":"Arm64","vector_isa":"neon","exact_libm":true,"routed_pow":false,"caches":{{"l1d_bytes":65536,"l2_bytes":4194304}},"select_weight":{{"float64":1.5}}}},"exports":{{"Sizes":[1,2,3,4,5]}},"literal_table":false}}"#
     )
 }
 
@@ -114,6 +114,15 @@ struct Fixture {
     ctx: RxCtxPtr,
     walk: u32,
     unit: Unit,
+}
+
+impl Fixture {
+    /// The unit as the device writer reads it: selects written as branches, the only form the device writes.
+    fn device_json(&self) -> String {
+        let mut unit = self.unit.clone();
+        unit.build.blend = false;
+        unit.to_json()
+    }
 }
 
 impl Drop for Fixture {
@@ -207,7 +216,7 @@ fn mixed_widths(scalar: &str) -> Fixture {
 fn texts(f: &Fixture) -> Vec<(&'static str, String)> {
     let host = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
         .unwrap_or_else(|why| panic!("host: {}", why.reason));
-    let device = render_with::<Device>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+    let device = render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes())
         .unwrap_or_else(|why| panic!("device: {}", why.reason));
     let c = writer_c::c::write(f.ctx, f.walk, &f.unit)
         .unwrap_or_else(|why| panic!("c: {}", why.reason));
@@ -881,7 +890,7 @@ fn a_winner_of_index_width_64_records_a_lane_past_2_32_in_the_host_text() {
 #[test]
 fn a_winner_of_index_width_64_is_a_64_bit_unsigned_plane_in_the_device_text() {
     let f = winner("uint64");
-    let text = render_with::<Device>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+    let text = render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes())
         .unwrap_or_else(|why| panic!("device: {}", why.reason))
         .text;
     assert!(text.contains("aether::View<std::uint64_t"), "{text}");
@@ -947,7 +956,7 @@ fn a_finished_count_of_index_width_64_passes_2_32_in_the_host_text() {
 #[test]
 fn a_finished_count_of_index_width_64_is_added_at_64_bits_in_the_device_text() {
     let f = finishing("uint64");
-    let text = render_with::<Device>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+    let text = render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes())
         .unwrap_or_else(|why| panic!("device: {}", why.reason))
         .text;
     assert!(text.contains("const_cast<std::uint64_t*>("), "{text}");
@@ -962,7 +971,7 @@ fn a_finished_count_of_index_width_64_is_added_at_64_bits_in_the_device_text() {
 #[test]
 fn a_finished_count_of_a_signed_dtype_is_refused_by_name_in_every_wing() {
     let f = finishing("int32");
-    let json = f.unit.to_json();
+    let (json, device) = (f.unit.to_json(), f.device_json());
     let reasons = [
         writer_c::c::write(f.ctx, f.walk, &f.unit)
             .err()
@@ -970,7 +979,7 @@ fn a_finished_count_of_a_signed_dtype_is_refused_by_name_in_every_wing() {
         render_with::<Host>(f.ctx, f.walk, json.as_bytes())
             .err()
             .map(|why| why.reason),
-        render_with::<Device>(f.ctx, f.walk, json.as_bytes())
+        render_with::<Device>(f.ctx, f.walk, device.as_bytes())
             .err()
             .map(|why| why.reason),
     ];

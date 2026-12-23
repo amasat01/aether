@@ -74,7 +74,7 @@ extern "C" {
     /// protocol.
     /// The key run of one keyed sink of the kernel with the given sinks: "none" or "<form> <width>
     /// <block 0|1>".
-    fn rw_lanes_key_run_in_kernel(
+    fn rw_key_run_in_kernel(
         ctx: *mut rx_ctx,
         sinks: *const u32,
         nsinks: usize,
@@ -491,7 +491,7 @@ pub fn key_run(
 ) -> Result<Option<(String, u32, bool)>, Refusal> {
     let mut run = KeyRun::default();
     let st = unsafe {
-        rw_lanes_key_run_in_kernel(
+        rw_key_run_in_kernel(
             ctx.raw(),
             sinks.as_ptr(),
             sinks.len(),

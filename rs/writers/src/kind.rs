@@ -1,5 +1,7 @@
 //! The vocabulary of operation kinds: one enum, the text each is spelled as, and the kind a text
-//! names; and the role names of written planes. It uses nothing else of the crate.
+//! names; the role names of written planes; and the order words of an update and of a group reduction. It uses nothing else of
+//! the crate.
+use aether_contract::refuse::{unknown, Refusal};
 use std::fmt;
 
 /// Declares the kinds: the enum, the text each is spelled as, and the reader of that text.
@@ -282,5 +284,55 @@ op_kinds! {
 impl fmt::Display for OpKind {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.write_str(self.name())
+    }
+}
+
+/// The order an update commits its values in (the IR's `UPDATE_ORDERS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateOrder {
+    /// Any order: the target's atomic.
+    Any,
+    /// The order of the samples: the result is the one a serial loop over the samples gives.
+    Sample,
+}
+
+impl UpdateOrder {
+    /// The order the word `word` names.
+    ///
+    /// # Errors
+    /// A word outside the IR's set is refused by name: the IR refuses one when the node is built, so only a reader left with a
+    /// retired word reaches this arm.
+    pub fn read(word: &str) -> Result<Self, Refusal> {
+        match word {
+            "any" => Ok(Self::Any),
+            "sample" => Ok(Self::Sample),
+            other => Err(unknown(format!("update order {other}"))),
+        }
+    }
+}
+
+/// The order a group reduction combines its members' values in (the IR's `GROUP_REDUCE_ORDERS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupOrder {
+    /// The runtime's fixed tree.
+    Tree,
+    /// The order of the samples, one after another.
+    Sample,
+    /// Any order the target chooses.
+    Any,
+}
+
+impl GroupOrder {
+    /// The order the word `word` names.
+    ///
+    /// # Errors
+    /// A word outside the IR's set is refused by name, as `UpdateOrder::read` refuses one.
+    pub fn read(word: &str) -> Result<Self, Refusal> {
+        match word {
+            "tree" => Ok(Self::Tree),
+            "sample" => Ok(Self::Sample),
+            "any" => Ok(Self::Any),
+            other => Err(unknown(format!("group reduce order {other}"))),
+        }
     }
 }

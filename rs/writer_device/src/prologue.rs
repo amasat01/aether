@@ -87,7 +87,7 @@ fn active_prologue(plain: &str, active: &Active) -> String {
         .map_or(unchecked, |(_, sample)| sample.clone());
     // a 32-bit lane set's map word is a 32-bit sample, so `hawk_i` and every index chain off it is
     // one register
-    let narrow = active.lane_set && active.map_bits == MapBits::B32 && active.group == 1;
+    let narrow = active.samples && active.map_bits == MapBits::B32 && active.group == 1;
     let sample = if narrow {
         format!("        const int hawk_i = {sample_expr};")
     } else {

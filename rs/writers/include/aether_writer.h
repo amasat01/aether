@@ -28,7 +28,8 @@ int aw_render(const aw_wing* wing, rx_ctx* ctx, uint32_t walk, const char* unit,
 /* Before the unit exists: the planes of group node `group` for a unit of sinks `sinks` ([node, ...]);
  * {"group": node, "work_arrays": [{node, dtype, lanes}], "hoisted_planes": [{role, name, rank, written}]} */
 int aw_group_planes(rx_ctx* ctx, const char* sinks, size_t sinks_len, uint32_t group, aw_text* out);
-/* `sizes`: [five whole numbers], or no text for the build's own; the C++ exports block of a library set. */
+/* `sizes`: [five whole numbers], or no text for the build's own; the C++ exports block of a library set,
+ * after the include line it needs (the library's layout header). */
 int aw_exports_block(const char* sizes, size_t sizes_len, aw_text* out);
 /* The author-form text of kernel `name` over `n` statement nodes; `companions`: [[correction plane, plane it corrects], ...]
  * or no text. */

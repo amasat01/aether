@@ -112,12 +112,12 @@ fn shifted_clamp_jvp() -> Fixture {
 #[test]
 fn a_shifted_lane_both_derivative_reads_share_brings_the_integer_header() {
     let f = shifted_clamp_jvp();
-    let unit = f.unit.to_json();
+    let (unit, device) = (f.unit.to_json(), f.device_json());
     for (wing, written) in [
         ("host", render_with::<Host>(f.ctx, f.walk, unit.as_bytes())),
         (
             "device",
-            render_with::<Device>(f.ctx, f.walk, unit.as_bytes()),
+            render_with::<Device>(f.ctx, f.walk, device.as_bytes()),
         ),
     ] {
         let text = written.unwrap_or_else(|why| panic!("{wing}: {why}")).text;

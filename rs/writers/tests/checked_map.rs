@@ -16,7 +16,7 @@ use writer_host::Host;
 
 /// A host unit over a caller's 64-bit map in groups of two, range-checked into `lk_fault` under map
 /// slot 3, with a walk of no slots.
-const CHECKED_UNIT: &str = r#"{"v":2,"name":"k","scalar":"Float64","kind":{"guard":"Default","lanes":true,"sink":"Plain"},"form":"Plain","sinks":[],"walk":{"access":"SampleLocal","slots":[]},"active":{"map_binding":"lk_map","count_binding":"lk_count","group":2,"map_bits":"B64","lane_set":false,"fault":{"binding":"lk_fault","map_slot":3}},"planed_scratch":[],"rows":1,"build":{"form":{"lazy_leaf_width":8,"rolled_fold_min":4,"uniform_run":2},"fold_form":"Auto","lanes":{"run_max":8,"tile":[4,64]},"cells_row":0,"blend":true,"warps":1},"machine":{"isa":"Arm64","vector_isa":"neon","exact_libm":true,"routed_pow":false,"caches":{"l1d_bytes":65536,"l2_bytes":4194304,"source":"probe"},"select_weight":{"float64":1.5}},"exports":{"Sizes":[1,2,3,4,5]},"literal_table":false}"#;
+const CHECKED_UNIT: &str = r#"{"v":3,"name":"k","scalar":"Float64","kind":{"guard":"Default","samples":true,"sink":"Plain"},"form":"Plain","sinks":[],"walk":{"access":"SampleLocal","slots":[]},"active":{"map_binding":"lk_map","count_binding":"lk_count","group":2,"map_bits":"B64","samples":false,"fault":{"binding":"lk_fault","map_slot":3}},"planed_scratch":[],"rows":1,"build":{"form":{"lazy_leaf_width":8,"rolled_fold_min":4,"uniform_run":2},"fold_form":"Auto","lanes":{"run_max":8,"tile":[4,64]},"cells_row":0,"blend":true,"warps":1},"machine":{"isa":"Arm64","vector_isa":"neon","exact_libm":true,"routed_pow":false,"caches":{"l1d_bytes":65536,"l2_bytes":4194304},"select_weight":{"float64":1.5}},"exports":{"Sizes":[1,2,3,4,5]},"literal_table":false}"#;
 
 /// The checked unit as the contract reads it.
 fn checked_unit() -> Unit {

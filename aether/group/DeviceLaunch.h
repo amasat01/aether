@@ -853,7 +853,7 @@ V Group::sum(const V& x) const
 
 template<class V>
 AETHER_DEVICEHOST()
-V Group::sum(const V& x, order::Lane) const
+V Group::sum(const V& x, order::Sample) const
 {
     return combine(x, detail::InRankOrder<detail::Add>{});
 }

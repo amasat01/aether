@@ -15,6 +15,7 @@ use aether_contract::types::{Dtype, Exports, Role};
 use aether_writers::door::{
     aw_author_text, aw_exports_block, aw_group_planes, aw_text, aw_text_free,
 };
+use aether_writers::unit::text::UNIT_INCLUDES;
 use aether_writers::unit::{exports, LIBRARY_SIZES};
 use common::{leaf, op, slot};
 use std::ffi::{c_char, CString};
@@ -53,13 +54,16 @@ fn bad(reason: &str) -> (i32, String) {
     )
 }
 
-/// Oracle: the core's own export block for the same sizes, at a host library's array type.
+/// Oracle: the include line the block's text needs (the library's layout header, spelled as the units' prelude spells it), then
+/// the core's own export block for the same sizes, at a host library's array type.
 #[test]
-fn the_exports_block_is_the_core_s_block_for_the_stated_or_the_derived_sizes() {
+fn the_exports_block_states_its_header() {
+    let header = "#include \"plugin/gref_layout.h\"\n";
+    assert!(UNIT_INCLUDES.contains(header));
     let derived = exports(&Exports::Derived, LIBRARY_SIZES).unwrap();
-    assert_eq!(block(""), (0, derived));
+    assert_eq!(block(""), (0, format!("{header}{derived}")));
     let stated = exports(&Exports::Sizes([1, 2, 3, 4, 5]), LIBRARY_SIZES).unwrap();
-    assert_eq!(block("[1,2,3,4,5]"), (0, stated));
+    assert_eq!(block("[1,2,3,4,5]"), (0, format!("{header}{stated}")));
 }
 
 /// Oracle: the header's rule: anything but five whole numbers of at least 0, or no text, is a bad request.

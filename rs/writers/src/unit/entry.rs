@@ -5,10 +5,10 @@ use crate::body::frame::needs::{Need, Needs, Rendered};
 use crate::ir::refused;
 use crate::unit::wing::{BodyWing, WingView};
 use aether_contract::answer::Meta;
-use aether_contract::answer::{CompanionFact, Facts, StepFacts};
+use aether_contract::answer::{CompanionFact, Facts, StepFacts, TeamAnswer};
 use aether_contract::json::Contract;
 use aether_contract::refuse::{fault, unknown, Refusal};
-use aether_contract::types::{Dtype, Form, Unit};
+use aether_contract::types::{Dtype, Form, Role, SinkPolicy, TeamShape, Unit};
 use raptor_door::safe::{self, RxCtxPtr};
 
 /// A written unit: the text, the body inside it, the entry name, the facts (`Meta`) and what the writer decided.
@@ -100,6 +100,21 @@ fn read_unit(json: &str) -> Result<Unit, Refusal> {
     Ok(unit)
 }
 
+/// Drops the thread box of a unit whose text cannot hold one: a compensated sum keeps its correction per sample, and a walk
+/// that reads a terminated flag skips samples a box would run together. Every wing reads the box after this step, so none
+/// sees a box it cannot write.
+fn without_unholdable_box(unit: &mut Unit) {
+    let compensated = !matches!(unit.kind.sink, SinkPolicy::Plain);
+    let terminated = unit
+        .walk
+        .iter()
+        .flat_map(|w| &w.slots)
+        .any(|slot| slot.role == Role::Terminated);
+    if compensated || terminated {
+        unit.thread_box = None;
+    }
+}
+
 /// Reads the request once and takes the unit with its least-squares nodes lowered first, as the old
 /// flow does before it
 /// renders: the walk taken again over the lowered sinks (with the unit's declared slots) and the
@@ -110,6 +125,7 @@ fn read_unit(json: &str) -> Result<Unit, Refusal> {
 /// A refusal when the text is not a unit or its least-squares nodes are not lowered.
 pub fn lowered(ctx: RxCtxPtr, walk: u32, contract_json: &str) -> Result<Prepared, Refusal> {
     let mut unit = read_unit(contract_json)?;
+    without_unholdable_box(&mut unit);
     let unchanged = |walk, unit| Prepared { walk, unit };
     if walk == u32::MAX {
         return Ok(unchanged(walk, unit));
@@ -124,7 +140,18 @@ pub fn lowered(ctx: RxCtxPtr, walk: u32, contract_json: &str) -> Result<Prepared
 }
 
 /// The written unit of what `lowered` read, by the wing `A`.
-pub(crate) fn written<A: BodyWing>(ctx: RxCtxPtr, prepared: Prepared) -> Result<Written, Refusal> {
+pub(crate) fn written<A: BodyWing>(
+    ctx: RxCtxPtr,
+    mut prepared: Prepared,
+) -> Result<Written, Refusal> {
+    let team = A::team(ctx, &prepared.unit)?;
+    if let Some(team) = team {
+        prepared.unit.rows = team.lanes;
+        prepared.unit.team = Some(TeamShape {
+            threads: team.threads,
+            warps: team.warps,
+        });
+    }
     let (body, needs_random, mut needs) = body_of::<A>(ctx, &prepared)?;
     let (functions, function_needs) =
         crate::body::function::definitions(ctx, &prepared.unit, WingView::of::<A>())?;
@@ -138,17 +165,18 @@ pub(crate) fn written<A: BodyWing>(ctx: RxCtxPtr, prepared: Prepared) -> Result<
         functions,
     };
     let mut source = A::render(ctx, walk, &render_input)?;
-    source.facts = facts_of::<A>(ctx, walk, &prepared.unit, &source)?;
+    source.facts = facts_of::<A>(ctx, walk, &prepared.unit, &source, team)?;
     Ok(source)
 }
 
 /// What the writer decided about a rendered unit: the exported symbol (an entry carries its wing's suffix), the row planes
-/// of its sample sums and its companion planes.
+/// of its sample sums and its companion planes, and the team the wing decided for a warp stage.
 fn facts_of<A: BodyWing>(
     ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
     source: &Written,
+    team: Option<TeamAnswer>,
 ) -> Result<Facts, Refusal> {
     let slots = &unit
         .walk
@@ -174,6 +202,7 @@ fn facts_of<A: BodyWing>(
         persist_gate: source.facts.persist_gate.clone(),
         range_gate: source.facts.range_gate.clone(),
         fault_slot: fault_slot(unit),
+        team,
     })
 }
 
@@ -232,7 +261,7 @@ mod tests {
     /// A host unit of no slots, over the active set given as JSON (`null` for none).
     fn unit_over(active: &str) -> Unit {
         Unit::from_json(&format!(
-            r#"{{"v":2,"name":"k","scalar":"Float64","kind":{{"guard":"Default","lanes":true,"sink":"Plain"}},"form":"Plain","sinks":[],"walk":{{"access":"SampleLocal","slots":[]}},"active":{active},"planed_scratch":[],"rows":1,"build":{{"form":{{"lazy_leaf_width":8,"rolled_fold_min":4,"uniform_run":2}},"fold_form":"Auto","lanes":{{"run_max":8,"tile":[4,64]}},"cells_row":0,"blend":true,"warps":1}},"machine":{{"isa":"Arm64","vector_isa":"neon","exact_libm":true,"routed_pow":false,"caches":{{"l1d_bytes":65536,"l2_bytes":4194304,"source":"probe"}},"select_weight":{{"float64":1.5}}}},"exports":{{"Sizes":[1,2,3,4,5]}},"literal_table":false}}"#
+            r#"{{"v":3,"name":"k","scalar":"Float64","kind":{{"guard":"Default","samples":true,"sink":"Plain"}},"form":"Plain","sinks":[],"walk":{{"access":"SampleLocal","slots":[]}},"active":{active},"planed_scratch":[],"rows":1,"build":{{"form":{{"lazy_leaf_width":8,"rolled_fold_min":4,"uniform_run":2}},"fold_form":"Auto","lanes":{{"run_max":8,"tile":[4,64]}},"cells_row":0,"blend":true,"warps":1}},"machine":{{"isa":"Arm64","vector_isa":"neon","exact_libm":true,"routed_pow":false,"caches":{{"l1d_bytes":65536,"l2_bytes":4194304}},"select_weight":{{"float64":1.5}}}},"exports":{{"Sizes":[1,2,3,4,5]}},"literal_table":false}}"#
         ))
         .expect("a unit")
     }
@@ -241,11 +270,11 @@ mod tests {
     #[test]
     fn a_unit_over_a_range_checked_map_states_its_fault_slot_and_any_other_none() {
         let checked = unit_over(
-            r#"{"map_binding":"lk_map","count_binding":"lk_count","group":2,"map_bits":"B64","lane_set":false,"fault":{"binding":"lk_fault","map_slot":3}}"#,
+            r#"{"map_binding":"lk_map","count_binding":"lk_count","group":2,"map_bits":"B64","samples":false,"fault":{"binding":"lk_fault","map_slot":3}}"#,
         );
         assert_eq!(fault_slot(&checked), Some(3));
         let unchecked = unit_over(
-            r#"{"map_binding":"lk_map","count_binding":"lk_count","group":2,"map_bits":"B64","lane_set":false}"#,
+            r#"{"map_binding":"lk_map","count_binding":"lk_count","group":2,"map_bits":"B64","samples":false}"#,
         );
         assert_eq!(fault_slot(&unchecked), None);
         assert_eq!(fault_slot(&unit_over("null")), None);
@@ -254,7 +283,7 @@ mod tests {
     /// A unit whose walk has one plane slot `w` of the wire dtype `dtype`.
     fn slot_of(dtype: &str) -> String {
         format!(
-            r#"{{"v":2,"name":"k","scalar":"Float64","kind":{{"guard":"Default","lanes":true,"sink":"Plain"}},"form":"Plain","sinks":[],"walk":{{"access":"SampleLocal","slots":[{{"role":"PlaneOut","name":"w","dtype":"{dtype}","shape":[],"index":0,"axes":null,"zeroed":false}}]}},"planed_scratch":[],"rows":1,"build":{{"form":{{"lazy_leaf_width":8,"rolled_fold_min":4,"uniform_run":2}},"fold_form":"Auto","lanes":{{"run_max":8,"tile":[4,64]}},"cells_row":0,"blend":true,"warps":1}},"machine":{{"isa":"Arm64","vector_isa":"neon","exact_libm":true,"routed_pow":false,"caches":{{"l1d_bytes":65536,"l2_bytes":4194304,"source":"probe"}},"select_weight":{{"float64":1.5}}}},"exports":{{"Sizes":[1,2,3,4,5]}},"literal_table":false}}"#
+            r#"{{"v":3,"name":"k","scalar":"Float64","kind":{{"guard":"Default","samples":true,"sink":"Plain"}},"form":"Plain","sinks":[],"walk":{{"access":"SampleLocal","slots":[{{"role":"PlaneOut","name":"w","dtype":"{dtype}","shape":[],"index":0,"axes":null,"zeroed":false}}]}},"planed_scratch":[],"rows":1,"build":{{"form":{{"lazy_leaf_width":8,"rolled_fold_min":4,"uniform_run":2}},"fold_form":"Auto","lanes":{{"run_max":8,"tile":[4,64]}},"cells_row":0,"blend":true,"warps":1}},"machine":{{"isa":"Arm64","vector_isa":"neon","exact_libm":true,"routed_pow":false,"caches":{{"l1d_bytes":65536,"l2_bytes":4194304}},"select_weight":{{"float64":1.5}}}},"exports":{{"Sizes":[1,2,3,4,5]}},"literal_table":false}}"#
         )
     }
 

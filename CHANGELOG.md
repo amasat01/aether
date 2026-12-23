@@ -9,6 +9,7 @@ This section covers what changes from 0.7.3. aether is no longer a Python packag
 ### Breaking
 
 - **`pip install aether-dsc` and `import aether` are gone.** No wheel is published for this release; Python users use hawk. The removed parts are listed under Removed.
+- **A group sum in sample order is `g.sum(x, aether::order::sample)`.** The former tag, `lane` in `aether::order`, is retired: a sum given it does not compile, and the error names `aether::order::sample`. The words a raised kernel records for the order of a group sum and of an ordered scatter are `sample`, and the unit record's member for an index set of samples is `samples` (contract version 3); a unit stating `lanes` is refused naming it.
 - **The host Fourier transforms take their loop from the caller.** `aether::fft::c2c`, `r2c` and `c2r` no longer take a thread count and no longer use OpenMP: the last argument is a loop that runs the independent chunks (`aether::fft::SerialLoop`, the default, runs them in order on the calling thread). Results are bit-identical for any loop. A caller that wants threads passes its own pool.
 
 ### Added

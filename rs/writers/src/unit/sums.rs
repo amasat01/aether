@@ -315,7 +315,7 @@ mod tests {
             count_binding: "count".into(),
             group,
             map_bits: aether_contract::types::MapBits::B32,
-            lane_set: true,
+            samples: true,
             fault: None,
         };
         let refusal = refuse_grouped_sum("k", Some(&set(4)));

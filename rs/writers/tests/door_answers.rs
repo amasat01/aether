@@ -71,7 +71,8 @@ fn the_facts_of_a_unit_each_wing_renders_read_back_are_the_wing_s_own_render() {
             op(c, "exp", real, &[x])
         },
     );
-    let unit = f.unit.to_json();
+    // selects written as branches, which every wing writes: the facts do not depend on the setting
+    let unit = f.device_json();
     for (name, wing) in wings() {
         // SAFETY: an all-null record is what the door fills.
         let mut out: aw_written = unsafe { std::mem::zeroed() };

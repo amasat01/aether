@@ -36,7 +36,7 @@ extern "C" {
 /// A unit as the contract writes it, of the scalar given (`Float64`, `Float32`).
 pub fn unit_json(scalar: &str) -> String {
     format!(
-        r#"{{"v":2,"name":"k","scalar":"{scalar}","kind":{{"guard":{{"Masks":[]}},"lanes":false,"sink":"Plain"}},"form":"Plain","sinks":[],"segment":null,"thread_box":null,"planed_scratch":[],"rows":1,"team":null,"build":{{"form":{{"lazy_leaf_width":8,"rolled_fold_min":4,"uniform_run":2}},"fold_form":"Auto","lanes":{{"run_max":8,"tile":[4,64]}},"cells_row":0,"blend":true,"warps":1}},"machine":{{"isa":"Arm64","vector_isa":"neon","exact_libm":true,"routed_pow":false,"caches":{{"l1d_bytes":65536,"l2_bytes":4194304,"source":"probe"}},"select_weight":{{"float64":1.5}}}},"exports":{{"Sizes":[1,2,3,4,5]}},"literal_table":false}}"#
+        r#"{{"v":3,"name":"k","scalar":"{scalar}","kind":{{"guard":{{"Masks":[]}},"samples":false,"sink":"Plain"}},"form":"Plain","sinks":[],"segment":null,"thread_box":null,"planed_scratch":[],"rows":1,"team":null,"build":{{"form":{{"lazy_leaf_width":8,"rolled_fold_min":4,"uniform_run":2}},"fold_form":"Auto","lanes":{{"run_max":8,"tile":[4,64]}},"cells_row":0,"blend":true,"warps":1}},"machine":{{"isa":"Arm64","vector_isa":"neon","exact_libm":true,"routed_pow":false,"caches":{{"l1d_bytes":65536,"l2_bytes":4194304}},"select_weight":{{"float64":1.5}}}},"exports":{{"Sizes":[1,2,3,4,5]}},"literal_table":false}}"#
     )
 }
 
@@ -104,6 +104,17 @@ pub struct Fixture {
     pub walk: u32,
     /// The unit written over the walk, for the host.
     pub unit: Unit,
+}
+
+impl Fixture {
+    /// The unit as the device writer reads it: the same unit with selects written as branches, the only form the device writes.
+    /// Not every test binary that shares this module renders for the device.
+    #[allow(dead_code)]
+    pub fn device_json(&self) -> String {
+        let mut unit = self.unit.clone();
+        unit.build.blend = false;
+        unit.to_json()
+    }
 }
 
 impl Drop for Fixture {

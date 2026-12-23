@@ -251,7 +251,7 @@ struct Combines {
         g.barrier();
         const bool good = zeroAtFirst
             && again.at(g.rank() + 1, aether::edge::wrap) == g.rank() + 1
-            && g.sum(own) == total && g.sum(own, aether::order::lane) == total
+            && g.sum(own) == total && g.sum(own, aether::order::sample) == total
             && g.min(own) == first && g.max(own) == first + n - 1
             && g.any(g.rank() == g.size() - 1) && !g.any(g.rank() < 0)
             && g.all(g.rank() >= 0) && !g.all(g.rank() > 0 || g.size() == 0);

@@ -227,7 +227,7 @@ fn a_choice_on_a_choice_of_truth_values_computes_the_program_in_the_c_text() {
 #[test]
 fn every_choice_of_each_written_text_stands_in_a_group_of_its_own() {
     let f = unit();
-    let device = render_with::<Device>(f.ctx, f.walk, f.unit.to_json().as_bytes()).unwrap();
+    let device = render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes()).unwrap();
     let host = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes()).unwrap();
     let c = writer_c::c::write(f.ctx, f.walk, &f.unit)
         .unwrap_or_else(|why| panic!("c: {}", why.reason));

@@ -3,6 +3,7 @@
 //! group's body from these.
 use crate::body::scratch::{place_of, Place};
 use crate::ir::refused;
+use crate::kind::GroupOrder;
 use crate::spell::group::{
     reduce_bind, reduce_fold, scan_lines, Association, KEY_ORDER, KEY_STARTS, TREE_LANES,
 };
@@ -707,22 +708,23 @@ fn combines_of(
             crate::body::ty_of(ctx, node)?.dtype,
         );
         let tree_holds = bound <= TREE_LANES || !matches!(dtype.as_str(), "f64" | "f32");
-        let order = if scan {
-            String::new()
+        // a scan has no order: it runs through the members in rank order
+        let association = if scan {
+            Association::Tree
         } else {
-            safe::text_field(ctx, node, "order").map_err(refused)?
-        };
-        let association = match (scan, order.as_str()) {
-            (false, "lane") => Association::Lane,
-            (false, "any") if !tree_holds => Association::Lane,
-            (false, "tree") if op == "sum" && !tree_holds => {
-                return Err(unwritten(
-                    wing,
-                    unit,
-                    &format!("a group sum in the tree order over more than {TREE_LANES} lanes"),
-                ))
+            match GroupOrder::read(&safe::text_field(ctx, node, "order").map_err(refused)?)? {
+                GroupOrder::Sample => Association::Lane,
+                GroupOrder::Any if tree_holds => Association::Tree,
+                GroupOrder::Any => Association::Lane,
+                GroupOrder::Tree if op == "sum" && !tree_holds => {
+                    return Err(unwritten(
+                        wing,
+                        unit,
+                        &format!("a group sum in the tree order over more than {TREE_LANES} lanes"),
+                    ))
+                }
+                GroupOrder::Tree => Association::Tree,
             }
-            _ => Association::Tree,
         };
         let exclusive = scan
             && !safe::field_flag(ctx, node, "inclusive")

@@ -26,11 +26,12 @@ fn facts(wing: *const aw_wing) -> (i32, String) {
 
 /// Oracle: the properties of each wing, written by hand from the specification's record (name, the meta JSON's target word,
 /// one sample per thread, the emulated precision written, the emulation's four facts: an 8-byte cell, a 16-byte partial that
-/// carries its compensation, sums on the ordered route; warp form, a loadable module per unit), then the include lines its
-/// units start with: the C++ wings the core's common includes, the C wing the C library's three headers.
+/// carries its compensation, sums on the ordered route; warp form, a loadable module per unit), then the box cap (the host and
+/// the device wing write a thread box of up to 16 lanes per thread, the C wing writes none), then the include lines its units
+/// start with: the C++ wings the core's common includes, the C wing the C library's three headers.
 #[test]
 fn each_wing_states_its_facts() {
-    let row = |name: &str, word: &str, device: bool| {
+    let row = |name: &str, word: &str, device: bool, box_lanes_max: i64| {
         let includes = if name == "c" {
             "#include <math.h>\n#include <stddef.h>\n#include <stdint.h>\n".to_string()
         } else {
@@ -38,20 +39,20 @@ fn each_wing_states_its_facts() {
         };
         let includes = aether_contract::json::Json::Str(includes).to_text();
         format!(
-            r#"{{"name":"{name}","meta_word":"{word}","sample_per_thread":{device},"writes_emulated":{device},"cell_bytes":8,"partial_bytes":16,"partial_compensated":true,"sums_ordered":true,"writes_warp_form":{device},"unit_image":{device},"unit_includes":{includes}}}"#
+            r#"{{"name":"{name}","meta_word":"{word}","sample_per_thread":{device},"writes_emulated":{device},"cell_bytes":8,"partial_bytes":16,"partial_compensated":true,"sums_ordered":true,"writes_warp_form":{device},"box_lanes_max":{box_lanes_max},"unit_image":{device},"unit_includes":{includes}}}"#
         )
     };
     assert_eq!(
         facts(writer_host::door::aw_wing_host()),
-        (0, row("host", "host", false))
+        (0, row("host", "host", false, 16))
     );
     assert_eq!(
         facts(writer_device::door::aw_wing_device()),
-        (0, row("device", "cuda", true))
+        (0, row("device", "cuda", true, 16))
     );
     assert_eq!(
         facts(writer_c::door::aw_wing_c()),
-        (0, row("c", "host", false))
+        (0, row("c", "host", false, 0))
     );
 }
 

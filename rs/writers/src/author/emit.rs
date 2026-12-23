@@ -5,7 +5,7 @@ use super::graph::Graph;
 use super::params::{scalar_type, Form, Params};
 use super::sample;
 use crate::ir::refused;
-use crate::kind::OpKind;
+use crate::kind::{GroupOrder, OpKind};
 use crate::spell::nesting::{nesting, MAX_NESTING};
 use crate::spell::real_literal;
 use crate::spell::vocabulary::{author_row, Spelling, ValueClass};
@@ -118,7 +118,7 @@ impl<'g> Emitter<'g> {
         if let Some(name) = &self.sample_index {
             return name.clone();
         }
-        let wanted = ["i", "sample", "lane"]
+        let wanted = ["i", "sample", "s"]
             .into_iter()
             .find(|n| !self.taken.contains(*n))
             .unwrap_or("sample");
@@ -879,15 +879,16 @@ impl<'g> Emitter<'g> {
         let (op, order) = (self.g.text(node, "op")?, self.g.text(node, "order")?);
         let operand = self.expr(self.g.operands(node)?[0])?;
         let group = self.group_name()?;
-        match (op.as_str(), order.as_str()) {
-            ("sum", "lane") => Ok(format!(
-                "{group}.sum({}, aether::order::lane)",
+        match (op.as_str(), GroupOrder::read(&order)?) {
+            ("sum", GroupOrder::Sample) => Ok(format!(
+                "{group}.sum({}, aether::order::sample)",
                 unparen(&operand)
             )),
-            ("sum" | "min" | "max" | "any" | "all", "tree") => {
+            ("sum" | "min" | "max" | "any" | "all", GroupOrder::Tree) => {
                 Ok(format!("{group}.{op}({})", unparen(&operand)))
             }
-            _ => Err(self
+            // the author library spells no other pair: a reduction in any order, and an ordered one other than the sum
+            (_, GroupOrder::Sample | GroupOrder::Tree | GroupOrder::Any) => Err(self
                 .g
                 .refuse(format!("the group reduction {op} in {order} order"))),
         }

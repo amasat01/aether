@@ -19,7 +19,7 @@ pub const DEFAULT_CELLS_ROW: i64 = 0;
 
 /// The version of the typed contract: carried in the JSON as `"v"` and checked when the library is
 /// opened. It moves whenever a field or a member is added, removed or renamed.
-pub const CONTRACT_VERSION: u32 = 2;
+pub const CONTRACT_VERSION: u32 = 3;
 
 /// The scalar type of the unit's values: what `Real` is spelled as in the emitted code.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -154,8 +154,8 @@ pub enum SinkPolicy {
 pub struct Kind {
     /// The masks that skip a lane.
     pub guard: Guard,
-    /// Whether the unit runs over an index set of lanes.
-    pub lanes: bool,
+    /// Whether the unit runs over an index set of samples.
+    pub samples: bool,
     /// How accumulating outputs are committed.
     pub sink: SinkPolicy,
 }
@@ -180,8 +180,8 @@ pub struct Active {
     pub group: i64,
     /// The word size of the map.
     pub map_bits: MapBits,
-    /// Whether the active lanes form a lane set, which lets integers narrow to 32 bits.
-    pub lane_set: bool,
+    /// Whether the active samples form an index set, which lets integers narrow to 32 bits.
+    pub samples: bool,
     /// The fault binding of a map the caller binds: each map word is range-checked against the
     /// samples, and a word outside them is claimed in the fault plane and its lane skipped. None
     /// for a map the runtime builds, which it fills only with live samples.
@@ -427,6 +427,8 @@ pub struct WideCard {
     pub slice_min: Option<i64>,
     /// Whether the build forces a wide setting.
     pub forced: bool,
+    /// The bytes of shared tile a block of the warp form may use for its staged outputs; none when the build states none.
+    pub tile_bytes: Option<i64>,
 }
 
 /// The build's settings and the numbers of the target it writes for.
@@ -472,8 +474,6 @@ pub struct Caches {
     pub l1d_bytes: i64,
     /// The second-level cache, in bytes.
     pub l2_bytes: i64,
-    /// Where the sizes came from, for the comment the emitted code carries.
-    pub source: String,
 }
 
 /// What one add written as selects costs against an indexed access, per scalar type.

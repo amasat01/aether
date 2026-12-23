@@ -8,13 +8,14 @@ use raptor_ir as _;
 #[cfg(test)]
 use raptor_wings as _;
 
+pub mod audit;
 pub mod c;
 pub mod door;
 
 use aether_contract::answer::Facts;
 use aether_contract::answer::Meta;
 use aether_contract::json::Json;
-use aether_contract::refuse::{unknown, Refusal};
+use aether_contract::refuse::{nib, unknown, Refusal};
 use aether_contract::wing::WingFacts;
 use aether_writers::unit::entry::{lowered, mix_planes, Written};
 use aether_writers::unit::wing::Wing;
@@ -34,6 +35,7 @@ impl Wing for C {
         writes_emulated: false,
         emulated: aether_contract::wing::EMULATED,
         writes_warp_form: false,
+        box_lanes_max: 0,
         unit_image: false,
         unit_includes: Cow::Borrowed(c::UNIT_INCLUDES),
     };
@@ -49,6 +51,10 @@ pub fn render(ctx: RxCtxPtr, walk: u32, unit: &[u8]) -> Result<Written, Refusal>
     let prepared = lowered(ctx, walk, text)?;
     let written = c::write(ctx, prepared.walk, &prepared.unit)?;
     let name = prepared.unit.name.clone();
+    let hits = audit::audit(&written.source, &written.header, &name);
+    if !hits.is_empty() {
+        return Err(nib(hits.join("\n")));
+    }
     let document = Json::Obj(vec![
         ("c".into(), Json::Str(written.source.clone())),
         ("h".into(), Json::Str(written.header)),
@@ -190,6 +196,47 @@ fn c_report_json(report: &CReport) -> Json {
         ("helpers".into(), Json::Arr(vec![])),
         ("core".into(), Json::Arr(vec![])),
         ("core_version".into(), text(c::GENERATOR)),
+        ("deviations".into(), deviations(&report.equality_sites)),
         ("unsupported_checked".into(), words(&c::REFUSED)),
+        // the writer ran the audit on its own text and refused a hit, so a text that is answered has none
+        (
+            "audit".into(),
+            Json::Obj(vec![("hits".into(), Json::Arr(vec![]))]),
+        ),
     ])
+}
+
+/// The rules of the checker the text cannot satisfy, as `(rule, category, reason)`.
+const DEVIATIONS: [(&str, &str, &str); 3] = [
+    ("misra-c2012-8.7", "advisory", "the entry function and its args struct are the unit's exported API, referenced from the consumer's translation unit, so a single-unit analysis cannot see the reference"),
+    ("misra-c2012-9.3", "required", "the emitted C contains no brace initialiser; the audit's audit.init rule refuses any `= {` in the source, so the checker's partial-initialiser report has nothing to apply to"),
+    ("misra-c2012-2.3", "advisory", "the HAWK_EMBEDDED_TYPES block is the same text in every header of a build, so a unit that reads no integer still declares hawk_int_t for the units beside it"),
+];
+
+/// The deviations of the text from the checker's rules: the three standing ones, and one more naming the walk positions when
+/// the kernel compares reals for exact equality (`sites` is not empty).
+fn deviations(sites: &[i64]) -> Json {
+    let word = |t: &str| Json::Str(t.into());
+    let mut rows: Vec<Json> = DEVIATIONS
+        .iter()
+        .map(|(rule, category, reason)| {
+            Json::Obj(vec![
+                ("rule".into(), word(rule)),
+                ("category".into(), word(category)),
+                ("reason".into(), word(reason)),
+            ])
+        })
+        .collect();
+    if !sites.is_empty() {
+        rows.push(Json::Obj(vec![
+            ("rule".into(), word("float-equality")),
+            ("category".into(), word("note")),
+            (
+                "sites".into(),
+                Json::Arr(sites.iter().map(|n| Json::Num(n.to_string())).collect()),
+            ),
+            ("reason".into(), word("the kernel compares reals for exact equality at these walk positions as its author wrote it; the C keeps the comparison and records each site for review")),
+        ]));
+    }
+    Json::Arr(rows)
 }

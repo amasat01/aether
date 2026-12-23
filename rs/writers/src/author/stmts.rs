@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use super::emit::{unparen, Emitter};
 use super::params::Form;
-use crate::kind::OpKind;
+use crate::kind::{OpKind, UpdateOrder};
 use aether_contract::refuse::{fault, Refusal};
 use raptor_door::safe::{self, Scalar};
 
@@ -15,10 +15,10 @@ fn indented(lines: Vec<String>) -> Vec<String> {
 }
 
 /// Whether an add with this summation and order has a scatter spelling, which can carry an edge rule.
-fn scatters(summation: &str, order: &str) -> bool {
+fn scatters(summation: &str, order: UpdateOrder) -> bool {
     matches!(
         (summation, order),
-        ("compensated", "any") | ("auto", "lane") | ("auto", "any")
+        ("compensated", UpdateOrder::Any) | ("auto", UpdateOrder::Sample | UpdateOrder::Any)
     )
 }
 
@@ -251,7 +251,8 @@ impl Emitter<'_> {
     fn update_text(&mut self, node: u32) -> Result<String, Refusal> {
         let name = self.g.text(node, "name")?;
         let (op, summation) = (self.g.text(node, "op")?, self.g.text(node, "summation")?);
-        let order = self.g.text(node, "order")?;
+        let word = self.g.text(node, "order")?;
+        let order = UpdateOrder::read(&word)?;
         let returns_old = safe::field_flag(self.g.ctx, node, "returns_old")
             .map_err(refused)?
             .unwrap_or(false);
@@ -259,7 +260,7 @@ impl Emitter<'_> {
         let unusual = self.g.text(node, "conflict")? != "unique"
             || safe::field_scalar(self.g.ctx, node, "reduced").map_err(refused)? != Scalar::Absent
             || (edge != "unchecked"
-                && !(op == "add" && !returns_old && scatters(&summation, &order)));
+                && !(op == "add" && !returns_old && scatters(&summation, order)));
         if unusual {
             return Err(self.g.refuse(format!(
                 "the update of {name} with a conflict, edge or reduction rule"
@@ -285,10 +286,10 @@ impl Emitter<'_> {
         let slot = format!("{name}({place})");
         let atomic = |function: &str| format!("aether::accum::atomic::{function}({slot}, ");
         Ok(
-            match (op.as_str(), summation.as_str(), order.as_str(), returns_old) {
-                ("store", "auto", "any", false) => format!("{slot} = {}", texts[0]),
-                ("add", "plain", "any", false) => format!("{slot} += {}", texts[0]),
-                ("add", "compensated", "any", false) => {
+            match (op.as_str(), summation.as_str(), order, returns_old) {
+                ("store", "auto", UpdateOrder::Any, false) => format!("{slot} = {}", texts[0]),
+                ("add", "plain", UpdateOrder::Any, false) => format!("{slot} += {}", texts[0]),
+                ("add", "compensated", UpdateOrder::Any, false) => {
                     self.includes.insert("aether/accum/Scatter.h");
                     format!(
                         "{} += {}",
@@ -296,7 +297,7 @@ impl Emitter<'_> {
                         texts[0]
                     )
                 }
-                ("add", "auto", "lane", false) => {
+                ("add", "auto", UpdateOrder::Sample, false) => {
                     self.includes.insert("aether/accum/Scatter.h");
                     let contract = Some("ordered");
                     format!(
@@ -305,7 +306,7 @@ impl Emitter<'_> {
                         texts[0]
                     )
                 }
-                ("add", "auto", "any", false) => {
+                ("add", "auto", UpdateOrder::Any, false) => {
                     self.includes.insert("aether/accum/Scatter.h");
                     let contract = Some("automatic");
                     format!(
@@ -314,28 +315,40 @@ impl Emitter<'_> {
                         texts[0]
                     )
                 }
-                ("min" | "max", "auto", "lane", false) => {
+                ("min" | "max", "auto", UpdateOrder::Sample, false) => {
                     self.includes.insert("aether/accum/Scatter.h");
                     let element = scatter_slot(&name, Some("ordered"), &place, &edge);
                     format!("{element}.{op}({})", texts[0])
                 }
-                ("add", "plain", "any", true) => self.atomic_call(&atomic("fetchAddAt"), &texts),
-                ("min", "auto", "any", false) => self.atomic_call(&atomic("minAt"), &texts),
-                ("max", "auto", "any", false) => self.atomic_call(&atomic("maxAt"), &texts),
-                ("and", "auto", "any", false) => self.atomic_call(&atomic("andAt"), &texts),
-                ("or", "auto", "any", false) => self.atomic_call(&atomic("orAt"), &texts),
-                ("xor", "auto", "any", false) => self.atomic_call(&atomic("xorAt"), &texts),
-                ("exchange", "auto", "any", true) => {
+                ("add", "plain", UpdateOrder::Any, true) => {
+                    self.atomic_call(&atomic("fetchAddAt"), &texts)
+                }
+                ("min", "auto", UpdateOrder::Any, false) => {
+                    self.atomic_call(&atomic("minAt"), &texts)
+                }
+                ("max", "auto", UpdateOrder::Any, false) => {
+                    self.atomic_call(&atomic("maxAt"), &texts)
+                }
+                ("and", "auto", UpdateOrder::Any, false) => {
+                    self.atomic_call(&atomic("andAt"), &texts)
+                }
+                ("or", "auto", UpdateOrder::Any, false) => {
+                    self.atomic_call(&atomic("orAt"), &texts)
+                }
+                ("xor", "auto", UpdateOrder::Any, false) => {
+                    self.atomic_call(&atomic("xorAt"), &texts)
+                }
+                ("exchange", "auto", UpdateOrder::Any, true) => {
                     self.atomic_call(&atomic("exchangeAt"), &texts)
                 }
-                ("compare_exchange", "auto", "any", true) => {
+                ("compare_exchange", "auto", UpdateOrder::Any, true) => {
                     // the library records the desired value first and the expected value second
                     let swapped = [texts[1].clone(), texts[0].clone()];
                     self.atomic_call(&atomic("compareExchangeAt"), &swapped)
                 }
                 _ => {
                     return Err(self.g.refuse(format!(
-                        "the update {op} of {name} ({summation} sums, {order} order)"
+                        "the update {op} of {name} ({summation} sums, {word} order)"
                     )))
                 }
             },

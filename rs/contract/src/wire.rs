@@ -78,6 +78,7 @@ macro_rules! record {
             }
             fn read(j: &Json, _key: &str) -> Result<$ty, Refusal> {
                 let mut f = fields(j, $scope)?;
+                f.only(&[$(stringify!($field)),*])?;
                 let value = $ty::get_fields(&mut f)?;
                 f.done()?;
                 Ok(value)
@@ -241,9 +242,9 @@ record!(
 );
 record!(TracedBody, "traced function body", [walk, sink, slots]);
 record!(Walk, "walk", [access, finish, slots]);
-record!(Kind, "kind", [guard, lanes, sink]);
+record!(Kind, "kind", [guard, samples, sink]);
 #[rustfmt::skip]
-record!(Active, "active", [map_binding, count_binding, group, map_bits, lane_set, fault]);
+record!(Active, "active", [map_binding, count_binding, group, map_bits, samples, fault]);
 record!(MapFault, "map fault", [binding, map_slot]);
 record!(KeyAxis, "key axis", [extent, stride, kept]);
 record!(Step, "step", [op, n, k, m, max_chunks, planes, key_axes]);
@@ -256,11 +257,15 @@ record!(FormSettings, "form settings", [lazy_leaf_width, rolled_fold_min, lean_w
 record!(LaneSettings, "lane settings", [run_max, block_run, tile]);
 #[rustfmt::skip]
 record!(FoldLimits, "fold limits", [k_max, regs_base, regs_column, residency_regs]);
-record!(WideCard, "wide card", [row_scalars, slice_min, forced]);
+record!(
+    WideCard,
+    "wide card",
+    [row_scalars, slice_min, forced, tile_bytes]
+);
 #[rustfmt::skip]
 record!(Build, "build", [form, fold_form, lanes, linalg_max_dim, cells_row, blend, warps,
     launch_bounds, fold_k, fold_limits, wide_card]);
-record!(Caches, "caches", [l1d_bytes, l2_bytes, source]);
+record!(Caches, "caches", [l1d_bytes, l2_bytes]);
 #[rustfmt::skip]
 #[rustfmt::skip]
 record!(Machine, "machine", [isa, vector_isa, exact_libm, routed_pow, caches, select_weight]);
@@ -566,6 +571,18 @@ impl<'a> Fields<'a> {
         self.opt(key)
             .ok_or_else(|| unknown(format!("contract key {key} missing in {scope}")))
     }
+    /// Refuses, by name, a key that is not one of `members`: a member this record does not hold is named before a member it
+    /// misses, so a renamed member is refused by its old word.
+    pub(crate) fn only(&self, members: &[&str]) -> Result<(), Refusal> {
+        match self
+            .items
+            .iter()
+            .find(|(k, _)| !members.contains(&k.as_str()))
+        {
+            Some((k, _)) => Err(unknown(format!("contract key {k}"))),
+            None => Ok(()),
+        }
+    }
     /// Refuses a key that was not asked for.
     pub(crate) fn done(self) -> Result<(), Refusal> {
         match self
@@ -601,7 +618,7 @@ mod tests {
             scalar: Scalar::Float32,
             kind: Kind {
                 guard: Guard::Masks(vec!["a".into()]),
-                lanes: true,
+                samples: true,
                 sink: SinkPolicy::Plain,
             },
             form,
@@ -653,7 +670,6 @@ mod tests {
                 caches: Some(Caches {
                     l1d_bytes: 65536,
                     l2_bytes: 4_194_304,
-                    source: "probe".into(),
                 }),
                 select_weight: SelectWeight {
                     float64: Some(1.5),
@@ -752,6 +768,35 @@ mod tests {
         assert_eq!(
             Unit::from_json(&missing),
             Err(unknown("contract key rows missing in unit"))
+        );
+    }
+
+    /// Oracle: the member's word: an index set of samples is the member `samples` of the kind; the old word `lanes` is refused
+    /// by name, at this version as at any.
+    #[test]
+    fn the_index_set_is_the_member_samples_and_the_old_word_lanes_is_refused_by_name() {
+        let good = unit(Form::Plain, None).to_json();
+        assert!(good.contains("\"samples\":true"), "{good}");
+        assert!(Unit::from_json(&good).is_ok());
+        let old = good.replacen("\"samples\":true", "\"lanes\":true", 1);
+        assert_eq!(Unit::from_json(&old), Err(unknown("contract key lanes")));
+    }
+
+    /// Oracle: the caches are two sizes; the retired member `source`, which no writer read, is refused by name.
+    #[test]
+    fn a_unit_stating_cache_source_is_refused() {
+        let good = unit(Form::Plain, None).to_json();
+        assert!(!good.contains("\"source\""), "{good}");
+        assert!(Unit::from_json(&good).is_ok());
+        let stated = good.replacen(
+            "\"l2_bytes\":4194304",
+            "\"l2_bytes\":4194304,\"source\":\"probe\"",
+            1,
+        );
+        assert_ne!(stated, good, "the caches are in the unit");
+        assert_eq!(
+            Unit::from_json(&stated),
+            Err(unknown("contract key source"))
         );
     }
 

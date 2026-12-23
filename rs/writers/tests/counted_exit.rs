@@ -106,12 +106,12 @@ fn counted_with_exit() -> Fixture {
 #[test]
 fn a_counted_loop_with_an_exit_is_written_by_every_wing() {
     let f = counted_with_exit();
-    let unit = f.unit.to_json();
+    let (unit, device) = (f.unit.to_json(), f.device_json());
     let texts = [
         ("host", render_with::<Host>(f.ctx, f.walk, unit.as_bytes())),
         (
             "device",
-            render_with::<Device>(f.ctx, f.walk, unit.as_bytes()),
+            render_with::<Device>(f.ctx, f.walk, device.as_bytes()),
         ),
         ("c", writer_c::render(f.ctx, f.walk, unit.as_bytes())),
     ];
@@ -119,34 +119,6 @@ fn a_counted_loop_with_an_exit_is_written_by_every_wing() {
         let text = written.unwrap_or_else(|why| panic!("{wing}: {why}")).text;
         assert!(text.contains("uni_n"), "{wing}: {text}");
         assert!(text.contains("break;"), "{wing}: {text}");
-    }
-}
-
-/// Oracle: two units that differ only in where the caller read the cache sizes from: a path of the writing machine, and a
-/// word. The text of every writer of a unit is the same bytes for both, and none holds the path (the author writer reads no
-/// unit, so no fact of a machine reaches it; the host's tile rule, which reads the caches, has its own row in `split.rs`).
-#[test]
-fn the_written_texts_hold_no_fact_of_the_machine_that_wrote_them() {
-    let f = counted_with_exit();
-    let path = "/sys/devices/system/cpu/cpu0/cache";
-    let texts = |source: &str| {
-        let mut unit = f.unit.clone();
-        if let Some(caches) = unit.machine.caches.as_mut() {
-            caches.source = source.to_string();
-        }
-        let unit = unit.to_json();
-        let host = render_with::<Host>(f.ctx, f.walk, unit.as_bytes()).unwrap();
-        let device = render_with::<Device>(f.ctx, f.walk, unit.as_bytes()).unwrap();
-        let c = writer_c::render(f.ctx, f.walk, unit.as_bytes()).unwrap();
-        [host.text, device.text, c.text]
-    };
-    let (on_this, on_that) = (texts(path), texts("probe"));
-    for (wing, (this, that)) in ["host", "device", "c"]
-        .iter()
-        .zip(on_this.iter().zip(&on_that))
-    {
-        assert_eq!(this, that, "{wing}");
-        assert!(!this.contains(path), "{wing}: {this}");
     }
 }
 

@@ -21,6 +21,7 @@ pub mod staged;
 pub mod sums;
 pub mod text;
 
+use aether_contract::answer::TeamAnswer;
 use aether_contract::refuse::Refusal;
 use aether_contract::types::Unit;
 use aether_contract::wing::WingFacts;
@@ -41,6 +42,7 @@ impl Wing for Device {
         writes_emulated: true,
         emulated: aether_contract::wing::EMULATED,
         writes_warp_form: true,
+        box_lanes_max: 16,
         unit_image: true,
         unit_includes: Cow::Borrowed(aether_writers::unit::text::UNIT_INCLUDES),
     };
@@ -59,6 +61,9 @@ impl BodyWing for Device {
     }
     fn render(ctx: RxCtxPtr, walk: u32, input: &Render) -> Result<Written, Refusal> {
         render::render(ctx, walk, input)
+    }
+    fn team(ctx: RxCtxPtr, unit: &Unit) -> Result<Option<TeamAnswer>, Refusal> {
+        staged::team(ctx, unit)
     }
     fn symbol(entry: &str) -> String {
         entry_symbol(entry)

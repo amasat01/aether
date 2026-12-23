@@ -1429,9 +1429,9 @@ int main() {{
     /// A host unit over the caller's 32-bit map of `checked_set`, as the contract reads it: the
     /// keyed stage below takes its target and scalar from it.
     fn keyed_unit() -> aether_contract::types::Unit {
-        let active = r#"{"map_binding":"lk_map","count_binding":"lk_count","group":1,"map_bits":"B32","lane_set":true,"fault":{"binding":"lk_fault","map_slot":5}}"#;
+        let active = r#"{"map_binding":"lk_map","count_binding":"lk_count","group":1,"map_bits":"B32","samples":true,"fault":{"binding":"lk_fault","map_slot":5}}"#;
         let text = format!(
-            r#"{{"v":2,"name":"k","scalar":"Float64","kind":{{"guard":"Default","lanes":true,"sink":"Plain"}},"form":"Plain","sinks":[],"walk":{{"access":"SampleLocal","slots":[]}},"active":{active},"planed_scratch":[],"rows":1,"build":{{"form":{{"lazy_leaf_width":8,"rolled_fold_min":4,"uniform_run":2}},"fold_form":"Auto","lanes":{{"run_max":8,"tile":[4,64]}},"cells_row":0,"blend":true,"warps":1}},"machine":{{"isa":"Arm64","vector_isa":"neon","exact_libm":true,"routed_pow":false,"caches":{{"l1d_bytes":65536,"l2_bytes":4194304,"source":"probe"}},"select_weight":{{"float64":1.5}}}},"exports":{{"Sizes":[1,2,3,4,5]}},"literal_table":false}}"#
+            r#"{{"v":3,"name":"k","scalar":"Float64","kind":{{"guard":"Default","samples":true,"sink":"Plain"}},"form":"Plain","sinks":[],"walk":{{"access":"SampleLocal","slots":[]}},"active":{active},"planed_scratch":[],"rows":1,"build":{{"form":{{"lazy_leaf_width":8,"rolled_fold_min":4,"uniform_run":2}},"fold_form":"Auto","lanes":{{"run_max":8,"tile":[4,64]}},"cells_row":0,"blend":true,"warps":1}},"machine":{{"isa":"Arm64","vector_isa":"neon","exact_libm":true,"routed_pow":false,"caches":{{"l1d_bytes":65536,"l2_bytes":4194304}},"select_weight":{{"float64":1.5}}}},"exports":{{"Sizes":[1,2,3,4,5]}},"literal_table":false}}"#
         );
         aether_contract::types::Unit::from_json(&text).unwrap()
     }

@@ -10,7 +10,7 @@ pub fn checked_set(bits: MapBits, group: i64) -> Active {
         count_binding: "lk_count".into(),
         group,
         map_bits: bits,
-        lane_set: true,
+        samples: true,
         fault: Some(MapFault {
             binding: "lk_fault".into(),
             map_slot: 5,

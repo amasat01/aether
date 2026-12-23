@@ -291,7 +291,7 @@ mod tests {
             count_binding: "count".into(),
             group: 1,
             map_bits: aether_contract::types::MapBits::B32,
-            lane_set: true,
+            samples: true,
             fault: None,
         };
         let mapped = refuse_unwritten_sum_geometry("k", Some(&set(Some("map"))), None)

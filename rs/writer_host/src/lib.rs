@@ -37,6 +37,7 @@ impl Wing for Host {
         writes_emulated: false,
         emulated: aether_contract::wing::EMULATED,
         writes_warp_form: false,
+        box_lanes_max: 16,
         unit_image: false,
         unit_includes: Cow::Borrowed(aether_writers::unit::text::UNIT_INCLUDES),
     };

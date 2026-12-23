@@ -133,7 +133,7 @@ V Group::sum(const V& x) const
 }
 
 template<class V>
-V Group::sum(const V& x, order::Lane) const
+V Group::sum(const V& x, order::Sample) const
 {
     return combine(x, [](std::vector<V>& values) {
         V total = values[0];

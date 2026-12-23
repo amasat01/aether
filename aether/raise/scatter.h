@@ -56,7 +56,7 @@ public:
 private:
     ScatterElement& fold(const char* op, const Real& value)
     {
-        if (std::string(order_) != "lane")
+        if (std::string(order_) != "sample")
             refuse(4,
                 std::string("aether::scatter(...)[key].") + op
                     + " needs contract::ordered; an unordered fold is "
@@ -118,7 +118,7 @@ trace::planes::ScatterTarget scatter(const Plane& plane)
 template<class Plane>
 trace::planes::ScatterTarget scatter(const Plane& plane, contract::Ordered)
 {
-    return { plane.plane(), "auto", "lane" };
+    return { plane.plane(), "auto", "sample" };
 }
 
 /** @brief The plane `plane`, to add into by key with compensated adds, as when
