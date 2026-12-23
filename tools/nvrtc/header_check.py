@@ -4,10 +4,11 @@
 """The NVRTC-clean gate: every header of the manifest compiles under NVRTC with zero diagnostics, in one translation
 unit that includes them all, served from this checkout (never from disk paths NVRTC chooses itself).
 
-    python tools/nvrtc/header_check.py [--facts-dir DIR] [--verbose]
+    python tools/nvrtc/header_check.py [--facts-dir DIR] [--integers-dir DIR] [--verbose]
 
 ``--facts-dir`` names the folder holding ``raptor_facts.h`` (the facts header of a raptor wing); it is served and included
-first, as every real compile does. Exit 0 means clean; 1 means at least one diagnostic (a warning counts); an environment
+first, as every real compile does. ``--integers-dir`` names the folder holding ``raptor_integers.h`` (the IR contract's
+integer header, which aether's type definitions include); it is served under that name. Exit 0 means clean; 1 means at least one diagnostic (a warning counts); an environment
 failure (no NVRTC binding, no CCCL) raises. Needs ``cuda-bindings``, ``nvidia-cuda-nvrtc-cu12`` and
 ``nvidia-cuda-cccl-cu12`` (or a CUDA toolkit for CCCL); the compile itself needs no GPU.
 """
@@ -40,6 +41,8 @@ MANIFEST = Path(__file__).resolve().parent / "clean_headers.txt"
 
 #: The raptor wing's generated header every aether linalg / geometry compile includes first (CMake: AETHER_FACTS_DIR).
 FACTS_HEADER = "raptor_facts.h"
+#: The IR contract's integer header, which ``aether/typedefs.h`` includes by this name.
+INTEGERS_HEADER = "raptor_integers.h"
 
 
 def manifest_paths() -> list[str]:
@@ -178,6 +181,7 @@ def check_headers_nvrtc_clean(headers: Mapping[str, bytes], *,
                                cccl_include: str | None = None,
                                options: list[str] | None = None,
                                facts_header: bytes | None = None,
+                               integers_header: bytes | None = None,
                                ) -> list[str]:
     """Compile ONE synthetic TU ``#include``-ing every TOP-LEVEL name in
     ``headers`` (sorted, for a reproducible diagnostic order) through NVRTC,
@@ -188,6 +192,8 @@ def check_headers_nvrtc_clean(headers: Mapping[str, bytes], *,
     ``facts_header`` is the content of a raptor wing's ``raptor_facts.h``:
     served under that name and included FIRST, as every real compile
     includes it before aether. It is an input of the compile, not a header under test.
+    ``integers_header`` is the content of the IR contract's ``raptor_integers.h``, served under that name for the
+    headers that include it; an input of the compile too.
 
     Returns the NVRTC log's diagnostic lines (empty means the claim holds);
     raises only on an environment failure (no NVRTC binding, no CCCL) that
@@ -200,6 +206,8 @@ def check_headers_nvrtc_clean(headers: Mapping[str, bytes], *,
     served = dict(headers)
     if facts_header is not None:
         served[FACTS_HEADER] = facts_header
+    if integers_header is not None:
+        served[INTEGERS_HEADER] = integers_header
     names = sorted(served)
     top_level = [n for n in sorted(headers)
                  if not n.startswith("rtc/")]
@@ -210,7 +218,7 @@ def check_headers_nvrtc_clean(headers: Mapping[str, bytes], *,
     _, prog = nvrtc.nvrtcCreateProgram(
         src.encode(), b"header_check.cu",
         len(names), [served[n] for n in names],
-        [(n if n == FACTS_HEADER else served_name(n)).encode() for n in names])
+        [(n if n in (FACTS_HEADER, INTEGERS_HEADER) else served_name(n)).encode() for n in names])
     try:
         nvrtc.nvrtcCompileProgram(prog, len(opts), [o.encode() for o in opts])
         _, log_size = nvrtc.nvrtcGetProgramLogSize(prog)
@@ -234,6 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     """Run the gate on this checkout's manifest; print GREEN, or every diagnostic line and return 1."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--facts-dir", type=Path, help="folder holding raptor_facts.h, included first")
+    ap.add_argument("--integers-dir", type=Path, help="folder holding raptor_integers.h, served by that name")
     ap.add_argument("--verbose", action="store_true", help="print every header name before compiling")
     args = ap.parse_args(argv)
 
@@ -244,12 +253,18 @@ def main(argv: list[str] | None = None) -> int:
         if not facts_file.is_file():
             raise FileNotFoundError(f"{FACTS_HEADER} is not in {args.facts_dir}; point --facts-dir at a raptor wing's cards folder")
         facts = facts_file.read_bytes()
+    integers = None
+    if args.integers_dir is not None:
+        integers_file = args.integers_dir / INTEGERS_HEADER
+        if not integers_file.is_file():
+            raise FileNotFoundError(f"{INTEGERS_HEADER} is not in {args.integers_dir}; point --integers-dir at the IR contract's include folder")
+        integers = integers_file.read_bytes()
     if args.verbose:
         for name in sorted(headers):
             print(f"  header: {name}")
         print(f"{len(headers)} headers, NVRTC options: {NVRTC_OPTIONS}")
 
-    diagnostics = check_headers_nvrtc_clean(headers, facts_header=facts)
+    diagnostics = check_headers_nvrtc_clean(headers, facts_header=facts, integers_header=integers)
     if diagnostics:
         print(f"RED: {len(diagnostics)} NVRTC diagnostic line(s) (zero required):", file=sys.stderr)
         for line in diagnostics:

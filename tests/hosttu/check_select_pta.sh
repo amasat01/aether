@@ -16,6 +16,8 @@
 # by-reference rule and non-vacuity rests on that hawk test.
 set -u
 CXX=${1:?usage: check_select_pta.sh <g++> [--necessity]}
+# the IR contract's integer header, which aether's type definitions include
+: "${AETHER_INTEGERS_DIR:?set AETHER_INTEGERS_DIR to the directory holding raptor_integers.h}"
 MODE=${2:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -32,7 +34,7 @@ for opt in -O2 -O3; do
   for hvm in "" "-DAETHER_HOST_VECTOR_MATH -ffp-contract=fast -fno-trapping-math"; do
     for shape in "" -DSHAPE_SINGLE -DSHAPE_LARGE; do
       # shellcheck disable=SC2086
-      "$CXX" -std=c++23 $opt -DAETHER_CPP_MODE $hvm $shape -I"$INC" "$HERE/select_pta_repro.cpp" -o "$TMP/r.exe" 2> "$TMP/err" \
+      "$CXX" -std=c++23 $opt -DAETHER_CPP_MODE $hvm $shape -I"$INC" -I"$AETHER_INTEGERS_DIR" "$HERE/select_pta_repro.cpp" -o "$TMP/r.exe" 2> "$TMP/err" \
           || { echo "build failed: $opt $hvm $shape"; cat "$TMP/err"; exit 2; }
       out=$(LD_BIND_NOW=1 "$TMP/r.exe" 2>&1); rc=$?
       echo "$opt ${hvm:+hvm} ${shape:-nested}: $out"

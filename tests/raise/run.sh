@@ -175,7 +175,7 @@ if [ -n "${NVCC:-}" ]; then
         noaxis:"the grid has no axis row" \
         nogrid:"needs the extents of the launch's axes" \
         maxsize:"above maxSize(3)" \
-        badkey:"lane 4 holds key 1 outside [0, 1)" \
+        badkey:"sample 4 holds key 1 outside [0, 1)" \
         otherlargest:"the body declares key(plane, 2), maxSize(8) and the launcher was given key(plane, 2), maxSize(16)" \
         twotypes:"the plane t is declared with two element types" \
         room:"does not fit the block" \

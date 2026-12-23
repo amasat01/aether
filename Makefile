@@ -255,10 +255,10 @@ gate-sanitize: gate-need-cxx gate-need-integers
 # The host-vector-math reproducers with the compiler in $CXX (CI runs three GCC majors). The necessity step proves
 # that THIS compiler carries the bug the rule works around: it holds for Ubuntu's g++-13/14 (CI sets GATE_NECESSITY=1
 # there) and not for every vendor build (Red Hat's gcc-toolset-14.2.1 has it fixed), so it is not a default.
-gate-hostgcc: gate-need-cxx
+gate-hostgcc: gate-need-cxx gate-need-integers
 	tests/packetmath/check_hvm_masked.sh "$$CXX"
 	if [ -n "$(GATE_NECESSITY)" ]; then tests/packetmath/check_hvm_masked.sh "$$CXX" --necessity; fi
-	tests/hosttu/check_select_pta.sh "$$CXX"
+	AETHER_INTEGERS_DIR=$(gate_integers) tests/hosttu/check_select_pta.sh "$$CXX"
 
 # The aarch64 GCC route of aether::math::pow (GCC on aarch64 only; SKIP elsewhere)
 gate-hostgcc-arm: gate-need-cxx
@@ -266,10 +266,10 @@ gate-hostgcc-arm: gate-need-cxx
 
 # The headers claimed device-reachable (tools/nvrtc/clean_headers.txt) compile under NVRTC with zero diagnostics, with
 # the tree's own facts header first. The compile needs the NVRTC library and CCCL (both from PyPI), not a GPU.
-gate-nvrtc: gate-venv
+gate-nvrtc: gate-venv gate-need-integers
 	$(gate_env)
 	$(gate_py) -m pip install --quiet cuda-bindings nvidia-cuda-nvrtc-cu12 nvidia-cuda-cccl-cu12
-	$(gate_py) tools/nvrtc/header_check.py --facts-dir "$(call gate_facts,cuda)"
+	$(gate_py) tools/nvrtc/header_check.py --facts-dir "$(call gate_facts,cuda)" --integers-dir "$(gate_integers)"
 
 # Strict docs: manifesto copy, notebooks run, doxygen + Sphinx -W, every public name has a page
 gate-docs: gate-venv

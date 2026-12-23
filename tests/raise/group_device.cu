@@ -121,9 +121,9 @@ template<void (*Kernel)(Real, Real&)>
 struct OneInOneOut {
     const Real* x;
     Real* y;
-    AETHER_DEVICE() void operator()(std::size_t lane) const
+    AETHER_DEVICE() void operator()(std::size_t sample) const
     {
-        Kernel(x[lane], y[lane]);
+        Kernel(x[sample], y[sample]);
     }
 };
 
@@ -141,11 +141,11 @@ void inEights(const char* name, const std::vector<Real>& x)
 struct Rows {
     const Real* x;
     Real* y;
-    AETHER_DEVICE() void operator()(std::size_t lane) const
+    AETHER_DEVICE() void operator()(std::size_t sample) const
     {
         const aether::Axis<aether::dyn> row("row");
         const aether::Axis<4> col("col");
-        physics::groupRows(row, col, x[lane], y[lane]);
+        physics::groupRows(row, col, x[sample], y[sample]);
     }
 };
 
@@ -164,9 +164,10 @@ void inRows(const std::vector<Real>& x)
 
 using CellView = aether::View<const std::int32_t, aether::extents<aether::dyn>>;
 
-CellView cellsOver(const std::int32_t* data, std::size_t lanes)
+CellView cellsOver(const std::int32_t* data, std::size_t samples)
 {
-    return CellView(data, CellView::mapping_type(CellView::extents_type(lanes)),
+    return CellView(data,
+        CellView::mapping_type(CellView::extents_type(samples)),
         aether::Device{ kDLCUDA, 0 });
 }
 
@@ -174,14 +175,14 @@ struct Keyed {
     CellView cell;
     Int* place;
     Int* count;
-    AETHER_DEVICE() void operator()(std::size_t lane) const
+    AETHER_DEVICE() void operator()(std::size_t sample) const
     {
-        physics::groupKeyed(
-            cell, place[lane], count[lane], aether::SampleIndex::make(lane));
+        physics::groupKeyed(cell, place[sample], count[sample],
+            aether::SampleIndex::make(sample));
     }
 };
 
-/// Prints the place and the group size of each lane under the keys `cells`
+/// Prints the place and the group size of each sample under the keys `cells`
 /// holds.
 void byCell(const std::vector<double>& cells)
 {
@@ -211,36 +212,36 @@ int printValues(const char* hostRun)
     return 0;
 }
 
-/// A group over the two outer axes of a grid of 2 x 3 x 5 lanes that are not
-/// neighbours: `bad` counts the lanes whose place, size or sum of lane numbers
-/// differs from the closed form.
+/// A group over the two outer axes of a grid of 2 x 3 x 5 samples that are not
+/// neighbours: `bad` counts the samples whose place, size or sum of sample
+/// numbers differs from the closed form.
 struct Spanned {
     int* bad;
-    AETHER_DEVICE() void operator()(std::size_t lane) const
+    AETHER_DEVICE() void operator()(std::size_t sample) const
     {
         const aether::Axis<2> a("a");
         const aether::Axis<5> c("c");
         aether::Group g = aether::group(aether::over(a, c));
-        const int ia    = static_cast<int>(lane / 15),
-                  ib    = static_cast<int>(lane / 5 % 3),
-                  ic    = static_cast<int>(lane % 5);
+        const int ia    = static_cast<int>(sample / 15),
+                  ib    = static_cast<int>(sample / 5 % 3),
+                  ic    = static_cast<int>(sample % 5);
         const bool good = g.size() == 10 && g.rank() == ia * 5 + ic
-            && g.sum(static_cast<Int>(lane)) == 95 + 50 * ib;
+            && g.sum(static_cast<Int>(sample)) == 95 + 50 * ib;
         if (!good)
             atomicAdd(bad, 1);
     }
 };
 
 /// What the combines and the scratch planes give beyond the example's kernels,
-/// checked lane by lane in groups whose size is not a power of two: `bad`
-/// counts the lanes that differ from the closed form.
+/// checked sample by sample in groups whose size is not a power of two: `bad`
+/// counts the samples that differ from the closed form.
 struct Combines {
     int* bad;
-    AETHER_DEVICE() void operator()(std::size_t lane) const
+    AETHER_DEVICE() void operator()(std::size_t sample) const
     {
         aether::Group g           = aether::group(aether::lanes(7));
-        const Real own            = static_cast<Real>(lane + 1);
-        const Real first          = static_cast<Real>(lane - g.rank() + 1);
+        const Real own            = static_cast<Real>(sample + 1);
+        const Real first          = static_cast<Real>(sample - g.rank() + 1);
         const Real n              = static_cast<Real>(g.size());
         const Real total          = n * first + n * (n - 1) / 2;
         aether::Scratch<Int> seen = g.scratch<Int>("seen");
@@ -261,7 +262,7 @@ struct Combines {
 };
 
 /// Groups by a key read through a strided view (every second element of its
-/// memory): each lane stores its place and its group's sum of lane numbers.
+/// memory): each sample stores its place and its group's sum of sample numbers.
 using StridedKeys = aether::View<const std::int32_t,
     aether::extents<aether::dyn>, aether::layout_stride>;
 
@@ -269,21 +270,21 @@ struct Strided {
     StridedKeys keys;
     Int* place;
     Int* total;
-    AETHER_DEVICE() void operator()(std::size_t lane) const
+    AETHER_DEVICE() void operator()(std::size_t sample) const
     {
         aether::Group g = aether::group(aether::key(keys, 5));
-        place[lane]     = g.rank();
-        total[lane]     = g.sum(static_cast<Int>(lane));
+        place[sample]   = g.rank();
+        total[sample]   = g.sum(static_cast<Int>(sample));
     }
 };
 
-/// The lanes of the strided launch whose place or sum differs from a count over
-/// the keys made here.
-int stridedLanesWrong()
+/// The samples of the strided launch whose place or sum differs from a count
+/// over the keys made here.
+int stridedSamplesWrong()
 {
     constexpr std::size_t n = 300;
     std::vector<std::int32_t> memory(2 * n, -1);
-    // uneven groups, interleaved; no lane holds key 1
+    // uneven groups, interleaved; no sample holds key 1
     for (std::size_t i = 0; i < n; ++i)
         memory[2 * i] = i % 11 == 0 ? 0 : 2 + static_cast<std::int32_t>(i % 3);
     const OnDevice<std::int32_t> held(memory);
@@ -313,16 +314,16 @@ int checkCombines()
 {
     const OnDevice<int> bad(std::vector<int>(1, 0));
     // whole groups, a partial one of three lanes and a partial one of one lane
-    for (std::size_t laneCount : { 70, 73, 71 }) {
+    for (std::size_t sampleCount : { 70, 73, 71 }) {
         aether::launchGroups(
-            aether::lanes(7), laneCount, Combines{ bad.data() });
+            aether::lanes(7), sampleCount, Combines{ bad.data() });
     }
     const aether::Axis<2> a("a");
     const aether::Axis<5> c("c");
     aether::launchGroups(aether::over(a, c),
         { { "a", 2 }, { "b", 3 }, { "c", 5 } }, Spanned{ bad.data() });
-    const int strided = stridedLanesWrong();
-    std::printf("combines: %d lanes differ\n", bad.back()[0] + strided);
+    const int strided = stridedSamplesWrong();
+    std::printf("combines: %d samples differ\n", bad.back()[0] + strided);
     return bad.back()[0] + strided == 0 ? 0 : 1;
 }
 
@@ -516,14 +517,14 @@ int checkZeroAndOr()
     }
 
     std::vector<Real> x(16);
-    for (std::size_t lane = 0; lane < x.size(); ++lane)
-        x[lane] = 0.5 + static_cast<double>(lane);
+    for (std::size_t sample = 0; sample < x.size(); ++sample)
+        x[sample] = 0.5 + static_cast<double>(sample);
     const OnDevice<Real> in(x), out(std::vector<Real>(x.size(), -1.0));
     aether::launchGroups(aether::lanes(8), x.size(),
         OneInOneOut<physics::groupZero>{ in.data(), out.data() });
     const std::vector<Real> y = out.back();
-    for (std::size_t lane = 0; lane < x.size(); ++lane)
-        wrong += y[lane] != (lane % 8 == 7 ? 0.0 : x[lane + 1]);
+    for (std::size_t sample = 0; sample < x.size(); ++sample)
+        wrong += y[sample] != (sample % 8 == 7 ? 0.0 : x[sample + 1]);
 
     constexpr std::size_t samples = 100000, words = 37;
     std::vector<std::int32_t> slot(samples), bits(samples), wanted(words, 0);

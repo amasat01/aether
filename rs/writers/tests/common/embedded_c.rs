@@ -5,9 +5,8 @@ use raptor_door::safe::RxCtxPtr;
 
 /// The warnings the embedded backend's build card states for a unit, each an error, with those a stricter compiler of the
 /// targets turns on under them: a test of an unsigned value against zero, and a mix of signedness in a comparison or a conversion.
-const CARD: [&str; 13] = [
+const CARD: [&str; 12] = [
     "-Wtype-limits",
-    "-Wtautological-unsigned-zero-compare",
     "-Wtautological-compare",
     "-Wsign-conversion",
     "-Wsign-compare",
@@ -21,7 +20,19 @@ const CARD: [&str; 13] = [
     "-O2",
 ];
 
-/// Compiles the C text of `unit` over the walk `walk` of `ctx` (the environment's `CC`, else `cc`) under `CARD` in C99 and C11;
+/// The name one compiler family gives the test of an unsigned value against zero, which the others state with `-Wtype-limits`
+/// and refuse as an unknown option.
+const CLANG_ONLY: &str = "-Wtautological-unsigned-zero-compare";
+
+/// True when the compiler `cc` says it is clang: only then does it know `CLANG_ONLY`.
+fn is_clang(cc: &str) -> bool {
+    std::process::Command::new(cc)
+        .arg("--version")
+        .output()
+        .is_ok_and(|said| String::from_utf8_lossy(&said.stdout).contains("clang"))
+}
+
+/// Compiles the C text of `unit` over the walk `walk` of `ctx` (the environment's `CC`, else `cc`) under `CARD` (and `CLANG_ONLY` on clang) in C99 and C11;
 /// the compiler's message when either fails.
 pub fn embedded_build(test: &str, ctx: RxCtxPtr, walk: u32, unit: &Unit) -> Result<(), String> {
     let unit = writer_c::c::write(ctx, walk, unit).map_err(|why| why.reason)?;
@@ -30,11 +41,13 @@ pub fn embedded_build(test: &str, ctx: RxCtxPtr, walk: u32, unit: &Unit) -> Resu
     std::fs::write(dir.join("k.h"), &unit.header).unwrap();
     std::fs::write(dir.join("k.c"), &unit.source).unwrap();
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let family: &[&str] = if is_clang(&cc) { &[CLANG_ONLY] } else { &[] };
     let mut failed = None;
     for std in ["-std=c99", "-std=c11"] {
         let built = std::process::Command::new(&cc)
             .arg(std)
             .args(CARD)
+            .args(family)
             .arg("-c")
             .arg(dir.join("k.c"))
             .arg("-o")
