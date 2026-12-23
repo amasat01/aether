@@ -324,7 +324,7 @@ public:
     template<class V>
     V sum(const V& x, order::Lane) const
     {
-        static_assert(order::retired<V>,
+        static_assert(detail::retired<V>,
             "aether::order::lane is now aether::order::sample");
         return x;
     }

@@ -1,6 +1,6 @@
 //! The fast-path entries a device unit of an automatic (two-path) finishing kernel carries beside its own entry: the
 //! persistent entry, whose warps claim samples from a shared counter and run the fused step in chunks, and the entry over a
-//! contiguous range. Both are cut from the lane split of the fused body (head, one trip, tail).
+//! contiguous range. Both are cut from the sample split of the fused body (head, one trip, tail).
 use crate::entry_symbol;
 use crate::persist_text::*;
 use aether_contract::names::binding_name;
@@ -8,7 +8,7 @@ use aether_contract::refuse::{fault, Refusal};
 use aether_writers::body::frame::buffer::tokens;
 use aether_writers::body::Buffer;
 use aether_writers::lanes::cut::Carry;
-use aether_writers::lanes::split::LaneSplit;
+use aether_writers::lanes::split::SampleSplit;
 use aether_writers::spell::carry_type;
 use std::collections::BTreeSet;
 
@@ -194,11 +194,11 @@ pub struct Cut<'a> {
     pub signature: String,
     /// The lines that unpack the entry's arguments, repeated in each fast entry.
     pub unpack: String,
-    /// The lane split of the fused body the entries are cut from.
-    pub split: &'a LaneSplit,
+    /// The sample split of the fused body the entries are cut from.
+    pub split: &'a SampleSplit,
     /// Whether a guarded sample counts as finished when its guard is false.
     pub counts_finished: bool,
-    /// The plain lane prologue of a device entry (a flat lane with no team, set, segment or box), which the range entry opens.
+    /// The plain lane prologue of a device entry (a flat launch with no team, set, segment or box), which the range entry opens.
     pub plain_prologue: String,
 }
 
@@ -231,7 +231,7 @@ struct PersistParts {
 const PERSIST_INDEX: &str = "aether::SampleIndex::make(static_cast<std::size_t>(base + hawk_s))";
 
 /// The tail with its finish count rewritten to the entry's own counter; refuses when the head or the step counts the finish.
-fn counted_post(split: &LaneSplit) -> Result<String, Refusal> {
+fn counted_post(split: &SampleSplit) -> Result<String, Refusal> {
     let per_sample = finished_on_entry()?;
     let post = split.post.with_finish_counted("++hawk_fin;", &per_sample);
     let marked = |b: &aether_writers::body::Buffer| {
@@ -248,7 +248,7 @@ fn counted_post(split: &LaneSplit) -> Result<String, Refusal> {
 }
 
 /// The carries the step reads (held in registers) and those it never reads (type, name, next value).
-fn held_and_fresh(split: &LaneSplit) -> Result<(Vec<HeldCarry>, Vec<Local>), Refusal> {
+fn held_and_fresh(split: &SampleSplit) -> Result<(Vec<HeldCarry>, Vec<Local>), Refusal> {
     let (mut carries, mut fresh): (Vec<HeldCarry>, Vec<Local>) = (vec![], vec![]);
     for (
         j,

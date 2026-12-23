@@ -29,7 +29,7 @@ struct Step {
     max_chunks: i64,
     /// The (role, plane) pairs the step works on.
     planes: Vec<(String, String)>,
-    /// The lane axes of a sum whose keys' lanes are not contiguous, none when each key owns `key * rows ..`.
+    /// The sample axes of a sum whose keys' samples are not contiguous, none when each key owns `key * rows ..`.
     key_axes: Option<Vec<KeyAxis>>,
 }
 
@@ -74,14 +74,17 @@ fn input(name: &str, reads: &[String]) -> String {
     }
 }
 
-/// The pointer to the lane's own slice of a plane, `per_lane` elements wide.
-fn pointer(name: &str, role: &str, per_lane: i64) -> String {
+/// The pointer to the lane's own slice of a plane, `sizes` elements wide.
+fn pointer(name: &str, role: &str, sizes: i64) -> String {
     let ctype = if role == "info" || role == "piv" {
         "std::int32_t"
     } else {
         "Real"
     };
-    format!("{ctype}* const hawk_{role} = {}.data() + static_cast<std::size_t>(hawk_lane) * {per_lane};", scratch(name))
+    format!(
+        "{ctype}* const hawk_{role} = {}.data() + static_cast<std::size_t>(hawk_lane) * {sizes};",
+        scratch(name)
+    )
 }
 
 /// The factor's view over the step's planes, as one expression.
@@ -159,9 +162,9 @@ fn partials_decl(width: usize, forms: &Forms) -> String {
 
 /// The groups a team stage's scratch is split into: the width of the step's partials plane, which the plan that made the stage
 /// states. The halving tree needs a power of two.
-fn groups_of(step: &Step, per_lane: &[(String, i64)]) -> Result<usize, Refusal> {
+fn groups_of(step: &Step, sizes: &[(String, i64)]) -> Result<usize, Refusal> {
     let name = step.plane("gp")?;
-    let width = per_lane
+    let width = sizes
         .iter()
         .find(|plane| plane.0 == name)
         .map(|plane| plane.1)
@@ -180,11 +183,7 @@ fn groups_of(step: &Step, per_lane: &[(String, i64)]) -> Result<usize, Refusal> 
 /// the run starts zeroed, so a row no listed sample wrote adds an exact zero, any order of the map
 /// sums the same, and a word outside the samples (skipped and claimed by the stage that stores the
 /// factors) drops only its own share.
-fn block_sum(
-    step: &Step,
-    per_lane: &[(String, i64)],
-    forms: &Forms,
-) -> Result<Vec<String>, Refusal> {
+fn block_sum(step: &Step, sizes: &[(String, i64)], forms: &Forms) -> Result<Vec<String>, Refusal> {
     let (p, q, per) = (step.n, step.k, step.m.max(1));
     let mut lines = strs(&[
         "const std::size_t hawk_key = static_cast<std::size_t>(hawk_lane);",
@@ -193,19 +192,19 @@ fn block_sum(
     ]);
     let stride_v = factor_pointers(step, q, forms, &mut lines)?;
     // the rows of a key that are not one contiguous range are named by their lanes
-    let by_lane = step.key_axes.is_some();
-    if by_lane {
-        let (first, row) = key_lanes(step)?;
+    let by_sample = step.key_axes.is_some();
+    if by_sample {
+        let (first, row) = key_samples(step)?;
         lines.push(format!(
             "const auto hawk_row = [&](std::size_t hawk_r) {{ return {first} + {row}; }};"
         ));
     }
     let call_head = format!(
         "{TEAM}blockSum{}<{p}, {q}>(hawk_tm, ",
-        if by_lane { "Rows" } else { "" }
+        if by_sample { "Rows" } else { "" }
     );
     if step.has("gp") {
-        lines.extend(grouped_store(step, groups_of(step, per_lane)?, forms)?);
+        lines.extend(grouped_store(step, groups_of(step, sizes)?, forms)?);
         return Ok(lines);
     }
     if forms.band.is_some() {
@@ -220,7 +219,7 @@ fn block_sum(
             scratch(step.plane("out")?)
         ));
         let out_strides = format!("{q} * hawk_keys, hawk_keys");
-        lines.push(if by_lane {
+        lines.push(if by_sample {
             format!("{call_head}hawk_out + hawk_key, hawk_u, hawk_v, hawk_rows, hawk_row, {p}, {stride_v}, {out_strides}, {per});")
         } else {
             format!("{call_head}hawk_out + hawk_key, hawk_u, hawk_v, {first}, hawk_rows, {p}, {stride_v}, nullptr, {out_strides}, {per});")
@@ -228,13 +227,13 @@ fn block_sum(
         return Ok(lines);
     }
     let g = step.plane("g")?;
-    let width = per_lane
+    let width = sizes
         .iter()
         .find(|x| x.0 == g)
         .map(|x| x.1)
         .ok_or_else(|| unknown("a team plane without width"))?;
     lines.push(pointer(g, "g", width));
-    lines.push(if by_lane {
+    lines.push(if by_sample {
         format!("{call_head}hawk_g, hawk_u, hawk_v, hawk_rows, hawk_row, {p}, {stride_v}, 0, 0, {per});")
     } else {
         format!("{call_head}hawk_g, hawk_u, hawk_v, {first}, hawk_rows, {p}, {stride_v}, nullptr, 0, 0, {per});")
@@ -325,16 +324,16 @@ fn device_fold(term: &str, groups: usize) -> Vec<String> {
         &format!("        hawk_s += {term};"), "    hawk_sh[hawk_t] = hawk_s;", "}"])
 }
 
-/// The flat lane of coordinate-list position `index` over `axes` (slowest first): the index decomposed in the mixed radix of the axes'
+/// The flat sample of coordinate-list position `index` over `axes` (slowest first): the index decomposed in the mixed radix of the axes'
 /// extents, each coordinate times its axis's stride. The run-time first axis needs no extent: it takes what the others leave.
-fn lane_of(axes: &[&KeyAxis], index: &str) -> Result<String, Refusal> {
+fn sample_of(axes: &[&KeyAxis], index: &str) -> Result<String, Refusal> {
     let mut terms = vec![];
     for (at, axis) in axes.iter().enumerate() {
         let inner: i64 = axes[at + 1..]
             .iter()
             .map(|a| {
                 a.extent
-                    .ok_or_else(|| unknown("a run-time lane axis inside another"))
+                    .ok_or_else(|| unknown("a run-time sample axis inside another"))
             })
             .product::<Result<i64, Refusal>>()?;
         let quotient = if inner == 1 {
@@ -353,13 +352,13 @@ fn lane_of(axes: &[&KeyAxis], index: &str) -> Result<String, Refusal> {
 
 /// How a block part finds the lanes of its key: the offset of the key's first lane and the lane of row `hawk_r` from it. A key that
 /// owns the lanes `key * rows ..` is the plain pair; otherwise both follow from the strides of the kept and the summed axes, the
-/// summed ones in lane order, which is the order the ordered contract adds in.
-fn key_lanes(step: &Step) -> Result<(String, String), Refusal> {
+/// summed ones in sample order, which is the order the ordered contract adds in.
+fn key_samples(step: &Step) -> Result<(String, String), Refusal> {
     let Some(axes) = &step.key_axes else {
         return Ok(("hawk_key * hawk_rows".to_string(), "hawk_r".to_string()));
     };
     let (kept, summed): (Vec<&KeyAxis>, Vec<&KeyAxis>) = axes.iter().partition(|a| a.kept);
-    Ok((lane_of(&kept, "hawk_key")?, lane_of(&summed, "hawk_r")?))
+    Ok((sample_of(&kept, "hawk_key")?, sample_of(&summed, "hawk_r")?))
 }
 
 /// The first stage of a plain ordered sum: block `hawk_lane` folds its group of virtual lanes by
@@ -367,12 +366,12 @@ fn key_lanes(step: &Step) -> Result<(String, String), Refusal> {
 /// the group's value to its cell of the partials plane.
 fn block_part(
     step: &Step,
-    per_lane: &[(String, i64)],
+    sizes: &[(String, i64)],
     reads: &[String],
     forms: &Forms,
 ) -> Result<Vec<String>, Refusal> {
-    let groups = groups_of(step, per_lane)?;
-    let (first, row) = key_lanes(step)?;
+    let groups = groups_of(step, sizes)?;
+    let (first, row) = key_samples(step)?;
     let mut lines = strs(&[
         &format!("const std::size_t hawk_key = static_cast<std::size_t>(hawk_lane) / {groups};"),
         &format!("const std::size_t hawk_grp = static_cast<std::size_t>(hawk_lane) % {groups};"),
@@ -421,7 +420,7 @@ fn block_part(
 }
 
 /// The call of an ordered fold: the team of key `hawk_lane` adds the key's contributions to each of
-/// the `n` slots in lane order.
+/// the `n` slots in sample order.
 fn ordered_fold(step: &Step, forms: &Forms) -> Result<Vec<String>, Refusal> {
     let n = step.n;
     if let Some(band) = forms.band {
@@ -635,7 +634,7 @@ fn scatter_cells(step: &Step, forms: &Forms) -> Result<Vec<String>, Refusal> {
 /// call, or the step's own form.
 fn step_lines(
     step: &Step,
-    per_lane: &[(String, i64)],
+    sizes: &[(String, i64)],
     reads: &[String],
     forms: &Forms,
 ) -> Result<Vec<String>, Refusal> {
@@ -644,8 +643,8 @@ fn step_lines(
         "scatter_zero" => return scatter_zero(step, forms),
         "scatter_chunks" => return scatter_chunks(step, forms),
         "scatter_cells" => return scatter_cells(step, forms),
-        "block_part" => return block_part(step, per_lane, reads, forms),
-        "block_sum" => return block_sum(step, per_lane, forms),
+        "block_part" => return block_part(step, sizes, reads, forms),
+        "block_sum" => return block_sum(step, sizes, forms),
         _ => {}
     }
     if forms.band.is_some() {
@@ -656,7 +655,7 @@ fn step_lines(
     }
     let mut lines = vec![];
     for (role, name) in &step.planes {
-        let width = per_lane
+        let width = sizes
             .iter()
             .find(|x| &x.0 == name)
             .map(|x| x.1)
@@ -704,7 +703,7 @@ fn eigh_warp(step: &Step, spelling: &WingSpelling) -> Result<Vec<String>, Refusa
 
 /// The body of a team stage: the team and lane bindings, then each step in a scope of its own.
 /// Written for a float stage on either target; a banded stage is written on the device, for the ordered sums and scatters. A
-/// stage reads no index map: under a lane set its inputs are the scratch the stage before it stored at each listed sample's
+/// stage reads no index map: under a sample set its inputs are the scratch the stage before it stored at each listed sample's
 /// own row, so a stage that would read an input plane in place, every sample of it, is refused by name.
 pub fn stage_body(
     ctx: RxCtxPtr,
@@ -714,7 +713,7 @@ pub fn stage_body(
 ) -> Result<Rendered, Refusal> {
     if stage.active.is_some() && !stage.reads.is_empty() {
         return Err(nib(
-            "a team stage over a lane set that reads an input plane in place",
+            "a team stage over a sample set that reads an input plane in place",
         ));
     }
     // only a wing that writes the banded mode writes the banded forms of the ordered sums and scatters
@@ -739,7 +738,7 @@ pub fn stage_body(
             None
         },
     };
-    let per_lane = stage.planes.clone();
+    let sizes = stage.planes.clone();
     let mut reads = vec![];
     for &node in &stage.reads {
         reads.push(crate::ir::spelled_text(ctx, node, "name")?.unwrap_or_default());
@@ -756,7 +755,7 @@ pub fn stage_body(
         let step = Step::from_typed(typed);
         lines.push(format!("        {{  // {}, n = {}", step.op, step.n));
         lines.extend(
-            step_lines(&step, &per_lane, &reads, &forms)?
+            step_lines(&step, &sizes, &reads, &forms)?
                 .into_iter()
                 .map(|l| match l.starts_with('#') {
                     true => l,
@@ -826,12 +825,12 @@ mod tests {
     /// warp routine with a shared scratch, its host branch the one-thread routine, one barrier of the team after both).
     #[test]
     fn a_warp_eigh_step_is_the_previous_emitters_lines() {
-        let per_lane = [
+        let sizes = [
             ("tm0_a".to_string(), 1024),
             ("tm0_info".to_string(), 1),
             ("tm0_w".to_string(), 32),
         ];
-        let lines = step_lines(&warp_step(32), &per_lane, &[], &forms(true)).unwrap();
+        let lines = step_lines(&warp_step(32), &sizes, &[], &forms(true)).unwrap();
         let (pointers, text) = lines.split_at(3);
         assert!(
             pointers[0].starts_with("Real* const hawk_a = "),
@@ -872,12 +871,12 @@ mod tests {
 
     #[test]
     fn a_warp_eigh_of_another_order_is_not_written() {
-        let per_lane = [
+        let sizes = [
             ("tm0_a".to_string(), 256),
             ("tm0_info".to_string(), 1),
             ("tm0_w".to_string(), 16),
         ];
-        let why = step_lines(&warp_step(16), &per_lane, &[], &forms(true)).unwrap_err();
+        let why = step_lines(&warp_step(16), &sizes, &[], &forms(true)).unwrap_err();
         assert!(
             why.reason.contains("a warp eigh of order 16"),
             "{}",
@@ -915,16 +914,16 @@ mod tests {
     }
 
     fn part_text(step: &Step) -> String {
-        let per_lane = [("parts".to_string(), 64)];
-        let lines = step_lines(step, &per_lane, &["x".to_string()], &forms(false)).unwrap();
+        let sizes = [("parts".to_string(), 64)];
+        let lines = step_lines(step, &sizes, &["x".to_string()], &forms(false)).unwrap();
         lines.join("\n")
     }
 
     /// A key that owns a contiguous range reads its rows from `key * rows`; a key of a leading summed axis finds its first lane
     /// from its coordinate along the kept axis and each row's lane from the stride of the summed axis.
     #[test]
-    fn a_leading_axis_sum_indexes_its_lanes_by_stride_and_a_trailing_one_keeps_the_contiguous_text()
-    {
+    fn a_leading_axis_sum_indexes_its_samples_by_stride_and_a_trailing_one_keeps_the_contiguous_text(
+    ) {
         let trailing = part_text(&part_step(None));
         assert!(
             trailing.contains(".data() + hawk_key * hawk_rows;"),
@@ -966,7 +965,7 @@ mod tests {
     /// A block sum of a wide term over lanes that are not a key's contiguous range reads its rows through a lane walk, and the
     /// contiguous text is the one it always was.
     #[test]
-    fn a_wide_block_sum_over_a_leading_or_a_middle_axis_walks_the_lanes_of_its_rows() {
+    fn a_wide_block_sum_over_a_leading_or_a_middle_axis_walks_the_samples_of_its_rows() {
         let sum = |key_axes| Step {
             op: "block_sum".into(),
             n: 2,
@@ -1030,15 +1029,15 @@ mod tests {
     /// The banded first stage of a plain sum hands the banded fold the same lane rule as the plain one, after the same
     /// pointers.
     #[test]
-    fn a_banded_ordered_sum_over_a_leading_axis_indexes_its_lanes_by_stride() {
+    fn a_banded_ordered_sum_over_a_leading_axis_indexes_its_samples_by_stride() {
         let text = |step: &Step| {
-            let per_lane = [("parts".to_string(), 64)];
+            let sizes = [("parts".to_string(), 64)];
             let forms = Forms {
                 device: true,
                 spelling: &PLAIN,
                 band: Some(&ROW_ONLY),
             };
-            step_lines(step, &per_lane, &["x".to_string()], &forms)
+            step_lines(step, &sizes, &["x".to_string()], &forms)
                 .unwrap()
                 .join("\n")
         };

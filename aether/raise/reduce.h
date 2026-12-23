@@ -12,9 +12,10 @@
  * The mean is the sum of each sample's value divided by the number of samples,
  * as a mean over all the samples is stated in the IR.
  *
- * With `aether::over(axes...)` beside the value the reduction is over the lanes
- * along the named axes of the launch and keeps the others: every lane reads the
- * result of its own coordinates along the kept axes (the sum of its row, say).
+ * With `aether::over(axes...)` beside the value the reduction is over the
+ * samples along the named axes of the launch and keeps the others: every
+ * sample reads the result of its own coordinates along the kept axes (the
+ * sum of its row, say).
  * That is the meaning of `over=` in the IR's front end for Python. Such a
  * reduction states the launch's axes, kept or not, as the IR's `grid`.
  */
@@ -42,19 +43,19 @@ inline Real reduce(const char* op, const char* contract, const Real& value)
         { value.node() }));
 }
 
-/** @brief The lane coordinates of the launch's axes as nodes of the IR: the
- * coordinate of a lane along each axis is the quotient of its sample index by
+/** @brief The sample coordinates of the launch's axes as nodes of the IR: the
+ * coordinate of a sample along each axis is the quotient of its sample index by
  * the axis' stride, less the quotient of the axis before, times the extent. */
-class LaneAxes {
+class SampleAxes {
 public:
     using Grid = std::vector<std::pair<std::string, long>>;
 
-    explicit LaneAxes(const Grid& grid)
+    explicit SampleAxes(const Grid& grid)
         : grid_(grid)
     {
     }
 
-    /** @brief The coordinate of the lane along axis `i`. */
+    /** @brief The coordinate of the sample along axis `i`. */
     rx_node coordinate(std::size_t i) const
     {
         if (i == 0)
@@ -66,7 +67,7 @@ public:
         return makeOp("sub", { quotient(i), major });
     }
 
-    /** @brief The number of lanes of the launch along axis `i`: the declared
+    /** @brief The number of samples of the launch along axis `i`: the declared
      * extent, or the sample count over the extents after it. */
     rx_node extent(std::size_t i) const
     {
@@ -78,7 +79,7 @@ public:
                          : makeOp("div", { count, indexConstant(rest) });
     }
 
-    /** @brief The lanes between two neighbours along axis `i`. */
+    /** @brief The samples between two neighbours along axis `i`. */
     long stride(std::size_t i) const
     {
         long product = 1;
@@ -102,9 +103,9 @@ private:
     }
     rx_node quotient(std::size_t i) const
     {
-        const rx_node lane = sampleIndex().node();
-        return i + 1 == grid_.size() ? lane
-                                     : makeOp("div", { lane, divisor(i) });
+        const rx_node sample = sampleIndex().node();
+        return i + 1 == grid_.size() ? sample
+                                     : makeOp("div", { sample, divisor(i) });
     }
 
     const Grid& grid_;
@@ -133,21 +134,21 @@ inline Real reduceOver(const char* op, const char* contract, const Real& value,
     }
     if (kept.empty())
         return reduce(op, contract, value);
-    const LaneAxes lane(s.grid);
+    const SampleAxes sample(s.grid);
     rx_node key = kNone;
     long stride = 1;
     std::vector<std::string> keptAxes;
     std::vector<std::string> gridAxes;
     for (auto at = kept.rbegin(); at != kept.rend(); ++at) {
-        rx_node term = lane.coordinate(*at);
+        rx_node term = sample.coordinate(*at);
         if (stride != 1)
-            term = makeOp("mul", { term, LaneAxes::indexConstant(stride) });
+            term = makeOp("mul", { term, SampleAxes::indexConstant(stride) });
         key = key == kNone ? term : makeOp("add", { term, key });
         stride *= std::max(s.grid[*at].second, 1L);
     }
     rx_node count = kNone;
     for (const std::size_t i : kept) {
-        const rx_node extent = lane.extent(i);
+        const rx_node extent = sample.extent(i);
         count = count == kNone ? extent : makeOp("mul", { count, extent });
         keptAxes.push_back("('" + s.grid[i].first + "', "
             + groups::number(s.grid[i].second) + ")");
@@ -234,7 +235,7 @@ inline Real sum(const Real& x, const trace::groups::Over& axes)
     return trace::samples::reduceOver("sum", "auto", x, axes);
 }
 
-/** @brief `sum(x, axes)`, added in lane order. */
+/** @brief `sum(x, axes)`, added in sample order. */
 inline Real sum(
     const Real& x, const trace::groups::Over& axes, contract::Ordered)
 {
@@ -250,11 +251,11 @@ inline Real sum(
 }
 
 /** @brief The mean of `x` over the lanes along the axes `axes` names: the sum
- * of each value over the number of those lanes. */
+ * of each value over the number of those samples. */
 inline Real mean(const Real& x, const trace::groups::Over& axes)
 {
     const trace::groups::State& s = trace::groups::state();
-    const trace::samples::LaneAxes lane(s.grid);
+    const trace::samples::SampleAxes sample(s.grid);
     const auto spanned = [&](const auto& axis) {
         return std::find(axes.labels.begin(), axes.labels.end(), axis.first)
             != axes.labels.end();
@@ -263,19 +264,21 @@ inline Real mean(const Real& x, const trace::groups::Over& axes)
         return mean(x);
     // a count known at build is a literal; one that depends on the launch is
     // the sample count over the extents after it
-    long fixed    = 1;
-    rx_node lanes = trace::kNone;
+    long fixed      = 1;
+    rx_node samples = trace::kNone;
     for (std::size_t i = 0; i < s.grid.size(); ++i) {
         if (!spanned(s.grid[i]))
             continue;
         fixed *= s.grid[i].second;
-        const rx_node extent = lane.extent(i);
-        lanes                = lanes == trace::kNone ? extent
-                                                     : trace::makeOp("mul", { lanes, extent });
+        const rx_node extent = sample.extent(i);
+        samples = samples == trace::kNone
+            ? extent
+            : trace::makeOp("mul", { samples, extent });
     }
     const bool known = fixed > 0;
     const Real count = known ? Real(static_cast<double>(fixed))
-                             : Real(trace::makeOp("cast", { lanes }, "'f64'"));
+                             : Real(trace::makeOp("cast", { samples },
+                                   "'f64'"));
     return trace::samples::reduceOver("sum", "auto", x / count, axes);
 }
 

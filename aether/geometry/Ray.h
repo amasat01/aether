@@ -6,7 +6,7 @@
 /**
  * @file Ray.h
  * @brief `aether::geometry::rayTriangle` / `rayAabb` / `raySphere`: ray
- *        intersection on one lane, `float` or `double`.
+ *        intersection for one sample, `float` or `double`.
  *
  * Every primitive returns a `Vec4`: `v[0]` is the hit flag (1 or 0), `v[1..3]`
  * the values below. The values are always the computed ones, also on a miss, so
@@ -47,7 +47,7 @@
 namespace aether {
 namespace geometry {
 
-/** @brief Four values of one lane, returned by value. */
+/** @brief Four values of one sample, returned by value. */
 template<class Real>
 struct Vec4 {
     Real v[4];

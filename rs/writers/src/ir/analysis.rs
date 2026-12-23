@@ -58,7 +58,7 @@ extern "C" {
     /// Whether the node is a call of a library function (`*out` is 0 or 1).
     pub fn rw_cost_is_library_call(ctx: *mut rx_ctx, node: u32, out: *mut c_int) -> c_int;
     /// Whether the node is a linear-algebra node of any kind (`*out` is 0 or 1); which kinds branch
-    /// per lane is the writer's.
+    /// per sample is the writer's.
     pub fn rw_linalg_is_linalg(ctx: *mut rx_ctx, node: u32, out: *mut c_int) -> c_int;
     /// Whether a dispatch node renders as a switch (`*out` is 0 or 1).
     pub fn rw_dispatch_switch_form(ctx: *mut rx_ctx, node: u32, out: *mut c_int) -> c_int;
@@ -83,7 +83,7 @@ extern "C" {
         block_run: i64,
         out: *mut KeyRun,
     ) -> c_int;
-    /// Whether one trip of the loop is safe to run and discard for a stopped lane (`*out` is 0 or
+    /// Whether one trip of the loop is safe to run and discard for a stopped sample (`*out` is 0 or
     /// 1).
     pub fn rw_loops_speculative_step(ctx: *mut rx_ctx, lp: u32, out: *mut c_int) -> c_int;
     /// Whether the node places a value in a plane (`*out` is 0 or 1).
@@ -502,7 +502,7 @@ pub fn key_run(
         )
     };
     if st != RX_OK {
-        return Err(aether_contract::refuse::nib("needs analysis lanes.key_run"));
+        return Err(aether_contract::refuse::nib("needs analysis key_run"));
     }
     let form = ["none", "proven", "sorted", "tested"]
         .get(run.form as usize)
@@ -516,7 +516,7 @@ pub fn key_run(
     }))
 }
 
-/// The compensated target of a kernel's sinks: its name and whether it is the lane's own column;
+/// The compensated target of a kernel's sinks: its name and whether it is the sample's own column;
 /// `None` when there is
 /// none. Refuses (the door's message) when the outputs do not name exactly one target.
 pub fn compensated_target(
@@ -555,8 +555,8 @@ pub fn compensated_target(
     Ok((target.found != 0).then_some((name, target.own_column != 0)))
 }
 
-/// The sinks of a boxed entry for a box of `lanes` lanes along lane axis `axis`, `stride` flat
-/// lanes apart.
+/// The sinks of a boxed entry for a box of `lanes` lanes along sample axis `axis`, `stride` flat
+/// samples apart.
 pub fn boxed_sinks(
     ctx: RxCtxPtr,
     sinks: &[u32],
@@ -588,7 +588,7 @@ pub fn boxed_sinks(
 
 /// The kernel's sinks with the least-squares nodes lowered, or `None` when there is nothing to
 /// lower. `max_dim` is the
-/// target's largest dimension one lane factors alone.
+/// target's largest dimension one sample factors alone.
 pub fn lowered_sinks(
     ctx: RxCtxPtr,
     sinks: &[u32],

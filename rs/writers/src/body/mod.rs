@@ -190,7 +190,7 @@ pub struct Frame<'e> {
     pub placed: bool,
     /// The handles of the nodes a placed write absorbed: their text is written by that write.
     pub absorbed: std::collections::HashSet<u32>,
-    /// The lane proxies the text reads.
+    /// The sample proxies the text reads.
     pub proxies: Vec<Proxy>,
     /// The runtime-index stores of the body: their runs and the nodes the runs swallow.
     pub(crate) stores: stores::storeplan::Plan,

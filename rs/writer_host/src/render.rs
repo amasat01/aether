@@ -319,7 +319,7 @@ struct EntryShape {
 }
 
 /// The interchanged-loop form of a unit, when its walk has one: the loops the host runs
-/// interchanged are a lane split for
+/// interchanged are a sample split for
 /// a finishing kernel, else the body cut at them, run as trips outside and the tile's lanes inside.
 #[derive(Default)]
 struct Interchange {
@@ -327,11 +327,11 @@ struct Interchange {
     text: Option<String>,
     /// The needs of the lane text, recorded while it was written.
     needs: aether_writers::body::frame::needs::Needs,
-    /// The prelude and export of a lane split.
+    /// The prelude and export of a sample split.
     split: Option<SplitExtra>,
 }
 
-/// The helper text and the export a lane split adds to the unit.
+/// The helper text and the export a sample split adds to the unit.
 struct SplitExtra {
     /// The helpers the split's text needs.
     prelude: String,
@@ -359,7 +359,7 @@ fn refuse_unwritten(unit: &Unit, m: &Mode, two_path: bool) -> Result<(), Refusal
     Ok(())
 }
 
-/// The helpers the text adds after the common prelude: the lane split's own, the interchanged
+/// The helpers the text adds after the common prelude: the sample split's own, the interchanged
 /// loops' (with the tile helper when
 /// their text names it), or the blend and mask helpers the body asks for.
 fn extra_prelude(
@@ -402,9 +402,9 @@ fn is_plain_frame(unit: &Unit, scanned: &BodyNeeds, sums: &[u32]) -> bool {
         && sums.is_empty()
 }
 
-/// The lane split of a finishing kernel, when the unit has one: its text, needs, prelude and
+/// The sample split of a finishing kernel, when the unit has one: its text, needs, prelude and
 /// export.
-fn lane_split_form(
+fn sample_split_form(
     ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
@@ -436,7 +436,7 @@ fn lane_split_form(
     }))
 }
 
-/// The interchanged-loop form of the unit: a finishing kernel as a lane split, else the body cut at
+/// The interchanged-loop form of the unit: a finishing kernel as a sample split, else the body cut at
 /// the loops the host runs
 /// interchanged. Empty when the frame is not the plain one or the walk has neither.
 fn interchange_of(
@@ -462,7 +462,7 @@ fn interchange_of(
     }
     if let Some(fin) = &shape.lane.finish {
         let m = mode_of(unit.scalar);
-        if let Some(found) = lane_split_form(ctx, walk, unit, shape, fin, &m)? {
+        if let Some(found) = sample_split_form(ctx, walk, unit, shape, fin, &m)? {
             return Ok(found);
         }
     }
@@ -470,7 +470,7 @@ fn interchange_of(
     if cut.is_empty() {
         return Ok(Interchange::default());
     }
-    let (segments, mut needs) = aether_writers::lanes::lane_segments(
+    let (segments, mut needs) = aether_writers::lanes::sample_segments(
         ctx,
         walk,
         unit,
@@ -575,7 +575,7 @@ fn entry_lines(
     Ok(tiled_or(tiled, with_runs(framed, runs)?))
 }
 
-/// The export lines of the unit: its exported sizes, and the lane split's export or the blank line
+/// The export lines of the unit: its exported sizes, and the sample split's export or the blank line
 /// the interchanged text
 /// follows.
 fn export_lines(unit: &Unit, interchange: &Interchange) -> Result<String, Refusal> {
@@ -1308,7 +1308,7 @@ mod tests {
     /// (5) and that word. The emitted frame is compiled as written; only the views, the sample index
     /// and the entry around it are stood in here.
     #[test]
-    fn an_emitted_checked_read_runs_the_lane_inside_and_claims_the_word_outside() {
+    fn an_emitted_checked_read_runs_the_sample_inside_and_claims_the_word_outside() {
         let cases = [
             (1, "{2, 7}", 2, 4, "0 0 61 0 | 5 7\n"),
             (2, "{1, 9}", 4, 4, "0 0 61 81 | 5 9\n"),
@@ -1412,7 +1412,7 @@ int main() {{
     /// would leave the plane, which the address sanitizer stops) adds nothing and its word and the
     /// map's slot are in the fault cells.
     #[test]
-    fn an_emitted_checked_sum_adds_the_lanes_inside_and_claims_the_word_outside() {
+    fn an_emitted_checked_sum_adds_the_samples_inside_and_claims_the_word_outside() {
         for (bits, width) in [(MapBits::B32, 32), (MapBits::B64, 64)] {
             let checked = aether_writers::testing::checked_set(bits, 1);
             let mut plain = checked.clone();

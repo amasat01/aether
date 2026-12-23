@@ -36,7 +36,7 @@ namespace aether::trace {
 class Var;
 
 /** @brief A new IR context that declares, besides the core classes, the
- * wing kinds a front end records (a sum in lane order is one of them). */
+ * wing kinds a front end records (a sum in sample order is one of them). */
 inline rx_ctx* newContext()
 {
     rx_ctx* c = rx_ctx_new();

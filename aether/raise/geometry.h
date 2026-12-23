@@ -18,7 +18,7 @@
 
 namespace aether::geometry {
 
-/** @brief Four values of one lane, read by element. */
+/** @brief Four values of one sample, read by element. */
 template<class Real>
 struct Vec4 {
     Real v[4];

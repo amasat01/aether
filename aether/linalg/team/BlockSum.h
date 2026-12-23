@@ -26,9 +26,9 @@ namespace team {
  * @brief `g[i*Q + j] = sum_{r < count} u[row(r)*strideU + i] * v[row(r)*strideV + j]`.
  *
  * `row(r)` is `rowOf(r)`: the sample of the r-th term, any callable from an ordinal to a row index, so
- * the summed samples need not be contiguous (a sum over a leading or a middle axis of a lane grid reads
+ * the summed samples need not be contiguous (a sum over a leading or a middle axis of a sample grid reads
  * them at the strides of the summed axes). With `rowsPer = M > 1` each sample owns `M` consecutive
- * rows (`M x P` per sample, as in `transpose(A) A` of a per-lane `M x P` block): `count` counts samples, sample `r` is
+ * rows (`M x P` per sample, as in `transpose(A) A` of a per-sample `M x P` block): `count` counts samples, sample `r` is
  * `rowOf(r)`, and its rows `sample*M .. sample*M + M - 1` are added in
  * order, so the sum equals the expanded row list's. `rowsPer = 1` is the plain form.
  * Rows are visited in ascending `r`. Entry `(i, j)` is written to

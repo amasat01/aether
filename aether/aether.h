@@ -122,7 +122,7 @@
  * (`err/DeviceFlag.h`: the missing device-visible half of the
  * host-throw error contract `err/Error.h` states but cannot itself
  * express from device code) — plus `aether::accum::run` (`accum/run.h`:
- * a keyed sum with one atomic per run of lanes that share a slot).
+ * a keyed sum with one atomic per run of samples that share a slot).
  *
  * `view/TableView.h` (`TableView<T,Extents>`/`makeTableView` — a thin
  * alias over `View<const T,Extents,layout_right>`/`make_view`) and
@@ -162,7 +162,7 @@
  * `dtype/Fetch.h` also joins `aether/device.h` (see that header's own
  * docstring).
  *
- * `aether::linalg` (`linalg/linalg.h` — per-lane LU, Cholesky and Jacobi
+ * `aether::linalg` (`linalg/linalg.h` — per-sample LU, Cholesky and Jacobi
  * `eigh` on small static matrices, host and device).
  *
  * `View::component<I>` (`view/View.h` — a writable rank-1 strided view

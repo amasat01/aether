@@ -1,5 +1,5 @@
 //! The data model of the lane features: a loop cut out of a body, a body cut at its interchanged
-//! loops (lane segments) and a lane split. Each holds buffers (lines with the declarations and
+//! loops (sample segments) and a sample split. Each holds buffers (lines with the declarations and
 //! marks they carry), not bare text, so that a reader asks the records and never rescans text.
 use crate::body::{Buffer, Ty};
 
@@ -18,13 +18,13 @@ pub struct Carry {
     pub init_reads: std::collections::BTreeSet<String>,
 }
 
-/// One loop cut out of the body: where the segment before it ends, one trip of it for one lane,
+/// One loop cut out of the body: where the segment before it ends, one trip of it for one sample,
 /// and what the wing needs to
-/// run its trips outside and the lanes inside.
+/// run its trips outside and the samples inside.
 pub struct CutLoop {
     /// The number of lines emitted before the loop.
     pub mark: usize,
-    /// One trip of the loop, rendered for one lane.
+    /// One trip of the loop, rendered for one sample.
     pub step: Buffer,
     /// Per carried slot: its name, type, the text of its initial value and the name of its
     /// next value.
@@ -41,7 +41,7 @@ pub struct CutLoop {
     pub trips: i64,
     /// The name of the break flag, or `false` for a loop without a break.
     pub exit: String,
-    /// Whether one trip may run for a stopped lane and be discarded by a select.
+    /// Whether one trip may run for a stopped sample and be discarded by a select.
     pub speculative: bool,
     /// A runtime count's header: index type, begin, comparison, end.
     pub bounds: Option<(String, String, String, String)>,
@@ -53,7 +53,7 @@ pub struct CutLoop {
 
 /// A body cut at the interchanged loops: the segments around them, each loop, the types of the
 /// names a later text reads.
-pub struct LaneSegments {
+pub struct SampleSegments {
     /// The body-wide mask condition, when the kernel is guarded; no segment contains the guard.
     pub guard: Option<String>,
     /// The text before the first cut, between cuts and after the last.
@@ -70,14 +70,14 @@ pub struct LaneSegments {
 /// that reads nothing per sample is not a one-line declaration.
 #[derive(Default)]
 pub struct SampleFree {
-    /// The indexes in `LaneSplit::pre` of the one-line declarations, in the head's order.
+    /// The indexes in `SampleSplit::pre` of the one-line declarations, in the head's order.
     pub at: Vec<usize>,
     /// The names those declarations introduce.
     pub names: Vec<String>,
 }
 
 /// A fused-step body cut at its one loop: `pre` and `post` exclude the guard, `step` is one trip.
-pub struct LaneSplit {
+pub struct SampleSplit {
     /// The body-wide mask condition, when the kernel is guarded.
     pub guard: Option<String>,
     /// The text before the loop, without the guard.
@@ -101,7 +101,7 @@ pub struct LaneSplit {
     pub index_type: String,
     /// The name of the break flag.
     pub exit: String,
-    /// Whether one trip may run for a stopped lane and be discarded.
+    /// Whether one trip may run for a stopped sample and be discarded.
     pub speculative: bool,
     /// The operations of the loop's own body nodes.
     pub op_count: usize,

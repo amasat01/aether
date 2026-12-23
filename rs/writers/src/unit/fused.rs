@@ -1,6 +1,6 @@
 //! A fused lane group: one kernel record holding several lanes, each with its own sinks and walk.
-//! The body is the lanes' bodies
-//! in order, each in a scope of its own led by a `// lane <name>` comment, rendered by the same
+//! The body is the samples' bodies
+//! in order, each in a scope of its own led by a `// sample <name>` comment, rendered by the same
 //! renderer as a solo kernel.
 use crate::body::frame::needs::{Needs, Rendered};
 use crate::body::render_body_over_with_needs;

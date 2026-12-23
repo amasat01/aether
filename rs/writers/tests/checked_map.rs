@@ -1,6 +1,6 @@
 //! A caller's index map is read range-checked: the contract states the fault binding of the map
 //! and carries it through the wire, and each writer refuses by name a fault binding it cannot
-//! honour and a form that reads the map words without skipping a lane.
+//! honour and a form that reads the map words without skipping a sample.
 // the IR core and the wing analyses the door declares resolve against these crates in this test binary
 use raptor_ir as _;
 use raptor_wings as _;
@@ -170,10 +170,10 @@ fn a_keyed_sum_over_a_caller_map_reads_its_own_rows_and_never_the_map_on_both_ta
     }
 }
 
-/// Under a lane set a stage's rows are only those the stage before it stored; an input plane read
+/// Under a sample set a stage's rows are only those the stage before it stored; an input plane read
 /// in place would add every sample's row, listed or not, so such a stage is refused by name.
 #[test]
-fn a_team_stage_over_a_lane_set_that_reads_an_input_in_place_is_refused_by_name() {
+fn a_team_stage_over_a_sample_set_that_reads_an_input_in_place_is_refused_by_name() {
     let unit = checked_unit();
     let mut stage = stage_over(&unit, MapBits::B32);
     stage.reads = vec![1];
@@ -188,7 +188,7 @@ fn a_team_stage_over_a_lane_set_that_reads_an_input_in_place_is_refused_by_name(
     assert_eq!(why.kind, RefusalKind::NotWritten);
     assert!(
         why.reason
-            .contains("a team stage over a lane set that reads an input plane in place"),
+            .contains("a team stage over a sample set that reads an input plane in place"),
         "{}",
         why.reason
     );

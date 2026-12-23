@@ -13,7 +13,7 @@ extern "C" {
 }
 
 /// The dtype of a counter a writer adds of its own over a range the IR states as an index (a lane of a warp or a group, a trip
-/// of a lane loop, an element of a fixed extent): the IR's index integer, whose row gives its width.
+/// of a sample loop, an element of a fixed extent): the IR's index integer, whose row gives its width.
 pub const COUNTER: &str = "i32";
 
 /// The dtype of a sample position and of a count the writer adds of its own across the samples of a run (the trips of every

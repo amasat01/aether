@@ -1,4 +1,4 @@
-//! The cut of a loop for the lane interchange and the lane split, and the wing text for each.
+//! The cut of a loop for the lane interchange and the sample split, and the wing text for each.
 pub mod cut;
 pub mod model;
 pub mod split;
@@ -13,14 +13,14 @@ use aether_contract::types::Unit;
 
 /// The body cut at the given top-level loops, which the host runs interchanged: `None` when a
 /// value crossing a cut has no recorded type (the unit then keeps its plain body).
-pub fn lane_segments(
+pub fn sample_segments(
     ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
     wing: WingView,
     indent: &str,
     cut: &[u32],
-) -> Result<(cut::LaneSegments, Needs), Refusal> {
+) -> Result<(cut::SampleSegments, Needs), Refusal> {
     let mut emitter = cut::CutEmitter::default();
     render_cut(ctx, walk, unit, wing, indent, cut, &mut emitter)?;
     emitter
@@ -28,15 +28,15 @@ pub fn lane_segments(
         .ok_or_else(|| fault("the cut render did not finish"))
 }
 
-/// The body cut at its one loop for the lane split of a finishing kernel: `None` when the body is
+/// The body cut at its one loop for the sample split of a finishing kernel: `None` when the body is
 /// not that shape.
-pub fn lane_split(
+pub fn sample_split(
     ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
     wing: WingView,
     indent: &str,
-) -> Result<Option<(split::LaneSplit, Needs)>, Refusal> {
+) -> Result<Option<(split::SampleSplit, Needs)>, Refusal> {
     let Some(lp) = split::candidate(ctx, walk)? else {
         return Ok(None);
     };

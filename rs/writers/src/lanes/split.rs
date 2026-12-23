@@ -1,10 +1,10 @@
-//! The lane split of a finishing kernel: the body cut at its one lowered loop with a tail
+//! The sample split of a finishing kernel: the body cut at its one lowered loop with a tail
 //! break. The text before the loop
 //! (its head), one trip of the loop and the text after it (its tail) are rendered apart, so the
 //! host can run the trips of
 //! a whole tile of samples side by side.
 use super::cut::{Carry, CutLoop};
-pub use super::model::{LaneSplit, SampleFree};
+pub use super::model::{SampleFree, SampleSplit};
 use crate::body::frame::needs::Needs;
 use crate::body::loops::{body_fanout, int, read_head, render_scope, LoopHead};
 use crate::body::Buffer;
@@ -336,14 +336,14 @@ fn count_ops(f: &Frame, lp: u32) -> Result<usize, Refusal> {
     Ok(op_count)
 }
 
-/// The loop emitter of the lane split: records the one loop's trip, and at the end the split of the render with its needs.
+/// The loop emitter of the sample split: records the one loop's trip, and at the end the split of the render with its needs.
 pub(crate) struct SplitEmitter {
     /// The loop the split is cut at.
     lp: u32,
     /// The cut loops written so far (at most the one).
     cuts: Vec<CutLoop>,
     /// The finished split and needs, set by `finish`; `None` when the body is not that shape.
-    pub(crate) done: Option<(LaneSplit, Needs)>,
+    pub(crate) done: Option<(SampleSplit, Needs)>,
 }
 
 impl SplitEmitter {
@@ -379,7 +379,7 @@ fn assemble(
     cuts: &[CutLoop],
     guard: Option<String>,
     lp: u32,
-) -> Result<Option<LaneSplit>, Refusal> {
+) -> Result<Option<SampleSplit>, Refusal> {
     let Some(cut) = cuts.first() else {
         return Ok(None);
     };
@@ -400,7 +400,7 @@ fn assemble(
     };
     let sample_free = sample_free_lines(f, lp, carry_count, &live_ins, &pre)?;
     let op_count = count_ops(f, lp)?;
-    Ok(Some(LaneSplit {
+    Ok(Some(SampleSplit {
         guard,
         pre,
         step: cut.step.clone(),

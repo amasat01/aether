@@ -1,5 +1,5 @@
 //! The host wing of the writers: a loop over the samples in a C++ translation unit the host compiler builds, written around
-//! the body the writer core renders. It holds the host's unit text, its lane interchange and lane split, and states the
+//! the body the writer core renders. It holds the host's unit text, its lane interchange and sample split, and states the
 //! wing's facts and spelling (`Host`).
 #![warn(missing_docs)]
 #![warn(clippy::missing_docs_in_private_items)]

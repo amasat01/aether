@@ -195,7 +195,7 @@ pub fn scratch_cell(name: &str, component: Option<usize>, index: &str) -> String
 }
 
 /// The slots of the runtime's in-leaf reduction tree (`eagle/reduce/canonical.h`): the terms of a lane count above this fold into
-/// slot `lane % SLOTS` in lane order before the halving tree runs.
+/// slot `lane % SLOTS` in sample order before the halving tree runs.
 pub const TREE_SLOTS: i64 = 256;
 
 /// The most lanes one in-leaf tree holds (`slots * terms` of the runtime): a group sum over more lanes would continue with the
@@ -208,7 +208,7 @@ pub enum Association {
     /// The runtime's fixed tree: the two halves of the slots are added, the width halving down to one.
     Tree,
     /// One by one in rank order.
-    Lane,
+    Sample,
 }
 
 /// The name the value of the group-wide reduce `node` is read under, after the reduction.
@@ -299,7 +299,7 @@ pub fn reduce_bind(node: u32, dtype: &str) -> Result<String, Refusal> {
 
 /// The block that reduces the work array of `node` to its first element over the `hawk_size` lanes of the group (a group of at
 /// most `bound` lanes). `Association::Tree` is the association of the runtime's in-leaf
-/// tree: lane `l` of a count above `TREE_SLOTS` folds into slot `l % TREE_SLOTS` in lane order, then for the width halving from
+/// tree: lane `l` of a count above `TREE_SLOTS` folds into slot `l % TREE_SLOTS` in sample order, then for the width halving from
 /// half the slots to one, slot `t < width` takes slot `t + width` when that one is present. A width is a literal, so the compiler
 /// sees a fixed distance between the two halves and vectorises the loop.
 pub fn reduce_fold(
@@ -312,7 +312,7 @@ pub fn reduce_fold(
     let held = scratch_type(dtype)?;
     let mut steps = vec![];
     match association {
-        Association::Lane => {
+        Association::Sample => {
             let step = fold(op, dtype, "hawk_acc", &format!("{work}[hawk_k]"))?;
             steps.push(format!("{held} hawk_acc = {work}[0];"));
             steps.push(format!(
@@ -539,7 +539,7 @@ mod tests {
         );
     }
 
-    /// Oracle: lanes above the slot count fold into slot `lane % 256` in lane order, in blocks of 256, before the tree starts at
+    /// Oracle: lanes above the slot count fold into slot `lane % 256` in sample order, in blocks of 256, before the tree starts at
     /// width 128.
     #[test]
     fn a_tree_sum_above_the_slot_count_folds_the_extra_lanes_into_the_slots_first() {
@@ -555,8 +555,8 @@ mod tests {
 
     /// Oracle: the serial order is one loop from the first lane to the last, whatever the bound.
     #[test]
-    fn a_lane_order_sum_is_one_serial_loop_in_rank_order() {
-        let lines = reduce_lines(3, ("sum", "f64"), Association::Lane, 8).unwrap();
+    fn a_sample_order_sum_is_one_serial_loop_in_rank_order() {
+        let lines = reduce_lines(3, ("sum", "f64"), Association::Sample, 8).unwrap();
         assert_eq!(
             lines,
             vec![
@@ -575,7 +575,7 @@ mod tests {
     #[test]
     fn the_order_free_reduces_fold_by_their_own_operator() {
         let fold_of =
-            |op, dtype| reduce_lines(7, (op, dtype), Association::Lane, 4).unwrap()[2].clone();
+            |op, dtype| reduce_lines(7, (op, dtype), Association::Sample, 4).unwrap()[2].clone();
         assert!(fold_of("min", "f64")
             .contains("hawk_acc = aether::math::fmin(hawk_acc, hawk_work_7[hawk_k]);"));
         assert!(fold_of("max", "f32")

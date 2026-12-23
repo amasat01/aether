@@ -10,7 +10,7 @@
  *
  * An operand is a raw row-major pointer or a per-sample operand: a proxy
  * `view[i]` of a plane, or an `Item`. A proxy is read and written element by
- * element through `rt::detail::at` (`aether/expr/Rt.h`), so a lane never
+ * element through `rt::detail::at` (`aether/expr/Rt.h`), so a sample never
  * copies a plane it only reads.
  */
 

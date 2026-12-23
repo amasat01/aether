@@ -18,7 +18,7 @@ constexpr std::size_t kLength = 12;
 constexpr int kLow            = -3;
 constexpr int kHigh           = 14;
 constexpr std::size_t kRows   = kHigh - kLow + 1;
-constexpr std::size_t kLanes  = 16;
+constexpr std::size_t kSamples  = 16;
 constexpr std::size_t kGroup  = 8;
 
 /// A view over `data` with `length` elements.
@@ -67,16 +67,16 @@ int main()
             return different("tableZero", s, read[s], want);
     }
 
-    std::vector<double> x(kLanes), y(kLanes);
-    for (std::size_t lane = 0; lane < kLanes; ++lane)
-        x[lane] = 0.5 + static_cast<double>(lane);
-    aether::launchGroups(aether::lanes(kGroup), kLanes,
-        [&](std::size_t lane) { physics::groupZero(x[lane], y[lane]); });
-    for (std::size_t lane = 0; lane < kLanes; ++lane) {
-        const bool last   = lane % kGroup == kGroup - 1;
-        const double want = last ? 0.0 : x[lane + 1];
-        if (y[lane] != want)
-            return different("groupZero", lane, y[lane], want);
+    std::vector<double> x(kSamples), y(kSamples);
+    for (std::size_t sample = 0; sample < kSamples; ++sample)
+        x[sample] = 0.5 + static_cast<double>(sample);
+    aether::launchGroups(aether::lanes(kGroup), kSamples,
+        [&](std::size_t sample) { physics::groupZero(x[sample], y[sample]); });
+    for (std::size_t sample = 0; sample < kSamples; ++sample) {
+        const bool last   = sample % kGroup == kGroup - 1;
+        const double want = last ? 0.0 : x[sample + 1];
+        if (y[sample] != want)
+            return different("groupZero", sample, y[sample], want);
     }
 
     std::vector<std::int32_t> slot  = { 0, 1, 0, 2, 1, 0 };

@@ -1,4 +1,4 @@
-//! Fixed C++ text of the host lane features: the interchanged lane loops, the lane split's entries and the mask helpers.
+//! Fixed C++ text of the host lane features: the interchanged lane loops, the sample split's entries and the mask helpers.
 /// The mask helpers of the host text; `@FINISH_LANES@` stands for the finished-count commit, `FINISH_LANES`, of a unit that
 /// finishes.
 const HOST_MASK_HELPERS: &str = r####"#if (defined(__AVX512F__) && defined(__GNUC__) && !defined(__clang__)) || defined(__aarch64__)

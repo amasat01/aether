@@ -153,7 +153,7 @@ struct Arg<aether::SampleIndex> {
     }
 };
 
-/** @brief An axis parameter: a lane axis of the launch, named by the parameter.
+/** @brief An axis parameter: a sample axis of the launch, named by the parameter.
  * It adds no plane; the group may span it. */
 template<std::size_t Extent>
 struct Arg<aether::Axis<Extent>> {

@@ -34,7 +34,7 @@ pub fn of(ctx: RxCtxPtr, walk: u32, unit: &Unit) -> Result<Option<u32>, Refusal>
     Ok(None)
 }
 
-/// One lane axis of the launch: its extent, its stride (lanes between two neighbours along it) and whether it spans a group.
+/// One sample axis of the launch: its extent, its stride (samples between two neighbours along it) and whether it spans a group.
 pub struct Axis {
     /// The text of the extent.
     extent: String,
@@ -72,8 +72,8 @@ fn product(factors: &[&str]) -> String {
     }
 }
 
-/// The lane axes of an `axes` group, from the group's grid: the extents (a run-time extent is the launch's lanes over the others)
-/// and strides in lane order, and which axes span a group.
+/// The sample axes of an `axes` group, from the group's grid: the extents (a run-time extent is the launch's samples over the others)
+/// and strides in sample order, and which axes span a group.
 fn grid_axes(
     ctx: RxCtxPtr,
     group: u32,
@@ -91,7 +91,7 @@ fn grid_axes(
         return Err(unwritten(
             wing,
             unit,
-            "a group over a launch with two run-time lane axes",
+            "a group over a launch with two run-time sample axes",
         ));
     }
     let extents: Vec<String> = grid
@@ -713,9 +713,9 @@ fn combines_of(
             Association::Tree
         } else {
             match GroupOrder::read(&safe::text_field(ctx, node, "order").map_err(refused)?)? {
-                GroupOrder::Sample => Association::Lane,
+                GroupOrder::Sample => Association::Sample,
                 GroupOrder::Any if tree_holds => Association::Tree,
-                GroupOrder::Any => Association::Lane,
+                GroupOrder::Any => Association::Sample,
                 GroupOrder::Tree if op == "sum" && !tree_holds => {
                     return Err(unwritten(
                         wing,

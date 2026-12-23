@@ -90,7 +90,7 @@ pub(crate) fn is_lane_pointer_plane(f: &Frame, leaf: u32, role: &str) -> Result<
     Ok(role == "plane_in" && !has_axes(f, leaf)?)
 }
 
-/// An indexed read of a leaf at another lane or cell, spelled by the leaf's role.
+/// An indexed read of a leaf at another sample or cell, spelled by the leaf's role.
 pub fn at(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     let n = &f.node(p);
     let (leaf_p, ops_n, rank) = (f.opp(p)[0], n.ops.len(), n.rank());
@@ -128,7 +128,7 @@ pub fn at(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     if text.contains("hawk_abi::view_item<") {
         f.need(Need::ViewItem);
     }
-    // a plane read at another lane that only library calls read is their per-sample operand as it
+    // a plane read at another sample that only library calls read is their per-sample operand as it
     // is, not a copy of the row
     if rank > 0
         && !matches!(role.as_str(), "lookup" | "wide_in")

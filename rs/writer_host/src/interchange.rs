@@ -1,4 +1,4 @@
-//! The host's loop interchange: a body cut at its interchanged loops (the core's lane segments)
+//! The host's loop interchange: a body cut at its interchanged loops (the core's sample segments)
 //! becomes one loop over tiles of
 //! samples, each cut loop running its trips outside and the tile's lanes inside. Every value a
 //! later text reads lives in a lane
@@ -9,7 +9,7 @@ use crate::lane_text::{
 use aether_contract::refuse::{nib, Refusal};
 use aether_writers::body::frame::namer::NameKind;
 use aether_writers::body::Ty;
-use aether_writers::lanes::cut::{Carry, CutLoop, LaneSegments};
+use aether_writers::lanes::cut::{Carry, CutLoop, SampleSegments};
 use aether_writers::spell::carry_type;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -138,7 +138,7 @@ fn unspelled(_: Declines) -> Refusal {
 /// The text of the interchanged loops over `[base, base + count)`, per tile of samples. Refused when a value crossing a cut
 /// has no recorded type or a lane row has no spelling: the old rule for keeping the per-sample loop there is not written.
 pub fn loop_interchange_text(
-    segs: &LaneSegments,
+    segs: &SampleSegments,
     needs: &mut aether_writers::body::frame::needs::Needs,
 ) -> Result<String, Refusal> {
     // the lane proxies read their rows through the tile-lane helper
@@ -162,7 +162,7 @@ struct CutNames {
 }
 
 /// Reads the names of the segments, the views and the steps from the buffers' records.
-fn cut_names(segs: &LaneSegments) -> CutNames {
+fn cut_names(segs: &SampleSegments) -> CutNames {
     let declared: Vec<BTreeSet<String>> = segs.segments.iter().map(|b| b.declared_all()).collect();
     let mut views: BTreeMap<String, String> = BTreeMap::new();
     for segment in &segs.segments {
@@ -205,7 +205,7 @@ fn cut_names(segs: &LaneSegments) -> CutNames {
 
 /// The values that cross a cut (a later segment or step reads what an earlier segment declares) and the carries, each in the
 /// lane row it lives in; refused when a crossing value has no recorded type.
-fn crossing_rows(segs: &LaneSegments, names: &CutNames) -> Result<Rows, Refusal> {
+fn crossing_rows(segs: &SampleSegments, names: &CutNames) -> Result<Rows, Refusal> {
     let n = segs.loops.len();
     let type_of = |name: &str| segs.types.iter().find(|t| t.0 == name).map(|t| t.1.clone());
     let mut rows = Rows {
@@ -238,7 +238,7 @@ fn crossing_rows(segs: &LaneSegments, names: &CutNames) -> Result<Rows, Refusal>
 }
 
 /// The declarations ahead of the tile loop: the tile bounds, the lane rows, the plane rows and the runtime bounds' arrays.
-fn tile_decls(segs: &LaneSegments, rows: &Rows) -> Result<Vec<String>, Refusal> {
+fn tile_decls(segs: &SampleSegments, rows: &Rows) -> Result<Vec<String>, Refusal> {
     let mut lines: Vec<String> = vec![
         "    constexpr aether::offset_t hawk_tile = hawk_abi::kHostLoopTile;".into(),
         "    const aether::offset_t hawk_lo = static_cast<aether::offset_t>(base);".into(),
@@ -281,7 +281,7 @@ fn tile_decls(segs: &LaneSegments, rows: &Rows) -> Result<Vec<String>, Refusal> 
 /// The loop over the samples of a tile that runs segment `s`: its prologue, the rows it reads, the segment, the rows it
 /// writes and the initial values of the loop that follows it.
 fn segment_loop(
-    segs: &LaneSegments,
+    segs: &SampleSegments,
     names: &CutNames,
     rows: &Rows,
     proxy_lines: &[String],
@@ -294,7 +294,7 @@ fn segment_loop(
 
 /// The head of a segment's loop: the sample indexes, the proxies, the views it uses and the guard.
 fn segment_prologue(
-    segs: &LaneSegments,
+    segs: &SampleSegments,
     names: &CutNames,
     proxy_lines: &[String],
     s: usize,
@@ -330,7 +330,7 @@ fn segment_prologue(
 
 /// A segment's rows read, its text, the rows it writes and the initial values of the loop after it.
 fn segment_body(
-    segs: &LaneSegments,
+    segs: &SampleSegments,
     names: &CutNames,
     rows: &Rows,
     s: usize,
@@ -391,7 +391,7 @@ fn segment_body(
 }
 
 /// The text of the interchanged loops.
-fn build(segs: &LaneSegments) -> Result<String, Refusal> {
+fn build(segs: &SampleSegments) -> Result<String, Refusal> {
     let n = segs.loops.len();
     let names = cut_names(segs);
     let rows = crossing_rows(segs, &names)?;

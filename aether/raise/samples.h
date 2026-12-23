@@ -16,7 +16,7 @@
 
 namespace aether {
 
-/** @brief The index of the sample this lane runs for. */
+/** @brief The index of the sample the kernel body runs for. */
 inline Int sampleIndex()
 {
     return Int(trace::makeNew("SampleIndex", "()"));

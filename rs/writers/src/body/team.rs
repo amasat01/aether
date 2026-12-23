@@ -18,7 +18,7 @@ pub fn stmt(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     }
 }
 
-/// The offset of the lane's own slice of a scratch plane: `static_cast<std::size_t>(<index>) *
+/// The offset of the sample's own slice of a scratch plane: `static_cast<std::size_t>(<index>) *
 /// <size>`.
 fn slice_base(index: &str, size: usize) -> String {
     format!("static_cast<std::size_t>({index}) * {size}")
@@ -37,7 +37,7 @@ fn read(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     if f.node(p).rank() == 0 {
         return Err(nib("a team read of a scalar"));
     }
-    // the slice index is the lane's own: no rule folds it, so a rule other than `unchecked` would be dropped silently
+    // the slice index is the sample's own: no rule folds it, so a rule other than `unchecked` would be dropped silently
     if text_field(f.ctx(), f.node(p).h, "edge")? != "unchecked" {
         return Err(nib("a team read under an edge rule"));
     }
@@ -102,7 +102,7 @@ pub fn store_in_loop(f: &mut Frame, h: u32) -> Result<(), Refusal> {
     write(f, h, (&value, Held::Item), &index, &[], false)
 }
 
-/// The statement of a store into the lane's own slice of the scratch plane the node `h` names:
+/// The statement of a store into the sample's own slice of the scratch plane the node `h` names:
 /// `held` the value and how it holds its elements, `index` its slice.
 fn write(
     f: &mut Frame,

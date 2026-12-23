@@ -1,5 +1,5 @@
-// Kernels that read a sum or a mean over the lanes along some axes of the
-// launch back as a value: the sum names the axes it adds over, and every lane
+// Kernels that read a sum or a mean over the samples along some axes of the
+// launch back as a value: the sum names the axes it adds over, and every sample
 // reads the result for its own coordinates along the others. They are raised,
 // not run.
 #pragma once
@@ -32,7 +32,7 @@ inline void columnShares(aether::Axis<aether::dyn> row, aether::Axis<4> col,
     y = x / aether::sum(x, aether::over(row));
 }
 
-/// `columnShares` with the sum added in lane order.
+/// `columnShares` with the sum added in sample order.
 inline void columnOrdered(aether::Axis<aether::dyn> row, aether::Axis<4> col,
     aether::PerSample<Real> x, aether::Mutable<Real> y)
 {

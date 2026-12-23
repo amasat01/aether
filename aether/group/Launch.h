@@ -10,14 +10,15 @@
  * The launcher forms the groups of a launch by the rules the written unit
  * states: `lanes(n)` takes consecutive lanes (the last group may be partial and
  * has its real size); `over(axes...)` takes the lanes along the named axes of
- * the launch's grid, the other axes enumerating the groups in lane order;
- * `key(plane, keys)` takes the lanes that hold one key, in lane order, a key no
- * lane holds being an empty group. It runs the lanes of one group together, one
+ * the launch's grid, the other axes enumerating the groups in sample order;
+ * `key(plane, keys)` takes the lanes that hold one key, in sample order, a
+ * key no lane holds being an empty group. It runs the lanes of one group together, one
  * host thread per lane, each seeing its group as `Group::of(rank, size,
  * barrier, context)`, and the groups one after another.
  *
- *     aether::launchGroups(aether::lanes(8), laneCount, [&](std::size_t lane) {
- *         groupTotal(x[lane], y[lane]);
+ *     aether::launchGroups(aether::lanes(8), sampleCount,
+ *         [&](std::size_t sample) {
+ *         groupTotal(x[sample], y[sample]);
  *     });
  *
  * This is the reference meaning of the author form, not the fast path: a thread
@@ -238,8 +239,8 @@ detail::Membership key(const Plane& plane, Keys keys)
     m.keys      = static_cast<long>(keys);
     m.plane     = &plane;
     m.planeData = plane.data();
-    m.readKey   = [](const void* p, std::size_t lane) {
-        return static_cast<long>((*static_cast<const Plane*>(p))(lane));
+    m.readKey   = [](const void* p, std::size_t sample) {
+        return static_cast<long>((*static_cast<const Plane*>(p))(sample));
     };
     return m;
 }
@@ -283,11 +284,11 @@ namespace aether {
 namespace detail {
 
 /** @brief The lanes of every group of a launch, groups in order, lanes of a
- * group in lane order. */
+ * group in sample order. */
 using GroupLanes = std::vector<std::vector<std::size_t>>;
 
-/** @brief The groups of `laneCount` lanes under `lanes(n)`. */
-inline GroupLanes formByCount(const Membership& m, std::size_t laneCount)
+/** @brief The groups of `sampleCount` samples under `lanes(n)`. */
+inline GroupLanes formByCount(const Membership& m, std::size_t sampleCount)
 {
     if (m.count < 1) {
         stopGroup("launchGroups",
@@ -296,32 +297,32 @@ inline GroupLanes formByCount(const Membership& m, std::size_t laneCount)
     }
     const auto size = static_cast<std::size_t>(m.count);
     GroupLanes groups;
-    for (std::size_t first = 0; first < laneCount; first += size) {
+    for (std::size_t first = 0; first < sampleCount; first += size) {
         std::vector<std::size_t> lanes;
-        for (std::size_t lane = first; lane < std::min(first + size, laneCount);
-            ++lane) {
-            lanes.push_back(lane);
+        const std::size_t end = std::min(first + size, sampleCount);
+        for (std::size_t sample = first; sample < end; ++sample) {
+            lanes.push_back(sample);
         }
         groups.push_back(std::move(lanes));
     }
     return groups;
 }
 
-/** @brief The groups of `laneCount` lanes under `key(plane, keys)`: group `k`
- * holds the lanes of key `k`. */
-inline GroupLanes formByKey(const Membership& m, std::size_t laneCount)
+/** @brief The groups of `sampleCount` samples under `key(plane, keys)`:
+ * group `k` holds the samples of key `k`. */
+inline GroupLanes formByKey(const Membership& m, std::size_t sampleCount)
 {
     GroupLanes groups(static_cast<std::size_t>(m.keys));
-    for (std::size_t lane = 0; lane < laneCount; ++lane) {
-        const long keyOfLane = m.readKey(m.plane, lane);
-        if (keyOfLane < 0 || keyOfLane >= m.keys) {
+    for (std::size_t sample = 0; sample < sampleCount; ++sample) {
+        const long keyOfSample = m.readKey(m.plane, sample);
+        if (keyOfSample < 0 || keyOfSample >= m.keys) {
             stopGroup("launchGroups",
-                "lane " + std::to_string(lane) + " holds key "
-                    + std::to_string(keyOfLane) + " outside [0, "
+                "sample " + std::to_string(sample) + " holds key "
+                    + std::to_string(keyOfSample) + " outside [0, "
                     + std::to_string(m.keys) + ")",
                 "keep every key of the plane below the number of keys");
         }
-        groups[static_cast<std::size_t>(keyOfLane)].push_back(lane);
+        groups[static_cast<std::size_t>(keyOfSample)].push_back(sample);
     }
     for (std::size_t k = 0; k < groups.size(); ++k) {
         if (m.maxSize >= 0
@@ -331,7 +332,7 @@ inline GroupLanes formByKey(const Membership& m, std::size_t laneCount)
                     + std::to_string(groups[k].size())
                     + " lanes, above maxSize(" + std::to_string(m.maxSize)
                     + ")",
-                "raise the maxSize or give the lanes more keys");
+                "raise the maxSize or give the samples more keys");
         }
     }
     groups.erase(
@@ -359,17 +360,17 @@ inline GroupLanes formByAxes(
                 "name in the grid every axis the group spans");
         }
     }
-    std::size_t laneCount = 1;
+    std::size_t sampleCount = 1;
     for (const GridAxis& axis : grid) {
-        laneCount *= axis.extent;
+        sampleCount *= axis.extent;
     }
     std::size_t groupCount = 1;
     for (std::size_t a = 0; a < grid.size(); ++a) {
         groupCount *= spanned[a] ? 1 : grid[a].extent;
     }
     GroupLanes groups(groupCount);
-    for (std::size_t lane = 0; lane < laneCount; ++lane) {
-        std::size_t rest  = lane;
+    for (std::size_t sample = 0; sample < sampleCount; ++sample) {
+        std::size_t rest  = sample;
         std::size_t id    = 0;
         std::size_t radix = 1;
         // the coordinates from the last axis, the fastest, to the first
@@ -381,7 +382,7 @@ inline GroupLanes formByAxes(
                 radix *= grid[a].extent;
             }
         }
-        groups[id].push_back(lane);
+        groups[id].push_back(sample);
     }
     return groups;
 }
@@ -424,29 +425,29 @@ inline void needGrid(const Membership& m, bool hasGrid)
 
 } // namespace detail
 
-/** @brief Runs `body(lane)` for each of `laneCount` lanes, the lanes of one
- * group together, under the membership `lanes(n)` or `key(plane, keys)`. */
+/** @brief Runs `body(sample)` for each of `sampleCount` samples, the lanes
+ * of one group together, under the membership `lanes(n)` or `key(plane, keys)`. */
 inline void launchGroups(const detail::Membership& membership,
-    std::size_t laneCount, const std::function<void(std::size_t)>& body)
+    std::size_t sampleCount, const std::function<void(std::size_t)>& body)
 {
     detail::needGrid(membership, false);
     const detail::GroupLanes groups
         = membership.kind == detail::MembershipKind::count
-        ? detail::formByCount(membership, laneCount)
-        : detail::formByKey(membership, laneCount);
+        ? detail::formByCount(membership, sampleCount)
+        : detail::formByKey(membership, sampleCount);
     detail::runGroups(membership, groups, body);
 }
 
 /** @brief The same under `key(plane, keys)` with the largest group stated. */
 inline void launchGroups(detail::Membership membership, const MaxSize& largest,
-    std::size_t laneCount, const std::function<void(std::size_t)>& body)
+    std::size_t sampleCount, const std::function<void(std::size_t)>& body)
 {
     membership.maxSize = largest.lanes;
-    launchGroups(membership, laneCount, body);
+    launchGroups(membership, sampleCount, body);
 }
 
-/** @brief Runs `body(lane)` for each lane of the launch shape `grid` (the last
- * axis varying fastest), the lanes along the axes of `over(...)` together. */
+/** @brief Runs `body(sample)` for each sample of the launch shape `grid`
+ * (the last axis varying fastest), the lanes along the axes of `over(...)` together. */
 inline void launchGroups(const detail::Membership& membership,
     const std::vector<GridAxis>& grid,
     const std::function<void(std::size_t)>& body)

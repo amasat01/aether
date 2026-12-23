@@ -972,8 +972,8 @@ TEST(LinalgTeamBlockSum, StridedOutputHoldsTheContiguousValuesToTheUlpBound)
 
 TEST(LinalgTeamBlockSum, RowsAtAStrideOrInAMixedRadixWalkAddAsTheGatheredRowsDo)
 {
-    constexpr std::size_t P = 4, Q = 3, lanes = 60;
-    const std::vector<double> u = randomVector<double>(lanes * P, 181), v = randomVector<double>(lanes * Q, 182);
+    constexpr std::size_t P = 4, Q = 3, samples = 60;
+    const std::vector<double> u = randomVector<double>(samples * P, 181), v = randomVector<double>(samples * Q, 182);
     // a sum over a leading axis (one progression) and over two summed axes with a kept axis between them (none)
     struct Stride {
         AETHER_DEVICEHOST() std::size_t operator()(std::size_t r) const { return 7 + r * 5; }

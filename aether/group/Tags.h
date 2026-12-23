@@ -25,12 +25,14 @@ inline constexpr Sample sample{ };
  * compile, and the error names `order::sample`. */
 struct Lane { };
 inline constexpr Lane lane{ };
+} // namespace order
 
+namespace detail {
 /** @brief False for every `V`: a `static_assert` on it fails only where the
  * template that holds it is used. */
 template<class V>
 inline constexpr bool retired = false;
-} // namespace order
+} // namespace detail
 
 /** @brief Tag of `Group::scan`: the running sum leaves out the lane's own
  * value. */
@@ -44,7 +46,8 @@ using EdgeRule = std::size_t (*)(int, std::size_t);
 
 /**
  * @brief One axis of the launch shape, taken by a kernel as a parameter named
- * after the axis; `Extent` is its lane count or `dyn` when the launch decides.
+ * after the axis; `Extent` is its sample count or `dyn` when the launch
+ * decides.
  * Only the first axis of a launch may be `dyn`.
  */
 template<std::size_t Extent>

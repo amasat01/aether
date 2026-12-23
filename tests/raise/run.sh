@@ -399,13 +399,13 @@ $raise --entry $example/physics/accumulate_kernels.cpp --kernel physics::accumul
     --root $example/physics -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" --out out/accumulate_driver $link \
     > out/accumulate_driver.log 2>&1 && [ "$(ls out/accumulate_driver/*.ir | wc -l | tr -d ' ')" = 3 ] && [ ! -s out/accumulate_driver/left.txt ]
 leg "raise driver raises the three accumulating kernels (a written scalar, a plane of scalars, a plane of 3-vectors)" $?
-# Sums and means over the lanes along some axes, read back per lane: raised with the key and the count the lane
-# coordinates give; the sum in lane order is a wing kind, which the trace arm's context declares as hawk's does.
-mkdir -p out/lane_sums_driver
-$raise --entry $example/physics/lane_sum_kernels.cpp --kernel physics::rowShares --kernel physics::rowCentred --kernel physics::rowCompensated \
+# Sums and means over the samples along some axes, read back per sample: raised with the key and the count the sample
+# coordinates give; the sum in sample order is a wing kind, which the trace arm's context declares as hawk's does.
+mkdir -p out/sample_sums_driver
+$raise --entry $example/physics/sample_sum_kernels.cpp --kernel physics::rowShares --kernel physics::rowCentred --kernel physics::rowCompensated \
     --kernel physics::columnShares --kernel physics::columnOrdered --root $example/physics -I $example/physics/include --cxx "$CXX" --trace-include "$aether" --ir "$RAPTOR_IR" \
-    --out out/lane_sums_driver $link > out/lane_sums_driver.log 2>&1 && [ "$(ls out/lane_sums_driver/*.ir | wc -l | tr -d ' ')" = 5 ] \
-    && [ ! -s out/lane_sums_driver/left.txt ]
+    --out out/sample_sums_driver $link > out/sample_sums_driver.log 2>&1 && [ "$(ls out/sample_sums_driver/*.ir | wc -l | tr -d ' ')" = 5 ] \
+    && [ ! -s out/sample_sums_driver/left.txt ]
 leg "raise driver raises the sums and the mean over some axes (kept row or kept column, auto, compensated and ordered contracts)" $?
 # Matrices: the product with a vector, the product of two matrices, the transpose and the component-wise product.
 $CXX $flags -DAETHER_CPP_MODE -fsyntax-only "-I$aether" -I$example/physics/include $example/physics/matrix_kernels.cpp > out/matrices_normal.log 2>&1

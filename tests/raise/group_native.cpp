@@ -12,7 +12,7 @@
 
 namespace {
 
-constexpr std::size_t kLanes = 16;
+constexpr std::size_t kSamples = 16;
 constexpr std::size_t kRows = 3;
 constexpr std::size_t kCols = 4;
 constexpr std::size_t kKeyed = 40;
@@ -34,20 +34,20 @@ void print(const char* name, const std::vector<T>& values) {
 
 using CellView = aether::View<const std::int32_t, aether::extents<aether::dyn>>;
 
-CellView cellsOver(const std::int32_t* data, std::size_t lanes) {
-    return CellView(data, CellView::mapping_type(CellView::extents_type(lanes)), aether::Device{});
+CellView cellsOver(const std::int32_t* data, std::size_t samples) {
+    return CellView(data, CellView::mapping_type(CellView::extents_type(samples)), aether::Device{});
 }
 
 /// The output of a kernel of one input and one output, launched in groups of eight lanes over `x`.
 template <class Kernel>
 std::vector<double> inEights(const std::vector<double>& x, Kernel kernel) {
     std::vector<double> y(x.size(), 0.0);
-    aether::launchGroups(aether::lanes(8), x.size(), [&](std::size_t lane) { kernel(x[lane], y[lane]); });
+    aether::launchGroups(aether::lanes(8), x.size(), [&](std::size_t sample) { kernel(x[sample], y[sample]); });
     return y;
 }
 
 int printValues() {
-    std::vector<double> x(kLanes);
+    std::vector<double> x(kSamples);
     for (double& v : x) v = uniform(-1.0, 1.0);
     print("x", x);
     print("groupTotal", inEights(x, physics::groupTotal));
@@ -61,13 +61,13 @@ int printValues() {
     std::vector<double> gridY(gridX.size(), 0.0);
     const aether::Axis<aether::dyn> row("row");
     const aether::Axis<4> col("col");
-    aether::launchGroups(aether::over(col), {{"row", kRows}, {"col", kCols}}, [&](std::size_t lane) {
-        physics::groupRows(row, col, gridX[lane], gridY[lane]);
+    aether::launchGroups(aether::over(col), {{"row", kRows}, {"col", kCols}}, [&](std::size_t sample) {
+        physics::groupRows(row, col, gridX[sample], gridY[sample]);
     });
     print("groupRows", gridY);
 
-    // The key of lane i steps by 7 and shifts every fifth lane, so the lanes of one key interleave; no
-    // lane holds key 2, which is an empty group.
+    // The key of sample i steps by 7 and shifts every fifth sample, so the samples of one key interleave; no
+    // sample holds key 2, which is an empty group.
     std::vector<std::int32_t> cell(kKeyed);
     for (std::size_t i = 0; i < kKeyed; ++i) {
         const auto key = static_cast<std::int32_t>((i * 7 + i / 5) % 4);
@@ -76,8 +76,8 @@ int printValues() {
     print("cell", cell);
     std::vector<int> place(kKeyed, 0), count(kKeyed, 0);
     const CellView cellView = cellsOver(cell.data(), kKeyed);
-    aether::launchGroups(aether::key(cellView, 4), aether::maxSize(16), kKeyed, [&](std::size_t lane) {
-        physics::groupKeyed(cellView, place[lane], count[lane], aether::SampleIndex::make(lane));
+    aether::launchGroups(aether::key(cellView, 4), aether::maxSize(16), kKeyed, [&](std::size_t sample) {
+        physics::groupKeyed(cellView, place[sample], count[sample], aether::SampleIndex::make(sample));
     });
     print("place", place);
     print("count", count);

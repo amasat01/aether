@@ -2,7 +2,7 @@
 //! feature, for a wing's.
 use aether_contract::types::{Active, MapBits, MapFault};
 
-/// A caller's lane set over the map `lk_map` of `bits`-bit words in groups of `group`, range-checked
+/// A caller's sample set over the map `lk_map` of `bits`-bit words in groups of `group`, range-checked
 /// into the fault plane `lk_fault` under map slot 5.
 pub fn checked_set(bits: MapBits, group: i64) -> Active {
     Active {

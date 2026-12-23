@@ -91,7 +91,7 @@ pub(crate) fn indexed_store(f: &mut Frame, p: usize) -> Result<(), Refusal> {
     if text_field(f.ctx(), f.node(p).h, "role")? == "scratch" {
         return crate::body::scratch::store(f, p);
     }
-    // lanes that may share a key: the store is one atomic exchange, so some lane's value wins and none is torn
+    // samples that may share a key: the store is one atomic exchange, so some sample's value wins and none is torn
     if text_field(f.ctx(), f.node(p).h, "conflict")? == "any" {
         let h = f.node(p).h;
         return element_update(f, h, "exchangeAt");
@@ -172,7 +172,7 @@ pub(crate) fn box_store(f: &mut Frame, p: usize) -> Result<(), Refusal> {
 
 /// The lane's slice of a wide value into the elements `j * 32 + lane` of the plane. A block that serves several lanes puts a
 /// vector output through the shared tile its frame holds, which the block then copies out; otherwise the lane stores into the plane
-/// itself (every lane holds a value of the output's own shape: lane 0 stores it).
+/// itself (every sample holds a value of the output's own shape: sample 0 stores it).
 pub(crate) fn warp_store(f: &mut Frame, p: usize) -> Result<(), Refusal> {
     let value = f.opp(p)[0];
     let h = f.node(p).h;
@@ -256,7 +256,7 @@ pub(crate) fn sample_sum(f: &mut Frame, sink: u32, p: usize) -> Result<(), Refus
     }
     let value = f.text(f.opp(p)[0]).clone();
     if !f.banded() {
-        // where a position is asked for, the minimum and its position are folded from one value per lane: a column over the same
+        // where a position is asked for, the minimum and its position are folded from one value per sample: a column over the same
         // term as an earlier one copies it, so the two cannot round differently
         if let Some(earlier) = same_term_column(f, sink, p)? {
             f.emit(format!("hawk_ss[{column}] = hawk_ss[{earlier}];"));
@@ -322,7 +322,7 @@ pub(crate) fn returns_old(f: &Frame, h: u32) -> Result<bool, Refusal> {
 }
 
 /// The call of the library helper `helper` on the element the update `h` addresses, and the range test of its edge rule. The
-/// element is the plane's cell at the index list (the lane's own cell when there is none); a compare-exchange passes its expected
+/// element is the plane's cell at the index list (the sample's own cell when there is none); a compare-exchange passes its expected
 /// value before the new one, as the helper takes them.
 fn element_call(
     f: &mut Frame,
@@ -407,7 +407,7 @@ fn element_update(f: &mut Frame, h: u32, helper: &str) -> Result<(), Refusal> {
 }
 
 /// The update `p` that returns the old value its element held, as a value: the helper is called once, here, in program order,
-/// and its result is bound to a local that every reader of the value reads. A lane that reaches the update runs it (a store by
+/// and its result is bound to a local that every reader of the value reads. A sample that reaches the update runs it (a store by
 /// key may not sit inside a branch, so no lane runs it conditionally); an edge rule that drops an update has no old value to
 /// give, so it is refused.
 pub(crate) fn old_value(f: &mut Frame, p: usize) -> Result<(), Refusal> {
@@ -436,8 +436,8 @@ pub(crate) fn old_value(f: &mut Frame, p: usize) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The run the wings find for the keyed sink `sink` along the lane axes: its form, width and whether it holds over a block; none for
-/// a kernel run over a lane map (its lane facts read a dense lane id) and for a sink with no run.
+/// The run the wings find for the keyed sink `sink` along the sample axes: its form, width and whether it holds over a block; none for
+/// a kernel run over a sample map (its sample facts read a dense sample id) and for a sink with no run.
 fn key_run_of(f: &mut Frame, sink: u32) -> Result<Option<(String, u32, bool)>, Refusal> {
     if f.unit.kind.samples {
         return Ok(None);
@@ -504,8 +504,8 @@ pub(super) fn accum_of(f: &mut Frame, sink: u32) -> Result<(), Refusal> {
     let flat_edge = matches!(edge.as_str(), "unchecked" | "clamp" | "zero");
     if operands.len() > 2 || !shape.is_empty() || !flat_edge {
         // a value added at several indices, or a vector or matrix added at one, under no wrap: the wings prove a run along the
-        // lane axes every index is invariant along, and the lanes of such a run add into one element (each component of a value
-        // is its own element, with its own run state); a dropped index drops the whole run, its lanes sharing the index
+        // sample axes every index is invariant along, and the samples of such a run add into one element (each component of a value
+        // is its own element, with its own run state); a dropped index drops the whole run, its samples sharing the index
         let several = (operands.len() > 2 || !shape.is_empty()) && flat_edge;
         let run = match several {
             true => key_run_of(f, sink)?
@@ -607,7 +607,7 @@ struct Addend<'a> {
     /// The shape of the value (empty for a scalar).
     shape: &'a [usize],
     /// The width of the aligned run the add commits through, when the wings proved one: every index is invariant along the run, so
-    /// the run's lanes add into one element and commit once.
+    /// the run's samples add into one element and commit once.
     run: Option<u32>,
 }
 
@@ -631,7 +631,7 @@ fn accum_at(f: &mut Frame, h: u32, operands: &[u32], at: &Addend) -> Result<(), 
         };
         let (element, test) = place(at.target)?;
         let value = component_of(at.value.to_string(), &component);
-        // a run state per element: the lane's other commits to this target do not flush this one's run
+        // a run state per element: the sample's other commits to this target do not flush this one's run
         let state = match at.run {
             Some(_) if at.contract != "or" => f.run_state(at.target, &element),
             _ => None,

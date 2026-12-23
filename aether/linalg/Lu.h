@@ -21,7 +21,7 @@
  *
  * Matrices and right-hand sides are row-major pointers or per-sample operands
  * (`view[i]`, `Item`; see `detail/Common.h`). A right-hand side is solved one
- * column at a time through a length-`N` local, so a lane holds the factor and
+ * column at a time through a length-`N` local, so a sample holds the factor and
  * one column, never a copy of the whole plane. Every loop stays rolled
  * (`AETHER_NO_UNROLL()`): the matrix lives in local memory and a long fold
  * does not turn into registers.

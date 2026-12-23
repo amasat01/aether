@@ -1,4 +1,4 @@
-//! Fixed C++ text of the device lane split: the fast persistent entries.
+//! Fixed C++ text of the device sample split: the fast persistent entries.
 /// The prelude of the fast persistent entries.
 pub const FAST_PRELUDE: &str = r####"static __device__ __forceinline__ void hawk_steps_max(unsigned int* cell,
                                                       unsigned int v)

@@ -1,4 +1,4 @@
-//! The host's lane split of a finishing kernel: the tile's samples run their heads, one chunk
+//! The host's sample split of a finishing kernel: the tile's samples run their heads, one chunk
 //! of lanes runs the trips of the
 //! live samples (a finished lane takes the tile's next live sample), then every sample runs its
 //! tail and finishes into the
@@ -15,7 +15,7 @@ use aether_contract::refuse::{nib, Refusal};
 use aether_contract::types::{Caches, Unit};
 use aether_writers::body::Ty;
 use aether_writers::lanes::cut::Carry;
-use aether_writers::lanes::split::LaneSplit;
+use aether_writers::lanes::split::SampleSplit;
 use aether_writers::spell::integers::integer_bytes;
 use aether_writers::unit::wing::WingView;
 use raptor_door::safe::RxCtxPtr;
@@ -102,7 +102,7 @@ pub fn bytes_of(dtype: &str, real_bytes: i64) -> i64 {
 }
 
 /// The bytes of one sample's share of the tile's lane arrays.
-pub fn lane_bytes(split: &LaneSplit, guards: usize, real_bytes: i64) -> i64 {
+pub fn lane_bytes(split: &SampleSplit, guards: usize, real_bytes: i64) -> i64 {
     let mut total = real_bytes * (1 + guards as i64) + if split.count.is_some() { 8 } else { 0 };
     for ty in split
         .carries
@@ -126,7 +126,7 @@ fn chunk_vectors(op_count: usize) -> usize {
 
 /// The tile's live lanes first, in tile order, so the trips run only the live ones; sorted by
 /// the exit-bound carry when known.
-fn compact_live(split: &LaneSplit) -> Vec<String> {
+fn compact_live(split: &SampleSplit) -> Vec<String> {
     let mut lines: Vec<String> = [
         "    alignas(64) aether::offset_t hawk_perm[hawk_tile];",
         "    aether::offset_t hawk_nlive = 0;",
@@ -192,7 +192,7 @@ fn sample_lines() -> Vec<String> {
 }
 
 /// The lane rows of a split: its carries, then its live values.
-fn split_rows(split: &LaneSplit) -> Vec<Row<'_>> {
+fn split_rows(split: &SampleSplit) -> Vec<Row<'_>> {
     let mut rows: Vec<Row> = vec![];
     for (j, Carry { name, ty, .. }) in split.carries.iter().enumerate() {
         rows.push((format!("hawk_lc{j}"), name, ty))
@@ -205,7 +205,7 @@ fn split_rows(split: &LaneSplit) -> Vec<Row<'_>> {
 
 /// The declarations ahead of the tile loop and the tile's masks, finish and tally bindings.
 fn tile_header(
-    split: &LaneSplit,
+    split: &SampleSplit,
     guards: &[String],
     finish: &(String, String, String),
     tile: i64,
@@ -262,7 +262,7 @@ fn tile_header(
 }
 
 /// The statements that fill a sample's lane at the head: the carries' initial values, the live values and the trip count.
-fn lane_puts(split: &LaneSplit, rows: &[Row]) -> Result<Vec<String>, Declines> {
+fn lane_puts(split: &SampleSplit, rows: &[Row]) -> Result<Vec<String>, Declines> {
     let ncar = split.carries.len();
     let mut puts: Vec<String> = vec![];
     for ((arr, _, ty), Carry { init, .. }) in rows.iter().zip(&split.carries) {
@@ -303,7 +303,7 @@ fn lane_puts(split: &LaneSplit, rows: &[Row]) -> Result<Vec<String>, Declines> {
 }
 
 /// (A) the head of every sample of the tile: lanes filled, live flag set.
-fn sample_heads(split: &LaneSplit, puts: &[String]) -> Vec<String> {
+fn sample_heads(split: &SampleSplit, puts: &[String]) -> Vec<String> {
     let pad = LANE_PAD;
     let mut lines: Vec<String> = vec![];
     independent_loop(&mut lines, SAMPLE_LOOP);
@@ -329,7 +329,7 @@ fn sample_heads(split: &LaneSplit, puts: &[String]) -> Vec<String> {
 }
 
 /// (C) the tail of every sample: commits and the finish, from the lanes.
-fn sample_tails(split: &LaneSplit, rows: &[Row], on_k: usize) -> Result<Vec<String>, Declines> {
+fn sample_tails(split: &SampleSplit, rows: &[Row], on_k: usize) -> Result<Vec<String>, Declines> {
     let (pad, ncar) = (LANE_PAD, split.carries.len());
     let mut lines: Vec<String> = vec![];
     independent_loop(&mut lines, SAMPLE_LOOP);
@@ -360,7 +360,7 @@ fn sample_tails(split: &LaneSplit, rows: &[Row], on_k: usize) -> Result<Vec<Stri
 /// The interchanged loop over `[base, base + count)` of a finishing kernel, per tile of `tile`
 /// samples.
 fn interchange_text(
-    split: &LaneSplit,
+    split: &SampleSplit,
     guards: &[String],
     finish: &(String, String, String),
     tile: i64,
@@ -404,7 +404,7 @@ struct ChunkLines {
 }
 
 /// The chunk's own array for each lane row: `hawk_rc<i>` for a carry, `hawk_ri<i>` for a live value.
-fn chunk_rows<'a>(split: &LaneSplit, rows: &[Row<'a>]) -> Vec<ChunkRow<'a>> {
+fn chunk_rows<'a>(split: &SampleSplit, rows: &[Row<'a>]) -> Vec<ChunkRow<'a>> {
     let ncar = split.carries.len();
     let mut mine_rows: Vec<ChunkRow> = vec![];
     for (i, (arr, name, ty)) in rows.iter().enumerate() {
@@ -425,7 +425,7 @@ fn chunk_rows<'a>(split: &LaneSplit, rows: &[Row<'a>]) -> Vec<ChunkRow<'a>> {
 
 /// The chunk's rows and the lines the phases of a chunk share.
 fn chunk_lines<'a>(
-    split: &LaneSplit,
+    split: &SampleSplit,
     rows: &[Row<'a>],
 ) -> Result<(Vec<ChunkRow<'a>>, ChunkLines), Declines> {
     let ncar = split.carries.len();
@@ -475,7 +475,7 @@ fn chunk_lines<'a>(
 }
 
 /// The extra condition a lane needs to be live at its start when the trip bound is static (none with a runtime count).
-fn static_bound_check(split: &LaneSplit) -> String {
+fn static_bound_check(split: &SampleSplit) -> String {
     if split.count.is_some() {
         String::new()
     } else {
@@ -485,7 +485,7 @@ fn static_bound_check(split: &LaneSplit) -> String {
 
 /// The chunk's declarations and the copy of the first live samples into its lanes.
 fn chunk_open(
-    split: &LaneSplit,
+    split: &SampleSplit,
     mine_rows: &[ChunkRow],
     compact: &[String],
     cl: &ChunkLines,
@@ -554,7 +554,7 @@ fn chunk_open(
 
 /// One trip of every lane of the chunk: the step for the live lanes and the carries put back.
 fn chunk_trip(
-    split: &LaneSplit,
+    split: &SampleSplit,
     mine_rows: &[ChunkRow],
     cl: &ChunkLines,
     pad: &str,
@@ -656,7 +656,7 @@ fn chunk_refill(cl: &ChunkLines, lines: &mut Vec<String>) {
 /// trip with the lanes innermost,
 /// and between trips a finished lane writes its sample back and takes the next live one.
 fn trips(
-    split: &LaneSplit,
+    split: &SampleSplit,
     rows: &[Row],
     compact: &[String],
     pad: &str,
@@ -690,7 +690,7 @@ pub struct SplitUnit {
     pub export: String,
 }
 
-/// What the lane split of a finishing kernel is asked for: the unit's name, its mask guards, the finish bindings (mask, twin,
+/// What the sample split of a finishing kernel is asked for: the unit's name, its mask guards, the finish bindings (mask, twin,
 /// counter), and the bytes of a real.
 pub struct SplitRequest<'a> {
     /// The unit's name.
@@ -705,7 +705,7 @@ pub struct SplitRequest<'a> {
     pub real_bytes: i64,
 }
 
-/// The lane split of a finishing kernel as a unit's pieces, or `None` when the body is not of
+/// The sample split of a finishing kernel as a unit's pieces, or `None` when the body is not of
 /// that shape (the unit then
 /// takes the interchanged loops, if it has any).
 pub fn split_unit(
@@ -721,7 +721,7 @@ pub fn split_unit(
         count,
         real_bytes,
     } = *request;
-    let Some((split, needs)) = aether_writers::lanes::lane_split(
+    let Some((split, needs)) = aether_writers::lanes::sample_split(
         ctx,
         walk,
         unit,
@@ -764,8 +764,8 @@ mod tests {
     use super::*;
 
     /// A split of a loop whose index is the 32-bit `k`, with a static bound and nothing carried.
-    fn split() -> LaneSplit {
-        LaneSplit {
+    fn split() -> SampleSplit {
+        SampleSplit {
             guard: None,
             pre: Default::default(),
             step: Default::default(),

@@ -232,7 +232,7 @@ pub(super) fn operand(f: &mut Frame, source: usize, arg: &str) -> Result<String,
             f.record_read(source);
             Ok(arg.to_string())
         } else {
-            Err(nib("a library operand read at another lane"))
+            Err(nib("a library operand read at another sample"))
         };
     }
     f.record_read(source);

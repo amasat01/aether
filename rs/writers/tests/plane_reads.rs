@@ -74,7 +74,7 @@ fn make(c: RxCtxPtr, class: &str, dtype: &str, ops: &[u32], fields: &str) -> u32
 enum Read {
     /// Only at the index `i`: `y = a[i]`.
     OnlyAt,
-    /// At the index and also as the lane's own element: `y = a[i] + a`.
+    /// At the index and also as the sample's own element: `y = a[i] + a`.
     AtAndOwn,
 }
 
@@ -150,11 +150,11 @@ fn body_of(with_axes: bool, read: Read) -> String {
     text
 }
 
-/// The line that reads the lane's own element of the plane `a` into a local of its own.
-const OWN_LANE_READ: &str = "const auto psc_a_i = psc_a[i].eval();";
+/// The line that reads the sample's own element of the plane `a` into a local of its own.
+const OWN_SAMPLE_READ: &str = "const auto psc_a_i = psc_a[i].eval();";
 
 #[test]
-fn a_plane_with_axes_read_only_by_index_gets_no_own_lane_read() {
+fn a_plane_with_axes_read_only_by_index_gets_no_own_sample_read() {
     let text = body_of(true, Read::OnlyAt);
     // the view with static extents is called with the index; `psc_a[i].eval()` does not compile for it
     assert!(
@@ -165,11 +165,11 @@ fn a_plane_with_axes_read_only_by_index_gets_no_own_lane_read() {
 }
 
 #[test]
-fn a_plane_read_at_the_lanes_own_element_keeps_its_own_lane_read() {
+fn a_plane_read_at_the_samples_own_element_keeps_its_own_sample_read() {
     for with_axes in [true, false] {
         let text = body_of(with_axes, Read::AtAndOwn);
         assert!(
-            text.contains(OWN_LANE_READ),
+            text.contains(OWN_SAMPLE_READ),
             "axes stated: {with_axes}\n{text}"
         );
     }

@@ -59,7 +59,7 @@
  *
  * @section vec BandAccumVec<N> — the vector-expression overload
  * `BandAccumVec<N>::%addTerm(Expression)`/`%subTerm(Expression)` unroll the
- * per-lane fold, strictly in lane order, via a private
+ * per-lane fold, strictly lane by lane, via a private
  * member-function-template fold over `std::index_sequence` (called with
  * `std::make_index_sequence<N>`) rather than a device lambda, since this
  * tree's CUDA flags carry no `--expt-extended-lambda`. The comma-fold
@@ -285,7 +285,7 @@ private:
     }
 
 public:
-    /// @brief Add a vector expression term across all N lanes, in lane order.
+    /// @brief Add a vector expression term across all N lanes, lane by lane.
     template<class E>
     AETHER_DEVICEHOST() AETHER_FORCEINLINE() void addTerm(const Expression<E, Band>& term)
     {
@@ -297,7 +297,7 @@ public:
             static_cast<const E&>(term), std::make_index_sequence<static_cast<std::size_t>(N)>{});
     }
 
-    /// @brief Subtract a vector expression term across all N lanes, in lane order.
+    /// @brief Subtract a vector expression term across all N lanes, lane by lane.
     template<class E>
     AETHER_DEVICEHOST() AETHER_FORCEINLINE() void subTerm(const Expression<E, Band>& term)
     {

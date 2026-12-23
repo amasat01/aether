@@ -209,7 +209,7 @@ fn a_unit_with_a_one_step_body_stages_its_tile_twice() {
 /// Oracle: a unit over an active set or a set of samples is written one lane a block whatever the card offers, and its block holds
 /// the build's warps.
 #[test]
-fn a_unit_over_a_lane_set_serves_one_row_with_the_warps_of_the_build() {
+fn a_unit_over_a_sample_set_serves_one_row_with_the_warps_of_the_build() {
     let (mut kernel, _) = warp_kernel(&[128], Some(1 << 20));
     kernel.unit.build.warps = 3;
     kernel.unit.active = Some(checked_set(aether_contract::types::MapBits::B64, 2));

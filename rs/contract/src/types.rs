@@ -287,7 +287,7 @@ pub enum StepOp {
     BlockSum,
     /// Partial sums of a block of rows.
     BlockPart,
-    /// Sum in lane order.
+    /// Sum in sample order.
     OrderedFold,
     /// Zero a scatter target.
     ScatterZero,
@@ -297,12 +297,12 @@ pub enum StepOp {
     ScatterCells,
 }
 
-/// One lane axis of a keyed sum whose keys do not own contiguous lane ranges.
+/// One sample axis of a keyed sum whose keys do not own contiguous sample ranges.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeyAxis {
     /// The axis's extent; none for the run-time first axis.
     pub extent: Option<i64>,
-    /// The flat-lane distance of one step along the axis.
+    /// The flat-sample distance of one step along the axis.
     pub stride: i64,
     /// Whether the sum keeps the axis (its key moves along it); else the sum runs over it.
     pub kept: bool,
@@ -323,8 +323,8 @@ pub struct Step {
     pub max_chunks: i64,
     /// The scratch planes the step uses, as (role in the step, plane name).
     pub planes: Vec<(String, String)>,
-    /// The lane axes of a keyed sum whose keys' lanes are not contiguous, all of the launch's axes from the slowest; none when
-    /// every key owns the lanes `key * rows ..`.
+    /// The sample axes of a keyed sum whose keys' samples are not contiguous, all of the launch's axes from the slowest; none when
+    /// every key owns the samples `key * rows ..`.
     pub key_axes: Option<Vec<KeyAxis>>,
 }
 
@@ -333,13 +333,13 @@ pub struct Step {
 pub struct TeamStage {
     /// How the launch is split.
     pub grid: Grid,
-    /// The scratch planes the stage owns, as (name, values per lane).
+    /// The scratch planes the stage owns, as (name, values per sample).
     pub planes: Vec<(String, i64)>,
     /// The node handles of the inputs the stage reads in place.
     pub reads: Vec<u32>,
     /// The steps, in order.
     pub steps: Vec<Step>,
-    /// The lane set of the kernel the stage belongs to. The stage reads no map: under a set it reads
+    /// The sample set of the kernel the stage belongs to. The stage reads no map: under a set it reads
     /// the scratch the stage before it stored at each listed sample's own row, never an input
     /// plane in place.
     pub active: Option<Active>,
@@ -401,7 +401,7 @@ pub struct LaneSettings {
     pub run_max: Option<i64>,
     /// The lanes in one block of a run.
     pub block_run: Option<i64>,
-    /// The smallest and largest tile of a host lane split, when the build states both.
+    /// The smallest and largest tile of a host sample split, when the build states both.
     pub tile: Option<(i64, i64)>,
 }
 

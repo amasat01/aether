@@ -43,7 +43,7 @@ fn main() {
     let dump = std::fs::read_to_string(file).expect("the dump file is readable");
     // SAFETY: the context is made here, used only through the calls below and freed at the end.
     let ctx = unsafe { RxCtxPtr::new(rx_ctx_new()) };
-    // SAFETY: the context is live; the wing kinds (a sum in lane order is one) are declared before the load.
+    // SAFETY: the context is live; the wing kinds (a sum in sample order is one) are declared before the load.
     assert_eq!(
         unsafe { rw_declare_kinds(ctx.raw()) },
         0,

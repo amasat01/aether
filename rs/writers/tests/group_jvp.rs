@@ -17,7 +17,7 @@ use raptor_door::safe::RxCtxPtr;
 use writer_device::Device;
 use writer_host::Host;
 
-/// The scratch `name` of 8 lanes.
+/// The scratch `name` of 8 samples.
 fn scratch(c: RxCtxPtr, name: &str) -> u32 {
     make(
         c,
@@ -107,10 +107,10 @@ fn shifted_clamp_jvp() -> Fixture {
     fixture(c, vec![group], "Float64", slots)
 }
 
-/// Oracle: the text calls `aether::integer::add` for the shifted lane, and `aether/integer/integer.h` declares it; a text
+/// Oracle: the text calls `aether::integer::add` for the shifted sample, and `aether/integer/integer.h` declares it; a text
 /// that calls a helper must include its header.
 #[test]
-fn a_shifted_lane_both_derivative_reads_share_brings_the_integer_header() {
+fn a_shifted_sample_both_derivative_reads_share_brings_the_integer_header() {
     let f = shifted_clamp_jvp();
     let (unit, device) = (f.unit.to_json(), f.device_json());
     for (wing, written) in [

@@ -4,9 +4,9 @@
 //! The call's range is a range of GROUPS: `base` is the first group and `count` the number of groups, `nSamples` the lanes of
 //! the whole launch. The lanes of a group are found from the IR's own facts of the group: `count` N takes the consecutive
 //! lanes `[g * N, g * N + size)` (the last group of a launch may be partial, and its `size` is its real one); `axes` takes the
-//! lanes along the spanned axes of the launch's lane grid, the other axes enumerating the groups in lane order; `key` takes the
+//! lanes along the spanned axes of the launch's lane grid, the other axes enumerating the groups in sample order; `key` takes the
 //! lanes of one key: the runtime puts the lanes of the launch in the stable order of their keys before the call, so group `g` is
-//! the keys' run `order[starts[g]]` up to `order[starts[g + 1]]`, in lane order, and a key no lane holds is an empty group.
+//! the keys' run `order[starts[g]]` up to `order[starts[g + 1]]`, in sample order, and a key no lane holds is an empty group.
 //!
 //! A phase reads scratch at its own place or at a place moved from it by a whole number. When a phase moves a place, its lanes
 //! are cut where the edge rules act: the interior lanes (every moved place is in the plane) are one loop with plain indices,

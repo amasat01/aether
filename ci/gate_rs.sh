@@ -150,7 +150,7 @@ leg_modules() {
     grep -nE '\b(Json|Contract)\b' "$f" | grep -vE '^[0-9]+: *//' | sed -E "s|^([0-9]+):.*|${f#$CRATE/src/}:\1|" ; done >"$out.json"
   [ ! -s "$out.json" ] || { head -5 "$out.json"; echo "RED: the JSON reader is named below the unit entry"; return 1; }
   # the lane model and its entry points belong to lanes/: a file under body/ that names one of them knows the lanes
-  lanes_words='CutLoop|LaneSegments|LaneSplit|lane_model|CutEmitter|SplitEmitter|lane_segments|lane_split|emit_cut|emit_split|segments_of'
+  lanes_words='CutLoop|SampleSegments|SampleSplit|lane_model|CutEmitter|SplitEmitter|sample_segments|sample_split|emit_cut|emit_split|segments_of'
   nb=$(git ls-files $CRATE/src/body | grep -c '\.rs$')
   echo "examined: $nb files under $CRATE/src/body for the lane vocabulary ($lanes_words)"
   for f in $(git ls-files $CRATE/src/body | grep '\.rs$'); do

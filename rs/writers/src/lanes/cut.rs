@@ -1,9 +1,9 @@
-//! Lane segments: the body of a kernel cut at the loops the host runs interchanged. A cut loop
-//! renders one trip for one lane
+//! Sample segments: the body of a kernel cut at the loops the host runs interchanged. A cut loop
+//! renders one trip for one sample
 //! into a text of its own; the text before it, between two cuts and after the last one are the
 //! segments. The wing composes the
 //! interchanged unit from them.
-pub use super::model::{Carry, CutLoop, LaneSegments};
+pub use super::model::{Carry, CutLoop, SampleSegments};
 use crate::body::frame::buffer::Buffer;
 use crate::body::frame::needs::Need;
 use crate::body::frame::needs::Needs;
@@ -53,7 +53,7 @@ fn planed_carries(ctx: RxCtxPtr, head: &LoopHead) -> Result<Vec<bool>, Refusal> 
 }
 
 /// What the writing of a cut trip depends on beside the loop's head: the carried locals' names (a planed carry is its proxy),
-/// which carries are planed, the names of the next values, the break flag and whether the trip may run for a stopped lane.
+/// which carries are planed, the names of the next values, the break flag and whether the trip may run for a stopped sample.
 struct CutTrip {
     /// The carried locals' names.
     names: Vec<String>,
@@ -63,7 +63,7 @@ struct CutTrip {
     nexts: Vec<String>,
     /// The name of the break flag.
     flag: String,
-    /// Whether the trip may run for a stopped lane and be discarded by a select.
+    /// Whether the trip may run for a stopped sample and be discarded by a select.
     speculative: bool,
 }
 
@@ -265,7 +265,7 @@ fn emit_plain_trip(
 }
 
 /// What a cut loop records beside its head: where it starts in the output, its index name, the trip count, a counted header
-/// and whether a trip may run for a stopped lane.
+/// and whether a trip may run for a stopped sample.
 struct CutFacts {
     /// The number of lines emitted before the loop.
     mark: usize,
@@ -275,7 +275,7 @@ struct CutFacts {
     trip: i64,
     /// The recorded header of a counted loop, if any.
     bounds: Option<Bounds>,
-    /// Whether a trip may run for a stopped lane and be discarded by a select.
+    /// Whether a trip may run for a stopped sample and be discarded by a select.
     speculative: bool,
 }
 
@@ -367,7 +367,7 @@ fn emit_cut(f: &mut Frame, cuts: &mut Vec<CutLoop>, lp: u32) -> Result<(), Refus
         .text;
     let trip = int(f, lp, "trip")?;
     let bounds = cut_bounds(f, &head, &index, trip)?;
-    // a trip that writes a plane is skipped by a lane that is not running
+    // a trip that writes a plane is skipped by a sample that is not running
     let speculative = speculative_step(ctx, lp)? && !planed.iter().any(|&p| p);
     let mark = f.buf.lines.len();
     let buffer = f.open_buffer();
@@ -415,7 +415,7 @@ pub(crate) struct CutEmitter {
     /// The cut loops written so far, in order.
     cuts: Vec<CutLoop>,
     /// The finished segments and needs, set by `finish`.
-    pub(crate) done: Option<(LaneSegments, Needs)>,
+    pub(crate) done: Option<(SampleSegments, Needs)>,
 }
 
 impl LoopEmitter for CutEmitter {
@@ -435,7 +435,7 @@ fn segments_of(
     f: &Frame,
     cuts: &[CutLoop],
     guard: Option<String>,
-) -> Result<LaneSegments, Refusal> {
+) -> Result<SampleSegments, Refusal> {
     let (start, end) = if guard.is_some() {
         (1, f.buf.lines.len() - 1)
     } else {
@@ -459,7 +459,7 @@ fn segments_of(
             types.push((name.clone(), ty.clone()))
         }
     }
-    Ok(LaneSegments {
+    Ok(SampleSegments {
         guard,
         segments,
         loops: vec![],

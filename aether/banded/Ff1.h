@@ -301,7 +301,7 @@ private:
     }
 
 public:
-    /// @brief Add a vector expression term across all N lanes, in lane order.
+    /// @brief Add a vector expression term across all N lanes, lane by lane.
     template<class E>
     AETHER_DEVICEHOST() AETHER_FORCEINLINE() void addTerm(const Expression<E, Ff1>& term)
     {
@@ -313,7 +313,7 @@ public:
             static_cast<const E&>(term), std::make_index_sequence<static_cast<std::size_t>(N)>{});
     }
 
-    /// @brief Subtract a vector expression term across all N lanes, in lane order.
+    /// @brief Subtract a vector expression term across all N lanes, lane by lane.
     template<class E>
     AETHER_DEVICEHOST() AETHER_FORCEINLINE() void subTerm(const Expression<E, Ff1>& term)
     {

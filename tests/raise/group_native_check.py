@@ -57,8 +57,8 @@ def main(path: str) -> None:
     cell = out["cell"].astype(int)
     place, count = np.zeros(cell.size), np.zeros(cell.size)
     for key in range(4):
-        lane = np.flatnonzero(cell == key)
-        place[lane], count[lane] = np.arange(lane.size), lane.size
+        samples = np.flatnonzero(cell == key)
+        place[samples], count[samples] = np.arange(samples.size), samples.size
     print(equal("groupKeyed place", out["place"], place))
     print(equal("groupKeyed count", out["count"], count))
 

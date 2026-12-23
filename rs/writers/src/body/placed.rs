@@ -141,7 +141,7 @@ pub(super) fn is_absorbed(f: &Frame, p: usize) -> bool {
 }
 
 /// The lane proxy of a plane leaf a placement writes: a row of the tile the wing declares, read by
-/// the lane's own index.
+/// the sample's own index.
 pub(super) fn plane_leaf(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     let h = f.node(p).h;
     let (role, name) = (

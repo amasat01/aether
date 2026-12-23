@@ -408,7 +408,7 @@ fn spell_tensor(
         component: &component,
         lazy_source,
     };
-    // a parameter of a function is an item with no lane: its component is read by position alone
+    // a parameter of a function is an item with no sample: its component is read by position alone
     let of_param =
         kind == OpKind::Component && source.is_some_and(|q| f.node(q).class == Class::Param);
     let text = if of_param {

@@ -71,7 +71,7 @@ pub struct CompanionFact {
     pub fold_entry: String,
 }
 
-/// The lane split of a finishing unit's step, as the caller prices it.
+/// The sample split of a finishing unit's step, as the caller prices it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StepFacts {
     /// The operations of one step.
@@ -106,7 +106,7 @@ pub struct Facts {
     pub row_planes: Vec<RowPlane>,
     /// The companion planes.
     pub companions: Vec<CompanionFact>,
-    /// The step of a finishing unit whose body is a lane split; none for any other unit.
+    /// The step of a finishing unit whose body is a sample split; none for any other unit.
     pub step: Option<StepFacts>,
     /// The branch-mix plane of each auto dispatch group, as the group's name and the plane's name.
     pub mix_planes: Vec<(String, String)>,

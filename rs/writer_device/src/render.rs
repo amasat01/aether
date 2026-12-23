@@ -126,21 +126,21 @@ fn two_path_lines(single: &Path, fused: &Path) -> Result<Vec<String>, Refusal> {
     Ok(lines)
 }
 
-/// The lane split a two-path unit's fast entries are cut from: only the finishing, sample-local kernel with the fused-steps
+/// The sample split a two-path unit's fast entries are cut from: only the finishing, sample-local kernel with the fused-steps
 /// word whose fused body cuts into head, one trip with a runtime count, and tail has them. `None` for any other two-path unit,
 /// which has no fast entries.
-fn lane_split_of(
+fn sample_split_of(
     ctx: RxCtxPtr,
     walk: u32,
     unit: &Unit,
     w: &Walk,
-) -> Result<Option<aether_writers::lanes::split::LaneSplit>, Refusal> {
+) -> Result<Option<aether_writers::lanes::split::SampleSplit>, Refusal> {
     let has_word = w.slots.iter().any(|slot| slot.name == "fused_steps");
     if w.finish.is_none() || w.cls != "sample_local" || !has_word {
         return Ok(None);
     }
     Ok(
-        match aether_writers::lanes::lane_split(
+        match aether_writers::lanes::sample_split(
             ctx,
             walk,
             unit,
@@ -239,7 +239,7 @@ fn sample_sum_sinks(
 
 /// The prelude flags of the unit's text: the body's recorded needs plus what the unit itself adds
 /// (fold companions, finish,
-/// narrow lane index, sample sums, a compensated kind's run helper).
+/// narrow sample index, sample sums, a compensated kind's run helper).
 fn needs_of_unit(
     input: &Render,
     w: &Walk,
@@ -338,7 +338,7 @@ fn two_path_entry(
             body: &fused,
         },
     )?;
-    let Some(split) = lane_split_of(ctx, walk, unit, w)? else {
+    let Some(split) = sample_split_of(ctx, walk, unit, w)? else {
         return Ok((lines, vec![]));
     };
     let signature =

@@ -11,7 +11,7 @@ use aether_contract::types::Unit;
 use raptor_door::safe;
 use raptor_door::safe::RxCtxPtr;
 
-/// The box of a unit: (lanes per thread, stride, lane axis).
+/// The box of a unit: (lanes per thread, stride, sample axis).
 fn box_record(unit: &Unit) -> Option<(usize, i64, usize)> {
     let record = unit.thread_box.as_ref()?;
     Some((

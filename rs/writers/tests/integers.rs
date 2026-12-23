@@ -837,7 +837,7 @@ fn an_i64_constant_past_two_to_the_53_is_written_exactly() {
     assert_eq!(c, ["9007199254740993"]);
 }
 
-/// `w[0] = min(w[0], lane)` over the samples, `lane` the sample's number as a plane integer of `lanes` (the winner plane of
+/// `w[0] = min(w[0], sample)` over the samples, `sample` the sample's number as a plane integer of `lanes` (the winner plane of
 /// a kernel of that index width): the sink a winner launch writes.
 fn winner(lanes: &str) -> Fixture {
     // SAFETY: the context is made here and freed by the fixture's drop.
@@ -856,13 +856,13 @@ fn winner(lanes: &str) -> Fixture {
     over(c, "Float64", vec![record], vec![w])
 }
 
-/// The first sample of the run past 2^32 and the run's samples: the lanes a kernel of index width 64 numbers.
+/// The first sample of the run past 2^32 and the run's samples: the samples a kernel of index width 64 numbers.
 const WIDE_BASE: u64 = (1 << 32) + 5;
 
-/// Oracle: the minimum of the lane numbers `WIDE_BASE`, `WIDE_BASE + 1`, `WIDE_BASE + 2` over an all-ones winner is `WIDE_BASE`,
+/// Oracle: the minimum of the sample numbers `WIDE_BASE`, `WIDE_BASE + 1`, `WIDE_BASE + 2` over an all-ones winner is `WIDE_BASE`,
 /// which only a 64-bit unsigned winner holds; the C text folds it in order, under `SANITIZE`.
 #[test]
-fn a_winner_of_index_width_64_records_a_lane_past_2_32_in_the_c_text() {
+fn a_winner_of_index_width_64_records_a_sample_past_2_32_in_the_c_text() {
     let f = winner("uint64");
     let main = format!(
         "int main(void) {{\n    uint64_t w[1] = {{UINT64_MAX}};\n    k_args_t args = {{0}};\n    args.wout_w = w;\n    if (k_c(&args, {WIDE_BASE}LL, 3, {WIDE_BASE}LL + 3) != HAWK_OK) return 1;\n    printf(\"%llu\\n\", (unsigned long long)w[0]);\n    return 0;\n}}\n"
@@ -876,7 +876,7 @@ fn a_winner_of_index_width_64_records_a_lane_past_2_32_in_the_c_text() {
 /// Oracle: as for the C text: the host text's atomic minimum at the winner's 64 bits keeps `WIDE_BASE` over an all-ones winner.
 /// The unit is built as a backend builds a kernel of index width 64: with the library's 64-bit address type.
 #[test]
-fn a_winner_of_index_width_64_records_a_lane_past_2_32_in_the_host_text() {
+fn a_winner_of_index_width_64_records_a_sample_past_2_32_in_the_host_text() {
     let f = winner("uint64");
     let main = format!(
         "\nint main() {{\n    std::uint64_t w[1] = {{~std::uint64_t{{0}}}};\n    eagle::plugin::ScalarHandle hw;\n    hw.data = w;\n    hw.samples = 1;\n    void* params[1] = {{&hw}};\n    k_host(params, {WIDE_BASE}LL, 3, {WIDE_BASE}LL + 3);\n    std::printf(\"%llu\\n\", static_cast<unsigned long long>(w[0]));\n    return 0;\n}}\n"
@@ -940,7 +940,7 @@ fn a_finished_count_of_index_width_64_passes_2_32_in_the_c_text() {
     );
 }
 
-/// Oracle: as for the C text; the host text commits the lanes' tally to the count at its 64 bits.
+/// Oracle: as for the C text; the host text commits the samples' tally to the count at its 64 bits.
 #[test]
 fn a_finished_count_of_index_width_64_passes_2_32_in_the_host_text() {
     let f = finishing("uint64");

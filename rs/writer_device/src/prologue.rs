@@ -1,6 +1,6 @@
 //! The device entry's geometry: the one place a unit names a launch-geometry builtin. It owns the
 //! index prologue in its
-//! forms (flat lane, team stage, active-set map, run segment, thread box) and the entry signature.
+//! forms (flat launch, team stage, active-set map, run segment, thread box) and the entry signature.
 use crate::text::FAULT_CLAIM;
 use aether_contract::names::binding_name;
 use aether_contract::refuse::Refusal;
@@ -85,7 +85,7 @@ fn active_prologue(plain: &str, active: &Active) -> String {
     let sample_expr = checked
         .as_ref()
         .map_or(unchecked, |(_, sample)| sample.clone());
-    // a 32-bit lane set's map word is a 32-bit sample, so `hawk_i` and every index chain off it is
+    // a 32-bit sample set's map word is a 32-bit sample, so `hawk_i` and every index chain off it is
     // one register
     let narrow = active.samples && active.map_bits == MapBits::B32 && active.group == 1;
     let sample = if narrow {

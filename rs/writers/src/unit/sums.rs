@@ -104,8 +104,8 @@ pub fn is_position(op: &str) -> bool {
 }
 
 /// The direction (`min` or `max`) of each column of a unit that asks for a position, or `None` when it asks for none. Such a unit
-/// folds pairs (value, lane) in every column, so every column must be a minimum, a maximum or the position of one; a sum has no
-/// lane to carry.
+/// folds pairs (value, sample) in every column, so every column must be a minimum, a maximum or the position of one; a sum has no
+/// sample to carry.
 pub fn pair_directions(sinks: &[SumSink]) -> Result<Option<Vec<&'static str>>, Refusal> {
     if !sinks.iter().any(|sink| is_position(&sink.op)) {
         return Ok(None);
@@ -123,7 +123,7 @@ pub fn pair_directions(sinks: &[SumSink]) -> Result<Option<Vec<&'static str>>, R
         .map(Some)
 }
 
-/// The refusal of a sum over samples under a lane set that runs its lanes in groups: the row folds count launch positions, and
+/// The refusal of a sum over samples under a sample set that runs its lanes in groups: the row folds count launch positions, and
 /// a group's lanes are not one position each, so the cells would not be the sum of the live samples.
 pub fn refuse_grouped_sum(name: &str, active: Option<&Active>) -> Result<(), Refusal> {
     if active.is_some_and(|set| set.group > 1) {

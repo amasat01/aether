@@ -20,5 +20,5 @@ pub mod testing;
 pub mod unit;
 
 pub use body::render_body;
-pub use lanes::{lane_segments, lane_split};
+pub use lanes::{sample_segments, sample_split};
 pub use unit::team_stage::stage_body;

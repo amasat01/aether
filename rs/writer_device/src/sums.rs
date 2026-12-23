@@ -285,7 +285,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sum_with_a_mapped_lane_set_or_a_segment_is_refused_by_name_as_not_written() {
+    fn a_sum_with_a_mapped_sample_set_or_a_segment_is_refused_by_name_as_not_written() {
         let set = |map: Option<&str>| Active {
             map_binding: map.map(str::to_string),
             count_binding: "count".into(),

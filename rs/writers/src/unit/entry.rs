@@ -232,7 +232,7 @@ pub fn mix_planes(ctx: RxCtxPtr, walk: u32) -> Result<Vec<(String, String)>, Ref
     Ok(out)
 }
 
-/// The step of a finishing unit, from the lane split of its body; none when the unit does not
+/// The step of a finishing unit, from the sample split of its body; none when the unit does not
 /// finish or its body is not that shape.
 fn step_of(
     ctx: RxCtxPtr,
@@ -245,9 +245,11 @@ fn step_of(
         return Ok(None);
     }
     Ok(
-        crate::lanes::lane_split(ctx, walk, unit, wing, "        ")?.map(|(split, _)| StepFacts {
-            ops: split.op_count as i64,
-            entry_counts: split.guard.is_some(),
+        crate::lanes::sample_split(ctx, walk, unit, wing, "        ")?.map(|(split, _)| {
+            StepFacts {
+                ops: split.op_count as i64,
+                entry_counts: split.guard.is_some(),
+            }
         }),
     )
 }

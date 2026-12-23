@@ -5,8 +5,8 @@
 
 /**
  * @file run.h
- * @brief `aether::accum::run`: add per-lane terms into a keyed accumulator
- *        with ONE atomic per run of lanes that share a slot, on both CUDA and
+ * @brief `aether::accum::run`: add per-sample terms into a keyed accumulator
+ *        with ONE atomic per run of samples that share a slot, on both CUDA and
  *        host paths behind a single call.
  *
  * Three forms, each with a plain and a compensated call:
@@ -16,7 +16,7 @@
  *    holds 32 consecutive samples starting on a multiple of 32.
  *  - **tested run** (`addTested`): no proof; one vote checks that the full
  *    warp shares one slot.
- *  - **sorted run** (`addSorted`): equal slots are adjacent in lane order
+ *  - **sorted run** (`addSorted`): equal slots are adjacent lane by lane
  *    (non-decreasing keys); each maximal run is found with a head flag.
  *
  * Device: the run is reduced with a plain shuffle tree and its first lane
@@ -27,7 +27,7 @@
  * residual of that add into `comp` (the delivered value is `target + comp`).
  *
  * Host: every form sums into an open run held by the caller (`Open`, made
- * by `open()`), in lane order with a Neumaier step, and commits it when the
+ * by `open()`), lane by lane with a Neumaier step, and commits it when the
  * slot changes and at `close()`. The caller keeps one `Open` per target for a serial range of
  * lanes and closes it at the end of the range; the device ignores it.
  *
@@ -331,7 +331,7 @@ AETHER_DEVICEHOST() inline void addTested(ViewT& target, const SampleIndex& at, 
 }
 
 /** @brief Add `term` into `target(at.global())` for keys that are
- *         non-decreasing in lane order: one atomic per maximal run of equal
+ *         non-decreasing lane by lane: one atomic per maximal run of equal
  *         keys. Keys out of order only make the runs shorter. */
 template<class ViewT, class T, class E>
 AETHER_DEVICEHOST() inline void addSorted(ViewT& target, const SampleIndex& at, T term, Open<E>& run)

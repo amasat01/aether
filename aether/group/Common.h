@@ -20,7 +20,7 @@
 
 namespace aether {
 
-/** @brief One axis of a launch: its label and its extent in lanes. */
+/** @brief One axis of a launch: its label and its extent in samples. */
 struct GridAxis {
     const char* label;
     std::size_t extent;

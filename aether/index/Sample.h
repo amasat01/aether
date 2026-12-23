@@ -8,7 +8,7 @@
  * @brief The place of the sample a kernel runs for, and the number of samples,
  * as values of the kernel's body.
  *
- * `sampleIndex()` is the sample's index in the launch (the lane the launch
+ * `sampleIndex()` is the sample's index in the launch (the value the launch
  * names), `samplePosition()` its position among the samples run and
  * `sampleCount()` how many there are. What they mean is stated by the IR a
  * kernel is raised into; a call has no sample to ask in a native build, so
@@ -22,7 +22,7 @@
 
 namespace aether {
 
-/** @brief The index of the sample this lane runs for. */
+/** @brief The index of the sample the kernel body runs for. */
 template<class Unused = void>
 Int sampleIndex()
 {
@@ -32,7 +32,7 @@ Int sampleIndex()
 }
 
 /** @brief The position of this sample among the samples of the launch; equal
- * to `sampleIndex()` unless the launch runs a chosen set of lanes. */
+ * to `sampleIndex()` unless the launch runs a chosen set of samples. */
 template<class Unused = void>
 Int samplePosition()
 {

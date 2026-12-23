@@ -11,8 +11,8 @@
  *     y = aether::sum(x, aether::contract::ordered);
  *
  * gives every sample the one value the whole run reduces to; beside the axes of
- * `aether::over(...)` it reduces over the lanes along those axes only and gives
- * every lane the value of its own coordinates along the others:
+ * `aether::over(...)` it reduces over the samples along those axes only and gives
+ * every sample the value of its own coordinates along the others:
  *
  *     y = x / aether::sum(x, aether::over(col));
  *
@@ -96,7 +96,7 @@ V mean(const V&)
     return detail::refusedValue<V>();
 }
 
-/** @brief The sum of `x` over the lanes along the axes of `axes`, for each
+/** @brief The sum of `x` over the samples along the axes of `axes`, for each
  * coordinate along the other axes. */
 template<class V>
 V sum(const V&, const detail::Membership&)
@@ -105,7 +105,7 @@ V sum(const V&, const detail::Membership&)
     return detail::refusedValue<V>();
 }
 
-/** @brief `sum(x, axes)`, added in lane order. */
+/** @brief `sum(x, axes)`, added in sample order. */
 template<class V>
 V sum(const V&, const detail::Membership&, contract::Ordered)
 {
@@ -122,7 +122,7 @@ V sum(const V&, const detail::Membership&, contract::Compensated)
     return detail::refusedValue<V>();
 }
 
-/** @brief The mean of `x` over the lanes along the axes of `axes`, for each
+/** @brief The mean of `x` over the samples along the axes of `axes`, for each
  * coordinate along the other axes. */
 template<class V>
 V mean(const V&, const detail::Membership&)

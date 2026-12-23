@@ -993,7 +993,7 @@ impl<'g> Emitter<'g> {
     }
 
     /// The value whose mean over the `summed` launch axes a keyed sum is: the sum of that value over
-    /// a literal count equal to the number of those lanes (a count known only at run time is not read
+    /// a literal count equal to the number of those samples (a count known only at run time is not read
     /// back as a mean).
     fn mean_over_operand(
         &self,

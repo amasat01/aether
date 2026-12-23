@@ -2534,13 +2534,13 @@ impl Writer {
 
     /// A scattered write: the sample's value stored at, or added in sample order to, the element of a plane its index names, under the
     /// node's edge rule. A store, an add, and the folds (minimum, maximum, bit-or) are written; the update that returns the old value and
-    /// the add in lane order are refused by name.
+    /// the add in sample order are refused by name.
     fn update(&mut self, ctx: RxCtxPtr, walk: u32, h: u32, slots: &[Slot]) -> Result<(), Refusal> {
         let op = safe::text_field(ctx, h, "op").map_err(refused)?;
         let store = op == "store";
         let folds = fold::is_fold(&op);
-        // A C unit runs its samples one after another in sample order, which is the lane order of the ordered contract: an
-        // accumulate in lane order is written as the plain one, a left fold in sample order.
+        // A C unit runs its samples one after another in sample order, which is the sample order of the ordered contract: an
+        // accumulate in sample order is written as the plain one, a left fold in sample order.
         if !(store || folds || op == "add") {
             return Err(nib(format!(
                 "the C target writes a store, an add and the folds min, max and or only, not {op}"
