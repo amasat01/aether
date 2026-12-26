@@ -142,16 +142,32 @@ fn direct_target(f: &Frame, p: usize) -> Result<Option<String>, Refusal> {
     Ok(None)
 }
 
+/// The type of an item that holds the value at `p`.
+fn item_type(f: &Frame, p: usize) -> Result<String, Refusal> {
+    let ty = &f.node(p).ty;
+    Ok(format!(
+        "aether::Item<{}, {}>",
+        element(&ty.dtype)?,
+        extents(&ty.shape)
+    ))
+}
+
+/// Declares the value at `p` as the item whose elements lie at `address`, read where they are, named by the shared counter;
+/// returns its name.
+pub(super) fn item_in_place(f: &mut Frame, p: usize, address: &str) -> Result<String, Refusal> {
+    let name = f.names.fresh_item();
+    let item = item_type(f, p)?;
+    let text = name.text.clone();
+    let value = format!("aether::itemAt<{item}>({address})");
+    f.declare_as(name, format!("{item}&"), Some(&value));
+    Ok(text)
+}
+
 /// Declares an unset `aether::Item` for library calls to fill, named by the shared counter; returns
 /// its name.
 pub(super) fn fresh_item(f: &mut Frame, p: usize) -> Result<String, Refusal> {
     let name = f.names.fresh_item();
-    let node = &f.node(p);
-    let cty = format!(
-        "aether::Item<{}, {}>",
-        element(&node.ty.dtype)?,
-        extents(&node.ty.shape)
-    );
+    let cty = item_type(f, p)?;
     let text = name.text.clone();
     f.declare_as(name, cty, None);
     Ok(text)

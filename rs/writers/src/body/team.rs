@@ -24,9 +24,10 @@ fn slice_base(index: &str, size: usize) -> String {
     format!("static_cast<std::size_t>({index}) * {size}")
 }
 
-/// A vector or matrix a team stage left in the lane's own slice of its scratch plane: one loop
-/// ahead of the line that uses
-/// it copies it row-major into a fresh item, whose name is the value.
+/// A vector or matrix a team stage left in the lane's own slice of its scratch plane. The slice is the row-major item itself, so
+/// the value is read where it lies: a copy would take the stack of every thread the device holds, by the size of the matrix. A
+/// value of at most `rolled_fold_min` elements is copied into a fresh item ahead of the line that uses it, as such a value is
+/// kept in registers.
 fn read(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     let (plane_p, index_p) = (f.opp(p)[0], f.opp(p)[1]);
     let plane = binding_name(
@@ -42,11 +43,33 @@ fn read(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
         return Err(nib("a team read under an edge rule"));
     }
     let size = f.node(p).numel();
-    let out = linalg::fresh_item(f, p)?;
     let base = slice_base(f.text(index_p), size);
+    if size > f.unit.build.form.rolled_fold_min as usize {
+        refuse_stored(f, plane_p)?;
+        let out = linalg::item_in_place(f, p, &format!("{plane}.data() + {base}"))?;
+        f.set_text(p, out);
+        return Ok(Out::Bound);
+    }
+    let out = linalg::fresh_item(f, p)?;
     f.emit(format!("for ({} hawk_lk = 0; hawk_lk < {size}; ++hawk_lk) {out}.data()[hawk_lk] = {plane}.data()[{base} + hawk_lk];", crate::spell::counter_type()));
     f.set_text(p, out);
     Ok(Out::Bound)
+}
+
+/// Refuses a read in place of a scratch plane the same body stores into: the store would change the value under its readers.
+fn refuse_stored(f: &Frame, plane: usize) -> Result<(), Refusal> {
+    let name = text_field(f.ctx(), f.node(plane).h, "name")?;
+    for &sink in f.sinks() {
+        let stored = f.node(f.at(sink)?);
+        if matches!(stored.class, Class::TeamStore | Class::TeamCopy)
+            && text_field(f.ctx(), stored.h, "name")? == name
+        {
+            return Err(nib(format!(
+                "a team read of the scratch plane '{name}', which the same stage stores into"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// How the operand of a store holds its elements, by what the value is, never by what its name looks like: a row of a plane

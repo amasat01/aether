@@ -48,6 +48,11 @@ To get an ``Item`` from a view, write ``v[i].get()``. Here ``i`` is a
 ``SampleIndex`` and ``v[i]`` is a small proxy for that sample. Assigning an
 expression to ``v[i]`` writes the sample back.
 
+A large value does not fit in registers: an ``Item<double,128,128>`` of its own
+takes 128 KB of the stack of every thread. When its elements already lie in
+memory, contiguous and row-major, ``aether::itemAt<ItemT>(pointer)`` reads them
+there. It copies nothing and returns a ``const ItemT&``.
+
 A check you can run
 -------------------
 

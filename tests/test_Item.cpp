@@ -139,5 +139,20 @@ TEST_F(ItemTest, NScalarConstructorIsConstexpr)
     EXPECT_EQ(v.get<1>(), 2.0);
 }
 
+TEST_F(ItemTest, ItemAtReadsAContiguousRowInPlace)
+{
+    // Row-major elements in memory of the caller's are the item itself: same
+    // elements, same address, and a later write of the memory is seen.
+    double memory[6] = { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0 };
+    const aether::Item<double, 2, 2>& m = aether::itemAt<aether::Item<double, 2, 2>>(memory + 2);
+    EXPECT_EQ(m.data(), memory + 2);
+    EXPECT_EQ(m(0, 0), 3.0);
+    EXPECT_EQ(m(0, 1), 4.0);
+    EXPECT_EQ(m(1, 0), 5.0);
+    EXPECT_EQ(m(1, 1), 6.0);
+    memory[5] = 7.0;
+    EXPECT_EQ(m(1, 1), 7.0);
+}
+
 } // namespace
 } // namespace aether_tests

@@ -40,8 +40,20 @@ pub fn unit_json(scalar: &str) -> String {
     )
 }
 
-/// A node of the class over the operands.
+/// A scalar node of the class over the operands.
 pub fn make(c: RxCtxPtr, class: &str, dtype: &str, ops: &[u32], fields: &str) -> u32 {
+    shaped(c, class, dtype, &[], ops, fields)
+}
+
+/// A node of the class and shape over the operands.
+pub fn shaped(
+    c: RxCtxPtr,
+    class: &str,
+    dtype: &str,
+    shape: &[i64],
+    ops: &[u32],
+    fields: &str,
+) -> u32 {
     let (class, dtype) = (CString::new(class).unwrap(), CString::new(dtype).unwrap());
     let mut out = u32::MAX;
     // SAFETY: `c` is a live context and every pointer is valid for the length given beside it.
@@ -50,8 +62,8 @@ pub fn make(c: RxCtxPtr, class: &str, dtype: &str, ops: &[u32], fields: &str) ->
             c.raw(),
             class.as_ptr(),
             dtype.as_ptr(),
-            [].as_ptr(),
-            0,
+            shape.as_ptr(),
+            shape.len(),
             std::ptr::null(),
             ops.as_ptr(),
             ops.len(),
@@ -72,7 +84,8 @@ pub fn leaf(c: RxCtxPtr, role: &str, name: &str, dtype: &str, index: usize) -> u
     make(c, "Leaf", dtype, &[], &fields)
 }
 
-/// An operation of the kind over the operands.
+/// A scalar operation of the kind over the operands. Not every test binary that shares this module makes one.
+#[allow(dead_code)]
 pub fn op(c: RxCtxPtr, kind: &str, dtype: &str, ops: &[u32]) -> u32 {
     make(
         c,
