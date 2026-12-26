@@ -76,7 +76,7 @@ fn refuse_stored(f: &Frame, plane: usize) -> Result<(), Refusal> {
 /// is read through its proxy (`.at`), every other value reaches the store as an `aether::Item` (a library result, a held copy,
 /// an assembled vector or a team read), whose elements are `data()`.
 #[derive(Clone, Copy)]
-enum Held {
+pub(super) enum Held {
     /// A row of a plane, read through its proxy.
     Proxy,
     /// An `aether::Item`, read through `data()`.
@@ -84,7 +84,7 @@ enum Held {
 }
 
 /// Element `hawk_lk` (row-major) of a per-sample operand held as `how`.
-fn element(held: &str, shape: &[usize], how: Held) -> String {
+pub(super) fn element(held: &str, shape: &[usize], how: Held) -> String {
     match (how, shape.len()) {
         (Held::Item, _) => format!("{held}.data()[hawk_lk]"),
         (Held::Proxy, 1) => format!("{held}.at(hawk_lk)"),

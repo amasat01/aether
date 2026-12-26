@@ -220,6 +220,9 @@ pub fn constant(f: &Frame, p: usize) -> Result<Out, Refusal> {
 /// A select between two values: a conditional expression when both wings may run freely, else the
 /// library's select.
 pub fn select(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
+    if let Some(out) = super::ops::element_loop(f, p)? {
+        return Ok(out);
+    }
     let (o1, o2) = (f.node(p).ops[1], f.node(p).ops[2]);
     let host = f.unit.build.blend && evaluates_freely(f, o1, o2)?;
     let args: Vec<String> = f.opp(p).iter().map(|&q| f.text(q).clone()).collect();

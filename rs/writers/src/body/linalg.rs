@@ -29,6 +29,12 @@ pub fn is_factor_kind(kind: OpKind) -> bool {
     ) || is_info_kind(kind)
 }
 
+/// The kinds whose value is an item of its own shape a library call fills: a solve or a field read of a factor.
+pub(super) fn is_item_result(kind: OpKind) -> bool {
+    solve_name(kind).or(triangular_name(kind)).is_some()
+        || matches!(kind, OpKind::CholFactor | OpKind::EighW | OpKind::EighV)
+}
+
 /// The kinds that read the `info` field of a factor.
 fn is_info_kind(kind: OpKind) -> bool {
     matches!(kind, OpKind::LuInfo | OpKind::CholInfo | OpKind::EighInfo)
@@ -93,7 +99,7 @@ pub fn leaf_is_proxy(f: &Frame, p: usize) -> bool {
             // a placed value's store loop reads its operand by element, and so does a value only
             // that loop reads
             || (f.placed && (f.absorbed.contains(&reader) || kind == Some(OpKind::Resident)))
-            || super::ops::is_rolled_handle(f, reader) || safe::walk_position(f.ctx(), f.walk(), reader).ok().is_some_and(|u| super::ops::is_absorbed(f, u as usize).unwrap_or(false));
+            || super::ops::is_rolled_handle(f, reader) || super::ops::reads_operands_in_place(f, reader) || safe::walk_position(f.ctx(), f.walk(), reader).ok().is_some_and(|u| super::ops::is_absorbed(f, u as usize).unwrap_or(false));
         proxied |= library_use;
         all_read &= library_use || (kind == Some(OpKind::Component) && slot == 0);
     }
@@ -103,7 +109,7 @@ pub fn leaf_is_proxy(f: &Frame, p: usize) -> bool {
 /// The plane target a library result is written into directly: the own-column store of the only
 /// reader, when the kernel has
 /// no loop and never reads that plane's prior value. None when the result goes to a fresh local.
-fn direct_target(f: &Frame, p: usize) -> Result<Option<String>, Refusal> {
+pub(super) fn direct_target(f: &Frame, p: usize) -> Result<Option<String>, Refusal> {
     if f.fanout(p) != 1 || f.nodes().any(|n| n.class == Class::Loop) {
         return Ok(None);
     }

@@ -24,7 +24,8 @@ fn literal_cast(rest: &str) -> Option<(&str, usize)> {
 /// `text` with every literal cast of the part after its last include read from the table, the table
 /// declared after that
 /// include; the text unchanged when it has no literal. Each distinct literal takes one slot, in
-/// order of appearance.
+/// order of appearance. A line declaring a constant of static storage keeps its literals: its initializer
+/// must stay a constant expression, which a read of the table is not.
 pub fn literal_table(text: &str) -> String {
     let Some(at) = text.rfind("#include") else {
         return text.to_string();
@@ -33,9 +34,28 @@ pub fn literal_table(text: &str) -> String {
     let (first_line, rest) = tail.split_once('\n').unwrap_or((tail, ""));
     let mut slots: Vec<&str> = vec![];
     let mut replaced = String::new();
+    for line in rest.split_inclusive('\n') {
+        if line.trim_start().starts_with("static const ") {
+            replaced.push_str(line);
+        } else {
+            read_from_table(line, &mut slots, &mut replaced);
+        }
+    }
+    if slots.is_empty() {
+        return text.to_string();
+    }
+    format!(
+        "{head}{first_line}\nstatic __constant__ double {TABLE}[{}] = {{{}}};\n{replaced}",
+        slots.len(),
+        slots.join(", ")
+    )
+}
+
+/// Appends `line` to `replaced` with each literal cast read from the table, a new literal taking the next slot of `slots`.
+fn read_from_table<'t>(line: &'t str, slots: &mut Vec<&'t str>, replaced: &mut String) {
     let mut position = 0;
-    while position < rest.len() {
-        match literal_cast(&rest[position..]) {
+    while position < line.len() {
+        match literal_cast(&line[position..]) {
             Some((literal, length)) => {
                 let slot = slots
                     .iter()
@@ -48,20 +68,12 @@ pub fn literal_table(text: &str) -> String {
                 position += length;
             }
             None => {
-                let next = rest[position..].chars().next().map_or(1, char::len_utf8);
-                replaced.push_str(&rest[position..position + next]);
+                let next = line[position..].chars().next().map_or(1, char::len_utf8);
+                replaced.push_str(&line[position..position + next]);
                 position += next;
             }
         }
     }
-    if slots.is_empty() {
-        return text.to_string();
-    }
-    format!(
-        "{head}{first_line}\nstatic __constant__ double {TABLE}[{}] = {{{}}};\n{replaced}",
-        slots.len(),
-        slots.join(", ")
-    )
 }
 
 #[cfg(test)]
@@ -80,6 +92,18 @@ mod tests {
         ];
         let want = want[..3].join("\n") + want[3];
         assert_eq!(literal_table(text), want);
+    }
+
+    #[test]
+    fn a_constant_of_static_storage_keeps_its_literals() {
+        let text = "#include <a>\n    static const Real t[2] = {static_cast<Real>(0.5), static_cast<Real>(1.0)};\nx = static_cast<Real>(0.5);";
+        let want = [
+            "#include <a>",
+            "static __constant__ double hawk_f64_literals[1] = {0.5};",
+            "    static const Real t[2] = {static_cast<Real>(0.5), static_cast<Real>(1.0)};",
+            "x = static_cast<Real>(hawk_f64_literals[0]);",
+        ];
+        assert_eq!(literal_table(text), want.join("\n"));
     }
 
     #[test]
