@@ -42,6 +42,9 @@
  *    result through `/` / `aether::math::pow` instead of `+`/`-`).
  *    `cwisePow` also gets a scalar-exponent overload (`cwisePow(e, n)`,
  *    mirroring `CWiseMin`/`CWiseMax`'s own scalar-bound shape).
+ *  - the six component-wise comparisons `cwiseEq`/`cwiseNe`/`cwiseLt`/`cwiseLe`/`cwiseGt`/`cwiseGe` (two expressions of
+ *    matching shape, or an expression and a scalar bound), giving a tensor of `bool`: the per-element condition that
+ *    `aether::select` takes.
  *  - `aether::select(cond, a, b)`: a three-operand node, same capture/eval
  *    protocol as every node above, just one more operand — see its own doc
  *    comment below for why this needs no new evaluation machinery.
@@ -770,6 +773,173 @@ template<aether_expression L, aether_expression R>
 AETHER_DEVICEHOST() constexpr detail::CWiseMaxExpr<L, R> cwiseMax(const L& l, const R& r)
 {
     return detail::CWiseMaxExpr<L, R>(l, r);
+}
+
+// =============================================================================
+// `cwiseEq` / `cwiseNe` / `cwiseLt` / `cwiseLe` / `cwiseGt` / `cwiseGe`: the
+// six component-wise comparisons, giving a tensor of `bool`.
+// =============================================================================
+
+namespace detail {
+
+/** @brief Which comparison a `CWiseCompare` / `CWiseCompareBound` node makes. */
+enum class Compare { Eq, Ne, Lt, Le, Gt, Ge };
+
+/** @brief `a <op> b` for the comparison `K`: the plain C++ operator, so a NaN operand makes every comparison but `Ne`
+ *         false, and `-0.0 == 0.0` holds. */
+template<Compare K, class T>
+AETHER_DEVICEHOST() AETHER_FORCEINLINE() constexpr bool compareValues(const T& a, const T& b)
+{
+    if constexpr (K == Compare::Eq) {
+        return a == b;
+    } else if constexpr (K == Compare::Ne) {
+        return a != b;
+    } else if constexpr (K == Compare::Lt) {
+        return a < b;
+    } else if constexpr (K == Compare::Le) {
+        return a <= b;
+    } else if constexpr (K == Compare::Gt) {
+        return a > b;
+    } else {
+        return a >= b;
+    }
+}
+
+/** @brief `l <op> r`, component-wise, both operands full expressions of matching shape; the result's `element_type`
+ *         is `bool`, which is what `select` takes as a per-element condition. */
+template<Compare K, aether_expression L, aether_expression R>
+class CWiseCompare : public Expression<CWiseCompare<K, L, R>, bool> {
+    static_assert(std::is_same_v<typename L::element_type, typename R::element_type>,
+        "CWiseCompare: operand element_type must match");
+    static_assert(std::is_same_v<typename L::element_extents, typename R::element_extents>,
+        "CWiseCompare: operand element_extents must match");
+
+public:
+    using element_type    = bool;
+    using working_type    = working_type_t<element_type>;
+    using element_extents = typename L::element_extents;
+    static constexpr bool isLeaf = false;
+
+    typename std::conditional_t<L::isLeaf, const L&, const L> l_;
+    typename std::conditional_t<R::isLeaf, const R&, const R> r_;
+
+    AETHER_DEVICEHOST() constexpr CWiseCompare(const L& l, const R& r)
+        : l_{ l }
+        , r_{ r }
+    {
+    }
+
+    template<std::size_t... Is>
+    AETHER_DEVICEHOST() constexpr working_type eval(const SampleIndex& i) const
+    {
+        return compareValues<K>(evalW<Is...>(l_, i), evalW<Is...>(r_, i));
+    }
+};
+
+/** @brief `expr <op> bound`, component-wise; the scalar `bound` is broadcast across every component, as
+ *         `CWiseMin`'s is. */
+template<Compare K, aether_expression E>
+class CWiseCompareBound : public Expression<CWiseCompareBound<K, E>, bool> {
+public:
+    using element_type    = bool;
+    using working_type    = working_type_t<element_type>;
+    using element_extents = typename E::element_extents;
+    static constexpr bool isLeaf = false;
+
+    typename E::element_type bound_;
+    typename std::conditional_t<E::isLeaf, const E&, const E> expr_;
+
+    AETHER_DEVICEHOST() constexpr CWiseCompareBound(const E& expr, const typename E::element_type& bound)
+        : bound_(bound)
+        , expr_{ expr }
+    {
+    }
+
+    template<std::size_t... Is>
+    AETHER_DEVICEHOST() constexpr working_type eval(const SampleIndex& i) const
+    {
+        return compareValues<K>(evalW<Is...>(expr_, i), toWorkingValue(bound_));
+    }
+};
+
+} // namespace detail
+
+/** @brief `l == r`, component-wise, giving a tensor of `bool`; both operands full expressions of matching shape. */
+template<aether_expression L, aether_expression R>
+AETHER_DEVICEHOST() constexpr detail::CWiseCompare<detail::Compare::Eq, L, R> cwiseEq(const L& l, const R& r)
+{
+    return { l, r };
+}
+/** @brief `e == bound`, component-wise; the scalar `bound` is broadcast across every component. */
+template<aether_expression E>
+AETHER_DEVICEHOST() constexpr detail::CWiseCompareBound<detail::Compare::Eq, E> cwiseEq(const E& e, const typename E::element_type& bound)
+{
+    return { e, bound };
+}
+
+/** @brief `l != r`, component-wise; a NaN operand makes it true. @see `cwiseEq`. */
+template<aether_expression L, aether_expression R>
+AETHER_DEVICEHOST() constexpr detail::CWiseCompare<detail::Compare::Ne, L, R> cwiseNe(const L& l, const R& r)
+{
+    return { l, r };
+}
+/** @brief `e != bound`, component-wise. @see `cwiseEq`. */
+template<aether_expression E>
+AETHER_DEVICEHOST() constexpr detail::CWiseCompareBound<detail::Compare::Ne, E> cwiseNe(const E& e, const typename E::element_type& bound)
+{
+    return { e, bound };
+}
+
+/** @brief `l < r`, component-wise. @see `cwiseEq`. */
+template<aether_expression L, aether_expression R>
+AETHER_DEVICEHOST() constexpr detail::CWiseCompare<detail::Compare::Lt, L, R> cwiseLt(const L& l, const R& r)
+{
+    return { l, r };
+}
+/** @brief `e < bound`, component-wise. @see `cwiseEq`. */
+template<aether_expression E>
+AETHER_DEVICEHOST() constexpr detail::CWiseCompareBound<detail::Compare::Lt, E> cwiseLt(const E& e, const typename E::element_type& bound)
+{
+    return { e, bound };
+}
+
+/** @brief `l <= r`, component-wise. @see `cwiseEq`. */
+template<aether_expression L, aether_expression R>
+AETHER_DEVICEHOST() constexpr detail::CWiseCompare<detail::Compare::Le, L, R> cwiseLe(const L& l, const R& r)
+{
+    return { l, r };
+}
+/** @brief `e <= bound`, component-wise. @see `cwiseEq`. */
+template<aether_expression E>
+AETHER_DEVICEHOST() constexpr detail::CWiseCompareBound<detail::Compare::Le, E> cwiseLe(const E& e, const typename E::element_type& bound)
+{
+    return { e, bound };
+}
+
+/** @brief `l > r`, component-wise. @see `cwiseEq`. */
+template<aether_expression L, aether_expression R>
+AETHER_DEVICEHOST() constexpr detail::CWiseCompare<detail::Compare::Gt, L, R> cwiseGt(const L& l, const R& r)
+{
+    return { l, r };
+}
+/** @brief `e > bound`, component-wise. @see `cwiseEq`. */
+template<aether_expression E>
+AETHER_DEVICEHOST() constexpr detail::CWiseCompareBound<detail::Compare::Gt, E> cwiseGt(const E& e, const typename E::element_type& bound)
+{
+    return { e, bound };
+}
+
+/** @brief `l >= r`, component-wise. @see `cwiseEq`. */
+template<aether_expression L, aether_expression R>
+AETHER_DEVICEHOST() constexpr detail::CWiseCompare<detail::Compare::Ge, L, R> cwiseGe(const L& l, const R& r)
+{
+    return { l, r };
+}
+/** @brief `e >= bound`, component-wise. @see `cwiseEq`. */
+template<aether_expression E>
+AETHER_DEVICEHOST() constexpr detail::CWiseCompareBound<detail::Compare::Ge, E> cwiseGe(const E& e, const typename E::element_type& bound)
+{
+    return { e, bound };
 }
 
 // =============================================================================

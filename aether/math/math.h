@@ -127,6 +127,17 @@ AETHER_MATH_BINARY(pow, powf, ::pow, AETHER_MATH_HOST_ROUTE(pow, a, b))
  *         ported `exp`/`log`, certified over `banded::detail::bandPowAdmits`.
  *         @see `banded::detail::BandedFacade::pow`. */
 AETHER_MATH_BINARY_BAND(pow, pow)
+/** @brief `a` raised to an integer power `n`: exactly `pow(a, T(n))`, so it rounds as that call does (a power by
+ *         repeated multiplication would round differently and would not agree with the traced `pow` of a real
+ *         exponent). `n == 0` gives 1 for every `a`, NaN included; a negative `n` gives the reciprocal power, so a
+ *         zero base gives an infinity signed by `a` for an odd `n`; a negative base keeps its sign for an odd `n`.
+ *         The loop index of a counted loop is the usual exponent. */
+template<class T, class I>
+    requires(std::is_floating_point_v<T> && std::is_integral_v<I>)
+AETHER_DEVICEHOST() AETHER_FORCEINLINE() T pow(T a, I n)
+{
+    return pow(a, static_cast<T>(n));
+}
 
 /** @brief Square root. */
 AETHER_MATH_UNARY(sqrt, sqrtf, ::sqrt, AETHER_MATH_HOST_ROUTE(sqrt, x))

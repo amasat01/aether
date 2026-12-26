@@ -1,9 +1,8 @@
 API reference
 =============
 
-This section provides the complete Doxygen-generated C++ API for aether,
-rendered through Breathe and split by module. For the Python side —
-``aether_dsc``, the sealed header payload — see :doc:`../python/aether_dsc`.
+The C++ API of aether, written from the headers' own Doxygen comments and split by module. :doc:`api_headers` lists
+every public header with its purpose, so you can find the file for a name.
 
 .. note::
 
@@ -17,6 +16,9 @@ rendered through Breathe and split by module. For the Python side —
 
    * - Module
      - Contents
+   * - :doc:`api_headers`
+     - Every public header and what it is for. Written from the tree by
+       ``docs/_tools/gen_api_headers.py``.
    * - :doc:`api_core`
      - ``DType``, ``Device``, ``Error``, ``SampleIndex``, ``BundleIndex``,
        ``extents``, ``layout_right``, ``layout_stride`` — the scalar,
@@ -46,6 +48,7 @@ rendered through Breathe and split by module. For the Python side —
    :maxdepth: 1
    :hidden:
 
+   api_headers
    api_core
    api_memory
    api_expr

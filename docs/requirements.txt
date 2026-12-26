@@ -12,7 +12,6 @@ myst-nb==1.4.0
 breathe==4.36.0
 sphinx-design==0.7.0
 sphinx-copybutton==0.5.2
-sphinx-autodoc-typehints==3.5.2
 # Notebooks: `make nbexec` runs them locally (CI never executes them,
 # nb_execution_mode = "off" in conf.py) and `make nbverify` re-runs them
 # in a scratch copy; they plot with matplotlib.

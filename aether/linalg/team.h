@@ -6,12 +6,12 @@
 /**
  * @file team.h
  * @brief Umbrella header for `aether::linalg::team`: dense linear algebra on ONE
- *        matrix by a team of threads, for matrices too large for one lane.
+ *        matrix by a team of threads, for matrices too large for one thread.
  *
  * One thread block (device) or one host thread (the size-1 twin) works on a
  * matrix held in caller-provided global scratch, `1 <= N <= 4096`. Where the
- * per-lane family (`aether/linalg/linalg.h`, `N <= 32`) keeps the matrix in
- * a lane's local memory, this one keeps it in memory the caller owns, so the
+ * per-sample family (`aether/linalg/linalg.h`, `N <= 32`) keeps the matrix in
+ * a thread's local memory, this one keeps it in memory the caller owns, so the
  * size is bounded by that memory. Every function is collective (see `Team.h`)
  * and the team size changes no arithmetic: results agree to a stated ULP bound.
  *

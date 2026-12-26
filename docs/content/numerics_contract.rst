@@ -36,11 +36,11 @@ Division by a scalar
 rounded division per component: ``x * (1/s)`` can differ from ``x / s`` in the
 last bit, and a tiny ``s`` whose reciprocal overflows gives ``inf * x``.
 
-Per-lane linear algebra
------------------------
+Per-sample linear algebra
+-------------------------
 
 ``aether::linalg`` (``aether/linalg/``) factors and solves one small matrix
-per lane. A factorisation is not a fold of an item, so it states its own
+per sample. A factorisation is not a fold of an item, so it states its own
 order:
 
 * Every sum runs in ascending index. LU reduces each entry by one finished
@@ -150,12 +150,12 @@ Language cores
 
 A target whose language cannot compile aether's C++23 templates needs a
 language core: the contract above written out in that language. A core is
-generated, so one source states each rule, and it is checked against the same
+the contract written once in that language, and it is checked against the same
 reference set as every other core. :doc:`c_core` is the first.
 
 The reference set is the committed corpus under ``tests/c_core/`` (the
 umbrella ``aether_c_corpus.h`` and the md5-fenced parts in ``corpus/``). The
 ``CCore`` gtest suite (``tests/test_CCore.cpp``, ``tests/test_CCore.cu``)
-checks every generated function against the template expression it mirrors.
+checks every function against the template expression it mirrors.
 A future core (C++17 for older toolchains and MSL, OpenCL C) adds its
-generator next to ``c_core`` and runs the same check.
+corpus next to ``c_core`` and runs the same check.

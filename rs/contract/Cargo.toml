@@ -1,0 +1,9 @@
+[package]
+name = "aether_contract"
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+description = "What a unit is: the unit and answer records, the names a unit's slots are bound under, the refusals and a wing's stated properties"
+
+# The one definition both sides of the writer door read: no dependency, no implementation.
+[dependencies]

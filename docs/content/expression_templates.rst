@@ -1,56 +1,56 @@
 Expression templates
-=====================
+====================
 
 Why does ``a + b*s`` not allocate?
 
-Because ``a + b*s`` does not compute a vector at all — it builds a tiny,
-cheap object describing the computation (an *expression*), and that
-description is only walked, element by element, at the moment you assign
-it into a real destination. Nothing is allocated, and nothing is computed,
-in between writing the expression and assigning it.
+Because it does not compute anything yet. It builds a small object that
+describes the computation, called an *expression*. The numbers are produced
+only when you assign the expression to a real destination, one element at a
+time. Between writing the expression and assigning it, nothing is allocated
+and nothing is computed.
 
 The expression base
+-------------------
+
+Every leaf (``aether::Item``, ``aether::View``) and every node built from
+them derives from ``aether::Expression`` in ``aether/expr/Expression.h``. An
+expression type offers:
+
+- ``element_type``, the type it stores, and ``working_type``, the type its
+  arithmetic runs in. They are the same type for every native number type.
+  :doc:`banded_emulated_real` covers the one case where they differ.
+- ``element_extents``, the static shape of one element.
+- ``isLeaf``, true for storage and false for a node.
+- ``eval<Is...>(SampleIndex)``, which computes one element of one sample.
+  ``Is...`` is the static element index.
+
+The protocol does not care about the rank. A 3-vector and a 3x3 matrix use
+the same base. There is no separate vector family and matrix family.
+
+Operators build nodes
 ---------------------
 
-Every leaf (``aether::Item``, ``aether::View``) and every composite node
-this library builds derives from ``aether::Expression`` (``aether/expr/
-Expression.h``), a CRTP base that fixes a small, rank-generic protocol any
-conforming expression type exposes: an ``element_type`` (the type it
-stores), an ``element_extents`` shape, whether it ``isLeaf``, and an
-``eval<Is...>(SampleIndex)`` that computes ONE element at ONE sample,
-given the static element index ``Is...``. The same protocol works whether
-``Es...`` names a 3-vector or a 3x3 matrix — aether has no separate
-vector/matrix expression family the way some libraries do; one rank-generic
-``Expression`` base covers both.
+``a + b``, ``a - b``, ``s * e``, ``e * s`` and ``e / s`` are declared in
+``aether/expr/Operations.h``. They do not read the data of their operands.
+They build a ``Sum`` or ``CWiseScale`` node (``aether/expr/nodes/
+Arithmetic.h``) that remembers its operands. ``(a + b) - s*a`` is a ``Sum`` of
+a ``Sum`` and a ``CWiseScale``. Three small objects, and no element read yet.
 
-Operators build nodes, not values
-------------------------------------
+The whole chain is known to the compiler, so it can fuse it into one loop
+with no intermediate storage.
 
-``a + b``, ``a - b``, ``s * e``, ``e * s`` and ``e / s`` (``aether/expr/
-Operations.h``) do not touch ``a``'s or ``b``'s data — they construct a
-``Sum`` or ``CWiseScale`` node (``aether/expr/nodes/Arithmetic.h``) that
-simply *remembers* its operands. ``(a + b) - s*a`` therefore builds a
-``Sum`` of a ``Sum`` and a ``CWiseScale``, three tiny objects deep, still
-without reading a single element. This is what lets you write ordinary
-arithmetic-looking C++ and get zero intermediate allocation: the compiler
-sees straight through the whole chain at compile time.
+Where the work happens
+----------------------
 
-Where the work actually happens
-----------------------------------
+An expression gives numbers when you assign it: ``Item c = a + b;`` or
+``view[i] = a + b;``. ``aether::detail::RecursiveAssign`` (``aether/expr/
+Assign.h``) drives the assignment. It unrolls over the destination's
+``element_extents`` at compile time. For each element it calls
+``eval<Is...>(SampleIndex)`` on the tree and stores the result. This is the
+one place where a tree is walked.
 
-An expression only produces numbers when it is assigned into something —
-``Item c = a + b;`` or ``view[i] = a + b;``. That assignment is driven by
-``aether::detail::RecursiveAssign`` (``aether/expr/Assign.h``), a
-compile-time recursive unroll over the destination's ``element_extents``
-that calls ``eval<Is...>(SampleIndex)`` on the expression tree once per
-element and writes the result into the destination — this is the ONE
-place an expression tree is actually walked. Every node computes in its
-``working_type`` rather than its ``element_type`` (usually the same type
-and free of any extra cost — see :doc:`banded_emulated_real` for the one
-case where they differ and why that indirection exists at all).
-
-A runnable example
--------------------
+An example
+----------
 
 .. aether-example:: tests/test_ExprArithmetic.cpp:31-41
 
@@ -70,28 +70,38 @@ A runnable example
 
 .. aether-example-end::
 
-``Vec3d c = a + b;`` is the assignment that actually runs the addition,
-component by component. :doc:`vector_matrix_cookbook` builds on the exact
-same mechanism for cross products, dot products and matrix algebra.
+``Vec3d c = a + b;`` is the line that runs the addition, component by
+component. :doc:`vector_matrix_cookbook` uses the same mechanism for cross
+products, dot products and matrix algebra.
 
-Long folds in a kernel: ``aether::rt``
----------------------------------------
+Long folds in a kernel
+----------------------
 
-The reductions and products above unroll every element at compile time,
-which is the fast form for short vectors. On a long fold inside a kernel it
-keeps many values live (on sm_61 a 144-long ``dot`` takes 32 registers, and
-``y[i] = M * v`` with a 16x144 ``M`` spills). ``aether/expr/Rt.h`` adds loop
-forms that read each element when needed:
+The reductions and products above unroll every element. That is fast for
+short vectors. On a long fold inside a kernel it keeps many values live. On
+sm_61, a ``dot`` over 144 elements takes 32 registers, and ``y[i] = M * v``
+with a 16 by 144 ``M`` spills to memory.
+
+``aether/expr/Rt.h`` adds loop forms in the namespace ``aether::rt``. They
+read each element when it is needed. On the same shapes they take 17 and 21
+registers, with no spill.
 
 .. code-block:: cpp
 
-   const double d = aether::rt::dot(a[i], b[i]);  // == a[i].get().dot(b[i].get())
-   aether::rt::matVec(y[i], M[i], v[i]);          // == y[i] = M * v
+   const double d = aether::rt::dot(a[i], b[i]);  // same bits as a[i].get().dot(b[i].get())
+   aether::rt::matVec(y[i], M[i], v[i]);          // same bits as y[i] = M * v
 
-The set is ``dot``, ``sum``, the norms, ``maxNorm``, ``isFinite``, ``matDot``
-and ``matVec``/``matMat`` with ``Add``/``Sub`` variants (full list in
-:doc:`api/api_expr`). Each returns the same bits as its static form; on the
-host, compare with ``-ffp-contract=off``. Pass the per-sample proxies
-``view[i]``: an ``Item`` also works, but on the device it lives in local
-memory. ``eval/Runtime.h`` is a different thing, a whole-array evaluator for
-run-time shapes.
+The set is ``dot``, ``sum``, ``squaredNorm``, ``norm``, ``rNorm``,
+``rSquaredNorm``, ``cubedNorm``, ``rCubedNorm``, ``maxNorm``, ``isFinite``,
+``matDot``, and ``matVec`` and ``matMat`` with ``Add`` and ``Sub`` forms. The
+full list is in :doc:`api/api_expr`.
+
+Each one returns the same bits as its static form, with the same order of
+operations. Pass the per-sample proxies ``view[i]``. An ``Item`` also works,
+but on the device an ``Item`` that is indexed at run time lives in local
+memory. The outputs must not alias the operands. Whether a multiply and an add
+fuse into one instruction is left to the compiler flags, so when you compare
+on the host, build with ``-ffp-contract=off``.
+
+``eval/Runtime.h`` is a different tool: an evaluator over whole arrays whose
+shapes are known only at run time.

@@ -1,59 +1,79 @@
-CPU SIMD backend
-==================
+CPU SIMD
+========
 
-Does aether vectorize on CPU too?
+Does aether use the CPU's vector units?
 
-Yes: independent of any GPU, aether has its own CPU SIMD packet layer,
-``aether::simd::Packet<DataT, Width>``, which wraps the machine's real
-vector registers (AVX-512, AVX2 or SSE2, whichever the build targets) and
-falls back to an ordinary scalar loop when none apply — the same source
-compiles either way.
+Yes, with no GPU involved. ``aether::simd::Packet<DataT, Width>`` wraps one
+vector register. It picks the widest one the build targets and falls back to a
+plain scalar when there is none. The source is the same either way.
 
-``Packet``: one register, several lanes
---------------------------------------------
+Packet: one register, several lanes
+-----------------------------------
 
-``aether::simd::Packet`` (``aether/backend/cpu/simd/Packet.h``) is
-specialized per data type and register width — 8-wide ``double``/16-wide
-``float`` on AVX-512, 4-wide/8-wide on AVX2, 2-wide/4-wide on SSE2, and a
-1-wide scalar fallback everywhere else — each backed by the matching
-platform intrinsic type. Every specialization offers the same small
-surface: ``zero()``/``broadcast(v)``/``load()``/``maskLoad()``,
-``store()``/``maskStore()``, the arithmetic operators plus ``fmadd``, and
-comparison-to-mask. ``aether::simd::PreferredWidth<T>`` names the widest
-packet the current build target actually supports for ``T``, so code that
-wants "the best available width" rarely hard-codes a number.
-``aether::simd::PacketMask`` carries the active-lane mask a partially-full
-TAIL packet (a sample count not evenly divisible by the packet width)
-needs, so a loop's last, partial packet is handled the same way as every
-full one, not as a special case you write by hand.
+``aether::simd::Packet`` (``aether/backend/cpu/simd/Packet.h``) is defined for
+``float`` and ``double``. The width follows the instruction set the compiler is
+told to target:
 
-Driving a loop: ``packetFor``
-----------------------------------
+========  ===========  ===========
+Target    ``double``   ``float``
+========  ===========  ===========
+AVX-512   8 lanes      16 lanes
+AVX2      4 lanes      8 lanes
+SSE2      2 lanes      4 lanes
+other     1 lane       1 lane
+========  ===========  ===========
 
-``aether/backend/cpu/Tiled.h`` supplies the loop drivers built on top of
-``Packet``: ``aether::packetFor``/``aether::packetFlatFor`` walk a
-``[begin, end)`` range packet by packet — context-aware, so the same call
-becomes an ``omp for nowait`` inside an existing parallel region, a fresh
-``omp parallel for`` when asked explicitly, or a plain serial loop
-otherwise. ``aether::packetCapture`` materializes an expression into a
-register-resident packet item; ``aether::packetEval``/``aether::
-packetEvalParallel`` assign an expression into a destination one packet at
-a time. ``aether::packetBatchedFor``/``aether::optimalTileSize`` add an
-L2-cache-aware tiled form on top of the same flat loop, sizing each tile
-from the destination's L2 cache footprint rather than a fixed constant.
+"Other" includes ARM. aether has no NEON packet. A build for ARM runs the
+scalar packet, and the compiler's own vectoriser works on the loops.
 
-Host math: Loops that call an aether math function under a condition run scalar on GCC 13.1-13.3 and 14.1-14.2, which if-convert such a call wrongly when masked vector variants exist (fixed in GCC 13.4 and 14.3); ``-DAETHER_HVM_MASKED=0`` or ``=1`` overrides the automatic rule.
+Every width offers the same small set: ``zero()``, ``broadcast(v)``,
+``load()``, ``maskLoad()``, ``store()``, ``maskStore()``, the arithmetic
+operators, ``fmadd``, comparisons that return a mask, and ``select``.
+``aether::simd::PreferredWidth<T>`` is the width of the widest packet for
+``T``, so you rarely write a number.
 
-This is the CPU-side counterpart to the device-side, register-resident
-bundles :doc:`host_vs_device` introduces — different hardware, same idea:
-process several samples per unit of work, held in fast, on-chip storage
-rather than read one at a time from memory.
+``aether::simd::PacketMask`` is the mask of active lanes. A loop whose sample
+count is not a multiple of the width ends with a partial packet. The mask
+handles it like any other packet.
 
-A runnable example
--------------------
+Loops: packetFor
+----------------
 
-Broadcasting one scalar across every lane of a packet at the build's
-preferred ``double`` width:
+``aether/backend/cpu/Tiled.h`` has the loop drivers.
+
+``aether::packetFlatFor`` walks a range one packet at a time on one thread.
+``aether::packetFor`` does the same, and picks how to run by where you call
+it. Inside an OpenMP parallel region, it shares the packets among the threads
+(``omp for nowait``) and gives the tail to one thread. Outside a region, it
+opens one if you pass ``parallel = true``. Otherwise it runs serially.
+
+``aether::packetCapture`` turns an expression into a packet of registers.
+``aether::packetEval`` assigns an expression to a destination one packet at a
+time, and ``aether::packetEvalParallel`` does so with threads.
+``aether::packetBatchedFor`` and ``aether::optimalTileSize`` add tiling. The
+tile size is chosen from the destination's footprint in the L2 cache.
+
+Loops that call an aether math function
+---------------------------------------
+
+On GCC 13.1 to 13.3 and 14.1 to 14.2, a loop that calls an aether math
+function only under a condition stays scalar. These compilers mis-handle the
+masked vector form of such a call (fixed in GCC 13.4 and 14.3). aether turns
+the masked forms off on exactly those versions. Define ``AETHER_HVM_MASKED``
+to ``0`` or ``1`` on the command line to override that choice.
+
+The device counterpart
+----------------------
+
+:doc:`host_vs_device` introduces ``DeviceBundle``, the GPU counterpart of a
+packet. The hardware differs and the idea is the same. Process several samples
+per unit of work, held in registers.
+
+An example
+----------
+
+Broadcast one scalar into every lane of a packet of the preferred ``double``
+width.
 
 .. aether-example:: tests/test_PacketOps.cpp:53-61
 
@@ -71,6 +91,5 @@ preferred ``double`` width:
 
 .. aether-example-end::
 
-Every one of the ``W`` lanes ``store()`` writes back out holds the same
-``3.5`` — ``W`` itself is whatever this build's ``PreferredWidth<double>``
-resolves to, 1 on a build with no wider ISA available.
+Every lane that ``store()`` writes holds ``3.5``. ``W`` is the preferred width
+of this build, and ``1`` when no vector instruction set applies.

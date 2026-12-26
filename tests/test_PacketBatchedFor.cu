@@ -121,14 +121,16 @@ TEST_F(PacketBatchedForTest, KnownAnswerScheduleThreeSizes)
             EXPECT_EQ(expected[k].base, actual[k].base) << "Size3: packet " << k << " base";
             EXPECT_EQ(expected[k].width, actual[k].width) << "Size3: packet " << k << " width";
         }
-        // Sanity: prove the tile-restart claim isn't vacuous — at least one
-        // packet in this trace is a mid-stream tail packet (strictly
-        // narrower than W), not merely the one at the very end of [0,100).
+        // Sanity: prove the tile-restart claim isn't vacuous. Every 15-wide
+        // tile ends in a tail packet exactly when 15 is not a multiple of the
+        // width the library reports: then some packet before the last is
+        // strictly narrower than W. At W == 1 (a target with no wider packet
+        // type) every packet is full width and there is no tail to restart.
         bool sawInteriorTail = false;
         for (std::size_t k = 0; k + 1 < expected.size(); ++k)
             if (expected[k].width < W)
                 sawInteriorTail = true;
-        EXPECT_TRUE(sawInteriorTail) << "Size3 must exercise a mid-stream tile-restart tail packet";
+        EXPECT_EQ(sawInteriorTail, 15 % W != 0) << "Size3: a mid-stream tile-restart tail packet iff 15 % W != 0";
     }
 }
 

@@ -5,7 +5,7 @@
 
 /**
  * @file Operations.h
- * @brief Expression-template operators: `a + b`, `a - b`, `s * e`,
+ * @brief Expression-template operators: `a + b`, `a - b`, `-e`, `s * e`,
  *        `e * s`, `e / s` (`s` = a `T` scalar matching `E::element_type`).
  *
  * One rank-generic operator set: no vector/matrix family split, no
@@ -34,6 +34,16 @@ template<aether_expression L, aether_expression R>
 AETHER_DEVICEHOST() constexpr detail::Sum<L, R, true> operator-(const L& l, const R& r)
 {
     return detail::Sum<L, R, true>(l, r);
+}
+
+/**
+ * @brief Component-wise `-e`. A scale by `-1`, which is exact in floating point (only the sign bit changes), handed to
+ *        the `CWiseScale` node `operator*` uses: there is no separate negation node.
+ */
+template<aether_expression E>
+AETHER_DEVICEHOST() constexpr detail::CWiseScale<E> operator-(const E& e)
+{
+    return detail::CWiseScale<E>(e, typename E::element_type{ -1 });
 }
 
 /** @brief Component-wise `l * r` of two same-shaped expressions. Matrix products (`Product.h`'s rank-2 operands) are

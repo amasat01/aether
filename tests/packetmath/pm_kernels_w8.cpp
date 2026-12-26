@@ -20,24 +20,21 @@
 #endif
 
 namespace aether_pm_test {
+
+#if defined(__AVX512F__)
 namespace {
 bool cpuHasAvx512() { return __builtin_cpu_supports("avx512f"); }
-#if !defined(__AVX512F__)
-void noUnary(int, const double*, double*, std::size_t) {}
-void noBinary(int, const double*, const double*, double*, std::size_t) {}
-bool never() { return false; }
-#endif
 } // namespace
+#endif
 
 const Kernels& kernelsW8()
 {
 #if defined(__AVX512F__)
     static const Kernels k{ 8, &cpuHasAvx512, &unaryImpl<8>, &binaryImpl<8> };
-#else
-    (void)&cpuHasAvx512;
-    static const Kernels k{ 8, &never, &noUnary, &noBinary };
-#endif
     return k;
+#else
+    return unavailableKernels<8>();
+#endif
 }
 
 } // namespace aether_pm_test

@@ -1,0 +1,24 @@
+[package]
+name = "aether_writers"
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+aether_contract = { path = "../contract" }
+raptor_door = { path = "../../../raptor/rs/door" }
+
+# `testing` builds the fixtures the wings' tests share with the core's (module `testing`); no build of a library enables it.
+[features]
+testing = []
+
+# The writers' tests write units through each wing; the core itself names no wing.
+[dev-dependencies]
+raptor_ir = { path = "../../../raptor/rs/ir" }
+raptor_wings = { path = "../../../raptor/rs/wings" }
+writer_c = { path = "../writer_c" }
+writer_device = { path = "../writer_device" }
+writer_host = { path = "../writer_host" }

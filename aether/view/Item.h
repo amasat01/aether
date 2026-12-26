@@ -275,4 +275,24 @@ private:
     detail::Carray<T, Size> data_{};
 };
 
+/**
+ * @brief The `ItemT` whose elements lie at `data`, contiguous and row-major,
+ *        read where they are.
+ *
+ * Nothing is copied: an item read through a kernel's plane takes no register
+ * and no stack, whatever its size, where an `Item` of its own holds every
+ * element. The caller keeps the memory alive and unwritten while the reference
+ * is read.
+ */
+template<class ItemT>
+AETHER_DEVICEHOST() AETHER_FORCEINLINE() const ItemT& itemAt(
+    const typename ItemT::element_type* data)
+{
+    static_assert(std::is_standard_layout_v<ItemT>
+            && sizeof(ItemT)
+                == ItemT::Size * sizeof(typename ItemT::element_type),
+        "itemAt: an Item is its elements and nothing else");
+    return *reinterpret_cast<const ItemT*>(data);
+}
+
 } // namespace aether

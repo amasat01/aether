@@ -25,6 +25,9 @@ Output normalisation (only what genuinely varies between runs/machines):
     (pixels differ across matplotlib/font versions); text is compared exactly.
 
 usage: verify_cpp.py [--require-cuda] [--cpu-only|--cuda-only] [dir ...]
+Every snippet is built with the tree's own facts header first (tests/facts/<cpu|cuda>/raptor_facts.h), as every aether build is.
+env:   AETHER_NB_INTEGERS  the IR contract's include directory (rs/core/include) holding raptor_integers.h, the address
+       type every aether build reads
 Writes a table to $GITHUB_STEP_SUMMARY when set. Exit 1 on any FAIL.
 """
 import argparse
@@ -47,6 +50,18 @@ REPO = DOCS.parent
 # with expression templates), so that one warning is switched off.
 WARN_CPU = "-Wall -Wextra -Werror -Wno-unused-but-set-variable"
 WARN_CUDA = ["-Werror=all-warnings"]
+
+
+def facts_flags(arm, pre_include):
+    """The compiler flags that give a snippet the tree's own facts header and the IR contract's integer header, as CMake does
+    for every aether build.
+
+    `arm` is `cpu` or `cuda`; `pre_include` is the compiler's spelling of "include this file first".
+    """
+    integers = os.environ.get("AETHER_NB_INTEGERS")
+    include = [f"-I{integers}"] if integers else []
+    return [*include, f"-I{REPO / 'tests' / 'facts' / arm}", pre_include, "raptor_facts.h"]
+
 
 _NORMALISE = [
     (re.compile(r"(?:/tmp|/var/folders|/home|/local|/Users|/root)/\S+"), "<PATH>"),
@@ -98,7 +113,7 @@ def cpu_leg(nbs, scratch):
     tree = scratch / "docs"
     shutil.copytree(DOCS / "content", tree / "content", ignore=shutil.ignore_patterns("_build", ".ipynb_checkpoints"))
     os.symlink(REPO / "aether", scratch / "aether")  # harness asserts aether/aether.h at the root
-    env = {**os.environ, "AETHER_NB_EXTRA_FLAGS": WARN_CPU, "CUDA_VISIBLE_DEVICES": ""}  # CPU arm, like the committed outputs
+    env = {**os.environ, "AETHER_NB_EXTRA_FLAGS": " ".join([WARN_CPU, *facts_flags("cpu", "-include")]), "CUDA_VISIBLE_DEVICES": ""}  # CPU arm, like the committed outputs
     results = {}
     for nb_path in nbs:
         rel = nb_path.resolve().relative_to(DOCS)
@@ -157,7 +172,7 @@ def cuda_leg(nbs, require):
                 f.write_text(src)
                 # -arch=sm_70: compile-only needs a fixed arch, not "native" (no GPU).
                 cmd = [nvcc, f"-std={H._GPU_STD}", f"-I{H.ROOT}", "-DAETHER_HAS_CUDA=1", "-arch=sm_70", "-O3",
-                       *WARN_CUDA, "-c", str(f), "-o", str(pathlib.Path(tmp) / "snippet.o")]
+                       *WARN_CUDA, *facts_flags("cuda", "--pre-include"), "-c", str(f), "-o", str(pathlib.Path(tmp) / "snippet.o")]
                 p = subprocess.run(cmd, capture_output=True, text=True)
             if p.returncode == 0:
                 results[(nb_path, label)] = ("PASS", "compiles")

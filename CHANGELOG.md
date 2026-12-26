@@ -2,6 +2,48 @@
 
 Releases after 0.2.7 are on [GitHub](https://github.com/amasat01/aether/releases): the notes are the pull request body.
 
+## 0.8.0 (unreleased)
+
+This section covers what changes from 0.7.3. aether is no longer a Python package: its headers ship inside the backend libraries. The banded mode (double precision on GPUs with weak or no FP64) grows.
+
+### Breaking
+
+- **`pip install aether-dsc` and `import aether` are gone.** No wheel is published for this release; Python users use hawk. The removed parts are listed under Removed.
+- **A group sum in sample order is `g.sum(x, aether::order::sample)`.** The former tag, `lane` in `aether::order`, is retired: a sum given it does not compile, and the error names `aether::order::sample`. The words a raised kernel records for the order of a group sum and of an ordered scatter are `sample`, and the unit record's member for an index set of samples is `samples` (contract version 3); a unit stating `lanes` is refused naming it.
+- **The host Fourier transforms take their loop from the caller.** `aether::fft::c2c`, `r2c` and `c2r` no longer take a thread count and no longer use OpenMP: the last argument is a loop that runs the independent chunks (`aether::fft::SerialLoop`, the default, runs them in order on the calling thread). Results are bit-identical for any loop. A caller that wants threads passes its own pool.
+
+### Added
+
+- **A loop that ends early by a break is written back.** A counted `for` that the front end traced with one `break` is written as a counted `for` holding `if (condition) break;` at the top level of its body, and raised again to the same loop; statements before the `break` run on the turn that ends the loop, those after it do not. The loop index may be used in the condition and in the body (a raised kernel reads the counter through an `aether::Int`, which keeps the loop one loop). The kernel reader refuses by name a second `break` in one loop, a `break` inside another `if` and a `continue`. `while (aether::bounded(condition, bound))` is unchanged.
+- **A loop index beside a traced real is read as the traced integer.** `n * x`, `x + n`, `aether::Real(n)` and `aether::math::pow(x, n)` in a counted loop record the same operations the front end for Python records, and the loop stays one loop. Beside a plain `double` (a literal or a plain variable: the two cannot be told apart) and in a comparison with a plain integer the index is still read as a plain integer, which runs the loop once per turn; hold it in an `aether::Int` (`aether::Int turn = n;`) to compare it as a traced value.
+- **A counted loop that reads its index as a value is written back.** The index beside a real, in a comparison and in a cast is read through an `aether::Int` declared from the loop counter, in every counted loop that reads it (it was so only in loops that leave early), so the text raises to the same loop; a condition read more than once is held by `auto`, so it raises to one node.
+- **`aether::argmin(x)` and `aether::argmax(x)`: the index of the winning sample.** Beside `aether::min(x)` and `aether::max(x)` over all the samples: the result is a real number holding the index of the sample with the smallest (largest) value, the lowest sample wins a tie, a NaN never wins, and when no sample wins the index is the number of samples. Like the other reductions over samples they stop a native build with the one message that names them, and are raised and written back. A group has no `argmin`.
+- **A vector held in group scratch is written back.** `g.scratch<aether::Item<aether::Real, 3>>("t")` and the vector read from it are written with the library's vector type and raise to the same digest.
+- **The plain-state check of a traced branch, early-return choice and loop no longer depends on the compiler's frame layout.** It compares the frames above the function that records the branch, so a local of the recording function is never compared (the check refused every branch that returns under gcc on aarch64).
+- **The whole index of a real value is written back.** `aether::Int(x)` of a real `x` converts it to an integer by truncating toward zero, in a raised kernel as in a normal build, so the table index of a real coordinate is `aether::Int(aether::math::floor(x))` and the derivative of a table read at a real coordinate (`View::sample`) is written as text, raised to the same digest and built. A value outside the range of `Int` and NaN have no value in the normal build's cast; the embedded-C kernels saturate at the limits and map NaN to 0.
+- **Atomic element updates, `aether/accum/ElementAtomic.h`.** `aether::accum::atomic::minAt`, `maxAt`, `andAt`, `xorAt`, `fetchAddAt`, `exchangeAt` and `compareExchangeAt` update one element and return the value it held; on the host through `std::atomic_ref`, on the device through the atomic intrinsics, with a compare-exchange loop for floating min and max. A NaN absorbs in `minAt` and `maxAt`, so the fold does not depend on the order. The header is part of the runtime-compiled payload. New tests `AtomicElementTest.*`.
+- **More banded functions:** `tan`, `exp2`, `expm1`, `log2`, `log10`, `log1p`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh` and `atanh`, each with a stated per-op ULP bound and a golden corpus behind it.
+- **Banded expression chains.** `a * b + c` on banded values keeps the result unrestored between ops and normalises only where a consumer reads the parts in order (a division, a root, a comparison, a store). Where an op would need a normalised value and has none, the overload is deleted and the error names the fix.
+- Banded headers compile under NVRTC, and `make gate-nvrtc` checks the device-reachable headers on the source tree.
+
+### Removed
+
+- **The `aether-dsc` Python wheel.** The distribution, its `aether` arrays and `aether.fft`, the `aether_dsc` header payload and its seal step, the OpenMP runtime it carried, the CUDA memory plugin and the plain-C generator `aether_dsc.c_core` are deleted. Python users use hawk; the headers ship inside the backend libraries. The committed C reference corpus under `tests/c_core/` stays as a fixed reference set. Versions already on the index stay there.
+
+### Changed
+
+- **The embedded-C report states the digest of the text its audit read.** `audit.sha256` holds the SHA-256 of the C source and of the header, each as written, beside `hits`; a build can refuse a text that is not the audited one.
+- **Banded storage handles values outside the cell's range by label.** A magnitude at or above 2^126 is stored as signed infinity, one below 2^-94 as signed zero, and infinities and NaN keep their own words; it is one range test and a select, with no branch.
+- Banded inverse trigonometry is tighter: a one-float sector tangent with a matched `atan` phase, exact `1 - |x|` in `asin` and `acos`.
+- CI takes the release version from the top heading of `CHANGELOG.md`; the label is only checked against it. Memo digests are narrowed to real inputs, and the sdist-install job needs no pip cache.
+- The internal words moved: a name for one of the N independent inputs says sample where it said lane (the writers' splitting, the tests and their gate); lane stays for the lanes of a SIMD register, a warp, a team or a group. No name a user types changes in this entry.
+
+### Fixed
+
+- Device allocation works on GPUs without memory pools (`cudaDevAttrMemoryPoolsSupported == 0`, common on virtualised GPUs): a stream-ordered `Chunk::allocate` falls back to plain `cudaMalloc` there, the chunk reports `streamOrdered() == false`, and allocating during a stream capture throws an error that names the missing pools.
+- `Assign` with a long unrolled fold builds under clang: the fold is chunked so clang's 256-operand limit is not hit.
+- A device loop of a fixed trip count whose counter indexes a vector held in registers is unrolled, so the vector stays in registers instead of local memory.
+
 ## 0.7.6 (2026-12-04)
 
 ### Fixed
@@ -106,7 +148,7 @@ This section covers what changes from 0.7.1. `aether-dsc` moves with the C++ ver
 
 **A plain-C reference core, `aether_dsc.c_core`.** A pure-Python generator of C99 functions for vectors, matrices, quaternions and four scalar formulas, at both `double` and `float` widths, that reproduce aether's expression-template arithmetic bit for bit. The contract is the fold order: dot, norm and sum products are right-nested with the highest index outermost and no zero seed, division by a scalar multiplies by one reciprocal, and `neg` is `x * -1`. It exists so that a consumer such as hawk can inline the functions it needs into standalone C. The C++ headers are unchanged; the C++ version moves with `aether-dsc`, as every release now does.
 
-**Pinned by its own tests.** The `CCore` suite compares every generated function with the template it mirrors, byte for byte, over a seeded spread and the special values. One result is outside the guarantee: the sign of a zero from `min` or `max` of `+0` and `-0`, which C leaves unspecified and compilers resolve differently, so the suite accepts either zero for those two kinds. The generated corpus is committed as one header per width and shape under `tests/c_core/corpus/`, behind the umbrella `tests/c_core/aether_c_corpus.h`; CI checks it is exactly what the generator produces (`tools/c_core/mint_golden.py --check`) and compiles the umbrella and every part as strict C99.
+**Pinned by its own tests.** The `CCore` suite compares every generated function with the template it mirrors, byte for byte, over a seeded spread and the special values. One result is outside the guarantee: the sign of a zero from `min` or `max` of `+0` and `-0`, which C leaves unspecified and compilers resolve differently, so the suite accepts either zero for those two kinds. The generated corpus is committed as one header per width and shape under `tests/c_core/corpus/`, behind the umbrella `tests/c_core/aether_c_corpus.h`; CI checks it is exactly what the generator produces (its minting script, removed in 0.8.0) and compiles the umbrella and every part as strict C99.
 
 ## 0.2.6 (2026-10-22)
 

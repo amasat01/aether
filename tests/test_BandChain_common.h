@@ -19,7 +19,7 @@
  * The per-op chain and the lazy chain are held to the SAME bound.
  *
  * That bound is loose by about five orders of magnitude (a Band carries ~70
- * bits, the reference is `__float128`), so the rows ALSO hold the lazy error to
+ * bits, the reference is `DoubleDouble`), so the rows ALSO hold the lazy error to
  * the per-op error plus the derived `bd::bandChainErrorBound` (ULP53 units), and `HopsEvidence`
  * prints how the unrestored error grows with the hop count under it; that
  * derived bound, pinned by `static_assert` in `Chain.h`, is what sets
@@ -28,9 +28,8 @@
 
 #include <gtest/gtest.h>
 
-#include "tests/WideReference.h"
-
 #include "aether/banded/banded.h"
+#include "tests/DoubleDouble.h"
 
 #include <algorithm>
 #include <array>
@@ -71,15 +70,10 @@ inline double doubleOf(Band v)
     bd::bandToIEEE(v, lo, hi);
     return bitsToDouble((static_cast<std::uint64_t>(hi) << 32) | lo);
 }
-// The reference is `__float128` (113 bits): a Band carries ~70 certified bits, so
+// The reference is `DoubleDouble` (106 bits): a Band carries ~70 certified bits, so
 // a 64-bit `long double` reference could not resolve its error and a rounded
 // `double` read would hide it behind the 0.5 ULP of the store.
-#if defined(__aarch64__)
-// aarch64 has no __float128; long double is the same 113-bit format on Linux
-using Q = long double;
-#else
-using Q = __float128;
-#endif
+using Q = DoubleDouble;
 inline Q qabs(Q x) { return x < 0 ? -x : x; }
 inline Q qOf(Band b) { return static_cast<Q>(b.hi) + b.lo + b.tail; }
 /// Error of `got` against `ref` in ULP53 of `ref` (no rounding of `got`).
@@ -299,7 +293,6 @@ TEST(BandChain, AccuracyLazyWithinPerOpBound)
 /// the unrestored form leave the per-op bound? Evidence for `kBandChainMaxHops`.
 TEST(BandChain, HopsEvidence)
 {
-    AETHER_SKIP_WITHOUT_WIDE_REFERENCE();
     std::mt19937_64 g(0x40B5u);
     for (int n = 1; n <= kMax + 3; ++n) {
         double maxRaw = 0, maxPer = 0;
@@ -600,7 +593,6 @@ TEST(BandChain, FacadeDoorsAdmitChainStates)
 
 TEST(BandChain, FmaHopsWithinBound)
 {
-    AETHER_SKIP_WITHOUT_WIDE_REFERENCE();
     // The bound is relative to the magnitude the hop works at (the product and the addend), not to a result that
     // a cancelling addend has shrunk: the error is measured against the largest intermediate of the chain.
     std::mt19937_64 g(0xF3A5u);
@@ -657,7 +649,6 @@ inline bool sameRaw(bd::BandRaw x, bd::BandRaw y)
 
 TEST(BandChain, SingleLimbProductMatchesTheFullProduct)
 {
-    AETHER_SKIP_WITHOUT_WIDE_REFERENCE();
     std::mt19937_64 g(0x5A17u);
     double maxErr[kMax + 2] = {};
     for (int it = 0; it < 20000; ++it) {
@@ -717,7 +708,6 @@ TEST(BandChain, ScalePow2OnRawIsExactAndKeepsTheState)
 
 TEST(BandChain, RecipRawAcceptsRawOperands)
 {
-    AETHER_SKIP_WITHOUT_WIDE_REFERENCE();
     std::mt19937_64 g(0x4EC1Bu);
     double maxN = 0, maxR = 0;
     for (int it = 0; it < 20000; ++it) {
@@ -790,7 +780,6 @@ TEST(BandChain, RawExitTwinsKeepTheSignOfAnExactZero)
 
 TEST(BandChain, RawExitTwinsFeedTheChainWithinTheBound)
 {
-    AETHER_SKIP_WITHOUT_WIDE_REFERENCE();
     std::mt19937_64 g(0x7B17u);
     double worst[4] = {};
     const auto rel = [](Q ref, const bd::BandRaw& got) {

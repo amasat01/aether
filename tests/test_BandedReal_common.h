@@ -71,12 +71,11 @@
 
 #include <gtest/gtest.h>
 
-#include "tests/WideReference.h"
-
 #include <aether/aether.h>
 #include <aether/backend/cuda/Launch.h>
 
 #include "aether/banded/banded.h"
+#include "tests/DoubleDouble.h"
 
 #include "tests/banded/minimal_mode.h"
 
@@ -589,14 +588,23 @@ TEST_F(BandedRealCert, LimitsAreDerivedFromTheCodecConstantsAndNotTranscribed)
     EXPECT_TRUE(NL::has_infinity);
     EXPECT_TRUE(NL::has_quiet_NaN);
     EXPECT_FALSE(NL::has_signaling_NaN);
-#if !defined(__CUDACC__) && (defined(__clang__) || defined(__GNUC__))
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-#endif
-    EXPECT_EQ(NL::has_denorm, std::denorm_absent); // deprecated in C++23, still declared
-#if !defined(__CUDACC__) && (defined(__clang__) || defined(__GNUC__))
-#pragma GCC diagnostic pop
-#endif
+}
+
+/* True when numeric_limits specialization L states the member itself (the primary template's own are not visible here). */
+template<class L>
+concept StatesHasDenorm = requires { L::has_denorm; };
+template<class L>
+concept StatesHasDenormLoss = requires { L::has_denorm_loss; };
+
+TEST_F(BandedRealCert, LimitsStateNoDeprecatedDenormMembers)
+{
+    /* C++23 deprecates `has_denorm` and `has_denorm_loss`, and a specialization that states them draws
+     * a deprecation warning from libc++ in every translation unit that includes the header (an error
+     * under the warnings-as-errors build). The primary template supplies them, so the specialization
+     * must leave them out; `denorm_min() == min()` carries the same statement (checked above). */
+    static_assert(!StatesHasDenorm<NL>, "the banded limits must not state has_denorm");
+    static_assert(!StatesHasDenormLoss<NL>, "the banded limits must not state has_denorm_loss");
+    EXPECT_EQ(NL::denorm_min().toBits(), NL::min().toBits());
 }
 
 TEST_F(BandedRealCert, LimitsMaxIsTheMarginRespectingAdmissibleTopAndTheCodecTopIsNot)
@@ -1000,7 +1008,6 @@ TEST_F(BandedRealCert, StoreGuardLabelsTheOutOfWindowOutcomesAndPassesTheRest)
 // of `a*b + c` over [1, 2) (the encode's rounding); the bound here has a little room over it.
 TEST_F(BandedRealCert, ElementwiseItemProductStaysInTheCarrier)
 {
-    AETHER_SKIP_WITHOUT_WIDE_REFERENCE();
     constexpr std::size_t n = 4096;
     std::mt19937_64 g(0x9120);
     std::uniform_real_distribution<double> U(1.0, 2.0);
@@ -1028,12 +1035,7 @@ TEST_F(BandedRealCert, ElementwiseItemProductStaysInTheCarrier)
         // the same value by hand: decode both, one carrier product, one carrier sum, one encode
         const BandedReal hand = BandedReal(static_cast<Band>(ba[i]) * static_cast<Band>(bb[i]) + static_cast<Band>(bc[i]));
         EXPECT_EQ(bo[i].toBits(), hand.toBits());
-#if defined(__aarch64__)
-        // aarch64 has no __float128; long double is the same 113-bit format on Linux
-        using Q = long double;
-#else
-        using Q = __float128;
-#endif
+        using Q = DoubleDouble;
         const Q ref = static_cast<Q>(ba[i].toDouble()) * bb[i].toDouble() + bc[i].toDouble();
         int e = 0;
         std::frexp(static_cast<double>(ref), &e);

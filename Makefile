@@ -16,6 +16,14 @@ nvcc ?= $(shell which nvcc)
 # Passed to the CMake variable AETHER_DEBUG_MODE
 debug ?= ON
 
+# Passed to CMake variable AETHER_FACTS_DIR: the directory holding the raptor wing's generated raptor_facts.h (required),
+# e.g. make test facts_dir=$(CURDIR)/tests/facts/cpu
+facts_dir ?=
+
+# Passed to CMake variable AETHER_INTEGERS_DIR: the directory holding the IR contract's raptor_integers.h (required),
+# e.g. make test integers_dir=<raptor>/rs/core/include
+integers_dir ?=
+
 # Passed to CMake variable AETHER_BUILD_TESTS
 test ?= ON
 
@@ -54,19 +62,19 @@ build: configure
 ifeq ($(cpp),ON)
 CONFIGURE_CMD = cmake -B $(builddir) \
 		-DFETCHCONTENT_QUIET=ON \
-		-DAETHER_BUILD_TESTS=$(test) -DAETHER_WARN_AS_ERR=$(warn) $(if $(sanitizers),-DAETHER_SANITIZERS=$(sanitizers)) -DAETHER_DEBUG_MODE=$(debug) -DAETHER_CPP_MODE=$(cpp) \
+		-DAETHER_BUILD_TESTS=$(test) -DAETHER_FACTS_DIR=$(facts_dir) -DAETHER_INTEGERS_DIR=$(integers_dir) -DAETHER_WARN_AS_ERR=$(warn) $(if $(sanitizers),-DAETHER_SANITIZERS=$(sanitizers)) -DAETHER_DEBUG_MODE=$(debug) -DAETHER_CPP_MODE=$(cpp) \
 		-DCMAKE_INSTALL_PREFIX=$(install_path) .
 else
 ifneq ($(strip $(nvcc)),)
 CONFIGURE_CMD = cmake -B $(builddir) -DCMAKE_CUDA_COMPILER=$(nvcc) $(if $(cuda_host),-DCMAKE_CUDA_HOST_COMPILER=$(cuda_host)) $(ARCH_FLAG) \
 		-DFETCHCONTENT_QUIET=ON \
-		-DAETHER_BUILD_TESTS=$(test) -DAETHER_WARN_AS_ERR=$(warn) $(if $(sanitizers),-DAETHER_SANITIZERS=$(sanitizers)) -DAETHER_DEBUG_MODE=$(debug) -DAETHER_CPP_MODE=$(cpp) \
+		-DAETHER_BUILD_TESTS=$(test) -DAETHER_FACTS_DIR=$(facts_dir) -DAETHER_INTEGERS_DIR=$(integers_dir) -DAETHER_WARN_AS_ERR=$(warn) $(if $(sanitizers),-DAETHER_SANITIZERS=$(sanitizers)) -DAETHER_DEBUG_MODE=$(debug) -DAETHER_CPP_MODE=$(cpp) \
 		-DCMAKE_INSTALL_PREFIX=$(install_path) .
 else
 # Fallback gracefully to CPU-only if nvcc is not available
 CONFIGURE_CMD = cmake -B $(builddir) \
 		-DFETCHCONTENT_QUIET=ON \
-		-DAETHER_BUILD_TESTS=$(test) -DAETHER_WARN_AS_ERR=$(warn) $(if $(sanitizers),-DAETHER_SANITIZERS=$(sanitizers)) -DAETHER_DEBUG_MODE=$(debug) -DAETHER_CPP_MODE=ON \
+		-DAETHER_BUILD_TESTS=$(test) -DAETHER_FACTS_DIR=$(facts_dir) -DAETHER_INTEGERS_DIR=$(integers_dir) -DAETHER_WARN_AS_ERR=$(warn) $(if $(sanitizers),-DAETHER_SANITIZERS=$(sanitizers)) -DAETHER_DEBUG_MODE=$(debug) -DAETHER_CPP_MODE=ON \
 		-DCMAKE_INSTALL_PREFIX=$(install_path) .
 endif
 endif
@@ -160,11 +168,12 @@ docs:
 # ------------------------------------------------------------------------------------------------
 # The stateless gate: `make gate` (the CPU legs CI runs), `make gate-gpu` (needs a GPU), `make gate-all`.
 # CI calls these targets. Everything is built under $(GATE_DIR) (gitignored) with a fresh venv made by
-# $(PYTHON); GATE_REUSE=1 keeps the venv for the inner loop. Siblings are inputs, never guessed:
-# RAPTOR_SRC (else PyPI), EAGLE_SRC (the layout header the payload seal reads; gate-wheel needs it),
+# $(PYTHON); GATE_REUSE=1 keeps the venv for the inner loop. The facts are the tree's own. Siblings are inputs, never guessed:
+# integers_dir (the directory holding the IR contract's raptor_integers.h; every build leg needs it),
+# RAPTOR_SRC (optional: the checkout whose principles page is the manifesto source),
 # SITE_SRC (a checkout of amasat01.github.io; gate-docs needs it). Toolchains come from the environment and the gate fails loudly
-# without them: CC and CXX (a C++23 GCC; CI uses gcc-13), CUDA_PATH (a CUDA 12 toolkit, for gate-clang and
-# gate-gpu), clang and clang++ on PATH (gate-clang). Each leg is a target: `make gate-<leg>`.
+# without them: CC and CXX (a C++23 GCC; CI uses gcc-13), CUDA_PATH (a CUDA toolkit, for gate-gpu). Each leg is a
+# target: `make gate-<leg>`. gate-nvrtc installs NVRTC and CCCL from PyPI and needs no GPU.
 # On a GPU machine run `make gate-gpu-build`, then `make gate-gpu` under the GPU lock.
 # ------------------------------------------------------------------------------------------------
 GATE_DIR    ?= build/gate
@@ -175,19 +184,28 @@ GATE_NECESSITY ?=
 gate_debug  ?= ON OFF
 PYTEST_ARGS ?=
 RAPTOR_SRC  ?=
-EAGLE_SRC   ?=
 SITE_SRC    ?=
 CUDA_PATH   ?=
 gate_venv    = $(GATE_DIR)/venv
 gate_py      = $(CURDIR)/$(gate_venv)/bin/python
 gate_env     = export CMAKE_BUILD_PARALLEL_LEVEL=$(GATE_JOBS) PATH="$(CURDIR)/$(gate_venv)/bin:$$PATH"
-# the tests that run against the INSTALLED wheel (the others read the source tree: dsc/aether has no _core)
-gate_wheel_tests = test_arrays.py test_ft_payload.py test_fft.py test_openmp.py
 gate_sub     = $(MAKE) j=$(GATE_JOBS) install_path=$(GATE_DIR)/prefix warn=ON
+# the facts header the tests run under, this tree's own (tests/facts/<cpu|cuda>/raptor_facts.h): gate_facts,<cpu|cuda>
+gate_facts   = $(CURDIR)/tests/facts/$(1)
+# the IR contract's integer header, the other named input of every aether build
+gate_integers = $(abspath $(integers_dir))
 
-.PHONY: gate gate-gpu gate-gpu-build gate-all gate-venv gate-need-cxx gate-need-cuda
-.PHONY: gate-names gate-lint gate-cpp gate-sanitize gate-hostgcc gate-clang gate-wheel gate-docs
-gate: gate-lint gate-names gate-cpp gate-sanitize gate-hostgcc gate-clang gate-wheel gate-docs
+# Layering guard for a header tree cut into root/, components/ and wings/<name>/: every AETHER_* macro the shared
+# layers use is defined by each wing, and a planted violation is rejected. Usage: make check-layers layers_tree=<dir>
+layers_tree ?=
+.PHONY: check-layers
+check-layers:
+	@test -n "$(layers_tree)" || { echo "set layers_tree=<layered header tree>"; exit 2; }
+	tests/layers/check_layers.sh "$(layers_tree)"
+
+.PHONY: gate gate-gpu gate-gpu-build gate-all gate-venv gate-need-integers gate-need-cxx gate-need-cuda
+.PHONY: gate-lint gate-nvrtc gate-cpp gate-sanitize gate-hostgcc gate-docs
+gate: gate-lint gate-nvrtc gate-cpp gate-sanitize gate-hostgcc gate-docs gate-rs
 gate-all: gate gate-gpu
 
 # The throwaway environment: ruff (pinned in ci/constraints.txt) and pytest.
@@ -199,70 +217,59 @@ gate-venv:
 	  $(gate_py) -m pip install --quiet -c ci/constraints.txt ruff pytest
 	fi
 
+gate-need-integers:
+	[ -f "$(gate_integers)/raptor_integers.h" ] || { echo "gate: set integers_dir to the directory holding the IR contract's raptor_integers.h"; exit 1; }
+
 gate-need-cxx:
 	[ -n "$${CC:-}" ] && [ -n "$${CXX:-}" ] || { echo "gate: set CC and CXX to a C++23 compiler"; exit 1; }
 
 gate-need-cuda:
 	[ -n "$(CUDA_PATH)" ] && [ -x "$(CUDA_PATH)/bin/nvcc" ] || { echo "gate: set CUDA_PATH to a CUDA toolkit with bin/nvcc"; exit 1; }
 
-# Every public name of the Python package is referenced by a test or on the shrink-only allowlist
-gate-names:
-	$(if $(RAPTOR_SRC),PYTHONPATH="$(abspath $(RAPTOR_SRC))") $(PYTHON) -m raptor.conformance.public_names --src dsc --tests dsc/tests \
-	  --allow ci/public_names_untested.txt --module aether --module aether.fft --module aether_dsc
-
-# ruff, the C reference-core corpus and its C99 check, and the generator's own tests
+# ruff, the C reference-core corpus's strict C99 check, the facts the tests run under, and the NVRTC gate tool's own tests
 gate-lint: gate-venv gate-need-cxx
 	$(gate_env)
+	tests/facts/check_own_facts.sh
 	$(gate_py) -m ruff check
-	PYTHONPATH=dsc $(gate_py) tools/c_core/mint_golden.py --check
 	tests/c_core/check_c99.sh
-	PYTHONPATH=dsc $(gate_py) -m pytest -q -p no:cacheprovider dsc/tests/test_c_core.py $(PYTEST_ARGS)
+	$(gate_py) -m pytest -q -p no:cacheprovider tools/nvrtc/test_header_check.py $(PYTEST_ARGS)
 
-# The CPP_MODE suite, debug on and off, warnings as errors, through the manifest gate
-gate-cpp: gate-need-cxx
+# The CPP_MODE suite, debug on and off, warnings as errors, through the manifest gate; an installed aether hands
+# a consumer none of its own build flags
+gate-cpp: gate-need-cxx gate-need-integers
 	for dbg in $(gate_debug); do
-	  $(gate_sub) builddir=$(GATE_DIR)/cpp-$$dbg cpp=ON debug=$$dbg build test
+	  $(gate_sub) builddir=$(GATE_DIR)/cpp-$$dbg cpp=ON debug=$$dbg integers_dir=$(gate_integers) facts_dir=$(call gate_facts,cpu) build test
 	done
+	AETHER_INTEGERS_DIR=$(gate_integers) AETHER_FACTS_DIR=$(call gate_facts,cpu) tests/compile_fail/check_bandedreal_typing_rejected.sh
+	for s in address_width bandchain_typing_rejected constview_no_assign device_umbrella_hostfree texture_write_rejected; do
+	  AETHER_INTEGERS_DIR=$(gate_integers) AETHER_FACTS_DIR=$(call gate_facts,cpu) tests/compile_fail/check_$$s.sh || exit 1
+	done
+	AETHER_INTEGERS_DIR=$(gate_integers) AETHER_FACTS_DIR=$(call gate_facts,cpu) tests/packaging/check_consumer_flags.sh
+	AETHER_INTEGERS_DIR=$(gate_integers) tests/packaging/check_emulated_consumer.sh
 
 # The same suite under ASan and UBSan, with the non-vacuity checks
-gate-sanitize: gate-need-cxx
-	$(gate_sub) builddir=$(GATE_DIR)/san cpp=ON debug=ON sanitizers=address,undefined build
+gate-sanitize: gate-need-cxx gate-need-integers
+	$(gate_sub) builddir=$(GATE_DIR)/san cpp=ON debug=ON integers_dir=$(gate_integers) facts_dir=$(call gate_facts,cpu) sanitizers=address,undefined build
 	tests/sanitize/cpp_gate.sh $(GATE_DIR)/san
 
 # The host-vector-math reproducers with the compiler in $CXX (CI runs three GCC majors). The necessity step proves
 # that THIS compiler carries the bug the rule works around: it holds for Ubuntu's g++-13/14 (CI sets GATE_NECESSITY=1
 # there) and not for every vendor build (Red Hat's gcc-toolset-14.2.1 has it fixed), so it is not a default.
-gate-hostgcc: gate-need-cxx
+gate-hostgcc: gate-need-cxx gate-need-integers
 	tests/packetmath/check_hvm_masked.sh "$$CXX"
 	if [ -n "$(GATE_NECESSITY)" ]; then tests/packetmath/check_hvm_masked.sh "$$CXX" --necessity; fi
-	tests/hosttu/check_select_pta.sh "$$CXX"
+	AETHER_INTEGERS_DIR=$(gate_integers) tests/hosttu/check_select_pta.sh "$$CXX"
 
 # The aarch64 GCC route of aether::math::pow (GCC on aarch64 only; SKIP elsewhere)
 gate-hostgcc-arm: gate-need-cxx
 	tests/packetmath/check_hvm_arm.sh "$$CXX"
 
-# The arrays binding and its CUDA 12 plugin built with clang, zero warnings; the plugin exports only the seam
-gate-clang: gate-venv gate-need-cuda
+# The headers claimed device-reachable (tools/nvrtc/clean_headers.txt) compile under NVRTC with zero diagnostics, with
+# the tree's own facts header first. The compile needs the NVRTC library and CCCL (both from PyPI), not a GPU.
+gate-nvrtc: gate-venv gate-need-integers
 	$(gate_env)
-	command -v clang >/dev/null && command -v clang++ >/dev/null || { echo "gate: clang and clang++ must be on PATH"; exit 1; }
-	$(gate_py) -m pip install --quiet "nanobind>=3.1,<4" ninja
-	CC=clang CXX=clang++ AETHER_CUDA_ROOT="$(CUDA_PATH)" cmake -S dsc -B $(GATE_DIR)/clang -G Ninja -DCMAKE_BUILD_TYPE=Release \
-	  -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -Dnanobind_DIR="$$($(gate_py) -c 'import nanobind; print(nanobind.cmake_dir())')" -DPython_EXECUTABLE="$(gate_py)"
-	cmake --build $(GATE_DIR)/clang
-	syms=$$(nm -D --defined-only $(GATE_DIR)/clang/libaether_cuda.so | awk '{print $$NF}')
-	[ "$$syms" = aether_memory_v1 ] || { echo "the plugin exports more than the seam: $$syms"; exit 1; }
-
-# The aether-dsc wheel (sealed payload, one OpenMP runtime) in a fresh venv, with every Python test
-gate-wheel: gate-venv gate-need-cxx gate-need-cuda
-	[ -n "$(EAGLE_SRC)" ] || { echo "gate: set EAGLE_SRC (the payload seal reads plugin/gref_layout.h)"; exit 1; }
-	$(gate_env)
-	$(gate_py) -m pip install --quiet cuda-bindings nvidia-cuda-nvrtc-cu12 nvidia-cuda-cccl-cu12 pyyaml
-	( cd dsc && $(gate_py) -m aether_dsc.seal --layout-header "$(abspath $(EAGLE_SRC))/plugin/gref_layout.h" )
-	PYTHONPATH=dsc $(gate_py) -m pytest -q -p no:cacheprovider dsc/tests/test_aether_dsc.py
-	rm -rf $(GATE_DIR)/wheels $(GATE_DIR)/wheelenv
-	export SETUPTOOLS_SCM_PRETEND_VERSION="$${SETUPTOOLS_SCM_PRETEND_VERSION:-0.0.0.dev0+g$$(git rev-parse --short HEAD)}"
-	AETHER_CUDA_ROOT="$(CUDA_PATH)" $(gate_py) -m pip wheel --quiet --no-deps -w $(GATE_DIR)/wheels ./dsc
-	PYTHON=$(PYTHON) RAPTOR_SRC="$(if $(RAPTOR_SRC),$(abspath $(RAPTOR_SRC)))" tools/wheel_check.sh $(GATE_DIR)/wheelenv $(GATE_DIR)/wheels dsc/tests $(or $(PYTEST_ARGS),$(gate_wheel_tests))
+	$(gate_py) -m pip install --quiet cuda-bindings nvidia-cuda-nvrtc-cu12 nvidia-cuda-cccl-cu12
+	$(gate_py) tools/nvrtc/header_check.py --facts-dir "$(call gate_facts,cuda)" --integers-dir "$(gate_integers)"
 
 # Strict docs: manifesto copy, notebooks run, doxygen + Sphinx -W, every public name has a page
 gate-docs: gate-venv
@@ -276,15 +283,15 @@ gate-docs: gate-venv
 	$(gate_py) -m raptor_docs.fresh --check --site "$$RAPTOR_SITE"
 	$(MAKE) -C docs nbcheck
 	$(MAKE) -C docs strict
-	PYTHONPATH=dsc $(gate_py) -m raptor_docs.inventory docs/_build/html/objects.inv aether_dsc --allow seal
 
 # CUDA build (native architectures, warnings as errors) and the manifest gate on the GPU
-gate-gpu-build: gate-need-cxx gate-need-cuda
-	$(gate_sub) builddir=$(GATE_DIR)/cuda cpp=OFF nvcc=$(CUDA_PATH)/bin/nvcc cuda_host="$$CXX" debug=ON build
-	NVCC=$(CUDA_PATH)/bin/nvcc tests/headers/check_header_diet.sh
+gate-gpu-build: gate-need-cxx gate-need-cuda gate-need-integers
+	$(gate_sub) builddir=$(GATE_DIR)/cuda cpp=OFF nvcc=$(CUDA_PATH)/bin/nvcc cuda_host="$$CXX" debug=ON integers_dir=$(gate_integers) facts_dir=$(call gate_facts,cuda) build
+	NVCC=$(CUDA_PATH)/bin/nvcc AETHER_INTEGERS_DIR=$(gate_integers) AETHER_FACTS_DIR=$(call gate_facts,cuda) tests/headers/check_header_diet.sh
+	NVCC=$(CUDA_PATH)/bin/nvcc CUDAHOSTCXX="$$CXX" AETHER_INTEGERS_DIR=$(gate_integers) AETHER_FACTS_DIR=$(call gate_facts,cuda) tests/packaging/check_consumer_flags_cuda.sh
 
 gate-gpu: gate-gpu-build
-	$(gate_sub) builddir=$(GATE_DIR)/cuda cpp=OFF nvcc=$(CUDA_PATH)/bin/nvcc cuda_host="$$CXX" debug=ON test
+	$(gate_sub) builddir=$(GATE_DIR)/cuda cpp=OFF nvcc=$(CUDA_PATH)/bin/nvcc cuda_host="$$CXX" debug=ON integers_dir=$(gate_integers) facts_dir=$(call gate_facts,cuda) test
 
 .PHONY: clean
 clean:
@@ -296,3 +303,9 @@ clean:
 # Fail-fast for multi-line recipes under .ONESHELL: without -e, `test:`/`remint:` ran check_gate.sh
 # against a STALE binary after a failed build and reported the gate's RC alone.
 .SHELLFLAGS := -ec
+
+# The Rust legs and the guards (fmt, empty dependencies, no global state, tests against the raptor library, clippy budget).
+# RAPTOR_IR names the raptor checkout the raise crate's tests link (default: the sibling); `sh ci/gate_rs.sh <leg>` runs one leg.
+.PHONY: gate-rs
+gate-rs:
+	JOBS=$(GATE_JOBS) sh ci/gate_rs.sh
