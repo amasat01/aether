@@ -243,13 +243,14 @@ impl Frame<'_> {
         self.declare_as(name, "auto".to_string(), Some(value));
     }
 
-    /// Declares a local of the given C++ type (unset when `value` is none) and records it.
+    /// Declares a local of the given C++ type (unset when `value` is none) and records it: a constant when it is set, a
+    /// variable a later line fills when it is not.
     pub(crate) fn declare_as(&mut self, name: Name, cty: String, value: Option<&str>) {
         let line = match value {
             Some(value) => format!("const {cty} {} = {value};", name.text),
             None => format!("{cty} {};", name.text),
         };
-        self.record(name, cty, value.map(str::to_string), line, true);
+        self.record(name, cty, value.map(str::to_string), line, value.is_some());
     }
 
     /// Declares the table of constants `name`: a static array of `entries` of the C++ type `element`, recorded as a constant

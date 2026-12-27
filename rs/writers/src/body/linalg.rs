@@ -619,6 +619,27 @@ pub fn op(f: &mut Frame, p: usize, kind: OpKind) -> Result<Out, Refusal> {
         | OpKind::CholFactor
         | OpKind::EighW
         | OpKind::EighV => consumer(f, p, kind),
+        OpKind::Qr | OpKind::QrSolve | OpKind::QrGramSolve | OpKind::QrInfo => {
+            Err(past_one_thread(f, p))
+        }
         _ => Err(nib(format!("op {kind} of rank > 0"))),
     }
+}
+
+/// The refusal of a QR over a matrix past the size one sample factors in its own thread: a least-squares solve of that size
+/// is written as a team stage only.
+fn past_one_thread(f: &Frame, p: usize) -> Refusal {
+    let matrix = f.node(f.opp(p)[0]).ty.shape.clone();
+    let size = match matrix[..] {
+        [rows, columns] => format!(" over a {rows} x {columns} matrix"),
+        _ => String::new(),
+    };
+    let limit = f
+        .unit
+        .build
+        .linalg_max_dim
+        .map_or(String::new(), |max| format!(" (larger than {max})"));
+    nib(format!(
+        "a least-squares solve or QR{size}{limit} is written as a team stage only, not inside a thread's body"
+    ))
 }

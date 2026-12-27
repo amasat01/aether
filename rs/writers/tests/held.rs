@@ -3770,6 +3770,235 @@ fn a_select_over_a_matrix_of_comparisons_gives_the_values_of_each_sample() {
     }
 }
 
+/// `steps="auto"` over `x, _ = lstsq(J, r)`: the input `J` (`rows x cols`), the input `r` of `rows` and a mutable `x` of `cols`;
+/// the fused body runs three trips of `x = lstsq(J, r)` (with `varies`, `lstsq((t + 1) J, r)` at the trip `t`), the single
+/// step once (with `varies`, `lstsq(J, r)` at `t = 0`). With `feedback`, each trip is `x = 0.5 lstsq(J, J (1 x))` over the
+/// mutable `x` itself, as a step that reads what it wrote. No sample finishes before its trips are done.
+fn lstsq_stepping(rows: i64, cols: i64, (varies, feedback): (bool, bool)) -> Fixture {
+    let (c, line) = (kinds(), [cols]);
+    let read = |name: &str, index: i64, shape: &[i64]| {
+        let fields = format!("(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', '{name}'), ('quantity', None), ('wire_index', {index}), ('sorted', False))");
+        shaped(c, "Leaf", "f64", shape, &[], &fields)
+    };
+    let (j, r) = (read("J", 0, &[rows, cols]), read("r", 1, &[rows]));
+    let one = make(c, "Const", "f64", &[], "(('literal', 1.0),)");
+    let fields = "(('kind', 'vocab_read'), ('role', 'uniform'), ('name', 'steps'), ('quantity', None), ('wire_index', 3), ('sorted', False))";
+    let mut steps = shaped(c, "Leaf", "i32", &[], &[], fields);
+    if feedback {
+        // the trips of the fused body are the word of fused steps, none when it is negative
+        let table = "(('kind', 'table_read'), ('role', 'lookup'), ('name', 'fused_steps'), ('quantity', None), ('wire_index', 6), ('sorted', False))";
+        let word = shaped(c, "Leaf", "i32", &[], &[], table);
+        let none = make(c, "Const", "i32", &[], "(('literal', 0),)");
+        let at = make(
+            c,
+            "At",
+            "i32",
+            &[word, none],
+            "(('kind', 'at'), ('literal', None), ('edge', 'clamp'))",
+        );
+        let below = typed(c, "lt", &[at, none], "");
+        steps = shaped(c, "Select", "i32", &[], &[below, none, at], "()");
+    }
+    let half = make(c, "Const", "f64", &[], "(('literal', 0.5),)");
+    let value = steps_until_three(c, (cols, Some(steps)), |scaled, t| {
+        let matrix = if varies {
+            typed(c, "mul", &[j, typed(c, "add", &[t, one], "")], "")
+        } else {
+            j
+        };
+        if feedback {
+            let solved = typed(c, "lstsq", &[matrix, typed(c, "mv", &[j, scaled], "")], "");
+            typed(c, "mul", &[half, solved], "")
+        } else {
+            typed(c, "lstsq", &[matrix, r], "")
+        }
+    });
+    let single = if feedback {
+        let fields = "(('kind', 'prior_read'), ('role', 'mutable'), ('name', 'x'), ('quantity', None), ('wire_index', 2), ('sorted', False))";
+        let x = shaped(c, "Leaf", "f64", &line, &[], fields);
+        let rhs = typed(c, "mv", &[j, typed(c, "mul", &[one, x], "")], "");
+        typed(c, "mul", &[half, typed(c, "lstsq", &[j, rhs], "")], "")
+    } else {
+        typed(c, "lstsq", &[j, r], "")
+    };
+    // a sample finishes when its first unknown passes a bound no value reaches
+    let bound = make(c, "Const", "f64", &[], "(('literal', 1e30),)");
+    let finish = |value: u32| {
+        let first = make(
+            c,
+            "Op",
+            "f64",
+            &[value],
+            "(('kind', 'component'), ('literal', 0))",
+        );
+        let past = make(
+            c,
+            "Op",
+            "bool",
+            &[first, bound],
+            "(('kind', 'gt'), ('literal', None))",
+        );
+        make(c, "Finish", "bool", &[past], "(('name', 'done'),)")
+    };
+    let slots = vec![
+        wide(Role::PlaneIn, "J", 0, &[rows, cols]),
+        wide(Role::PlaneIn, "r", 1, &[rows]),
+        wide(Role::Mutable, "x", 2, &line),
+        slot(Role::Uniform, "steps", Dtype::integer("i32"), 3),
+        slot(Role::Terminated, "done", Dtype::Bool, 4),
+        slot(Role::Lookup, "finished_count", Dtype::integer("uint64"), 5),
+        slot(Role::Lookup, "fused_steps", Dtype::integer("int32"), 6),
+    ];
+    // the held plan of the door over the kernel's sinks and the single step's together, as the front end asks for it
+    let kernel = vec![assign(c, "x", value, &line), finish(value)];
+    let step = vec![assign(c, "x", single, &line), finish(single)];
+    let (made, planes) = door_plan(c, &[kernel.as_slice(), step.as_slice()].concat());
+    let (kernel, step) = made.split_at(kernel.len());
+    let mut slots = slots;
+    for (name, size) in &planes {
+        slots.push(held_slot(name, slots.len() as i64, *size as i64));
+    }
+    let mut f = fixture(c, kernel.to_vec(), "Float64", slots);
+    f.unit.walk.as_mut().unwrap().finish = Some("done".into());
+    f.unit.build.linalg_max_dim = Some(32);
+    // the fold threshold the front end states, for the form it sends
+    if feedback {
+        f.unit.build.form.rolled_fold_min = 16;
+    }
+    f.unit.one_step = Some(aether_contract::types::OneStep {
+        sinks: step.to_vec(),
+        walk: f.unit.walk.clone(),
+    });
+    f
+}
+
+/// The driver of the unit of `lstsq_stepping` over two samples: the planes `j`, `r` and `x` (component-major), the trips `steps`
+/// the fused body may run, and the fused-steps word, which is 1 for the single step; `x` is printed. The device kernel is called
+/// once per sample.
+fn lstsq_driver(
+    device: bool,
+    planes: &[(&str, &[f64])],
+    held: &[(String, usize)],
+    (steps, word): (i32, i32),
+) -> String {
+    let mut text = String::from("\nint main() {\n");
+    for (name, values) in planes {
+        let entries: Vec<String> = values.iter().map(|v| format!("{v:?}")).collect();
+        text += &format!("    static double {name}[{}] = {{{}}};\n    eagle::plugin::GRefMirror h{name}{{}};\n    h{name}.data_ = {name};\n    h{name}.samples_ = 2;\n    h{name}.compStride_ = 2;\n    h{name}.deviceType_ = 1;\n", values.len(), entries.join(", "));
+    }
+    let scalar = |name: &str, ctype: &str, init: &str| {
+        format!("    static {ctype} {name}[2] = {{{init}}};\n    eagle::plugin::ScalarHandle h{name}{{}};\n    h{name}.data = {name};\n    h{name}.samples = 2;\n    h{name}.deviceType = 1;\n")
+    };
+    text += &format!("    std::int32_t steps = {steps};\n");
+    for (name, size) in held {
+        text += &format!("    static double {name}[{}] = {{}};\n    eagle::plugin::ScalarHandle h{name}{{}};\n    h{name}.data = {name};\n    h{name}.samples = {};\n    h{name}.deviceType = 1;\n", 2 * size, 2 * size);
+    }
+    let handles: String = held.iter().map(|(name, _)| format!(", h{name}")).collect();
+    let addresses: String = held.iter().map(|(name, _)| format!(", &h{name}")).collect();
+    text += &scalar("done", "bool", "false, false");
+    text += &scalar("finished", "std::uint64_t", "0, 0");
+    text += &scalar("fused", "std::int32_t", &format!("{word}, {word}"));
+    if device {
+        text += &format!("    for (unsigned s = 0; s < 2; ++s) {{\n        blockIdx.x = s; blockDim.x = 1; threadIdx.x = 0;\n        k_device(hJ, hr, hx, steps, hdone, hfinished, hfused{handles}, 0, 2, 2);\n    }}\n");
+    } else {
+        text += &format!("    std::int32_t n = 2;\n    void* params[{}] = {{&hJ, &hr, &hx, &steps, &hdone, &hfinished, &hfused{addresses}, &n}};\n    k_host(params, 0, 2, 2);\n", 8 + held.len());
+    }
+    let size = planes[2].1.len();
+    text + &format!("    for (int k = 0; k < {size}; ++k) std::printf(\"%.17g\\n\", x[k]);\n    return 0;\n}}\n")
+}
+
+/// Oracle: `J` is the identity over `rows - cols` zero rows in each sample, so the least-squares solution is the first `cols`
+/// entries of `r` (a multiple of 3, so that every division below is exact): the single step gives them, the fused body gives them
+/// too, or a third of them when the matrix is `(t + 1) J` at its last trip `t = 2`.
+#[test]
+fn a_least_squares_solve_in_a_stepping_kernel_gives_the_values_of_each_sample_on_both_paths() {
+    for (rows, cols) in [(3, 2), (6, 4), (8, 4), (10, 8)] {
+        let (m, n) = (rows as usize, cols as usize);
+        let j: Vec<f64> = (0..m * n * 2)
+            .map(|k| if (k / 2) / n == (k / 2) % n { 1.0 } else { 0.0 })
+            .collect();
+        let r: Vec<f64> = (0..m * 2)
+            .map(|k| 3.0 * ((k * 7 + 1) % 5) as f64 - 6.0)
+            .collect();
+        // the unknowns the fed-back form starts from
+        let x0: Vec<f64> = (0..n * 2).map(|k| 8.0 * (1 + k % 3) as f64).collect();
+        for (varies, feedback) in [(false, false), (true, false), (false, true)] {
+            // a step past the thread's limit that reads a value named ahead of the loop is refused by its size
+            if feedback && m * n > 64 {
+                let f = lstsq_stepping(rows, cols, (varies, feedback));
+                let why = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+                    .expect_err("an 80-element value no lane carries")
+                    .reason;
+                assert!(
+                    why.contains("of 80 elements named ahead of the loop, which no lane carries"),
+                    "{why}"
+                );
+                continue;
+            }
+            // the fed-back form runs as many trips as the word says
+            for (word, trips) in [(1, 3), (if feedback { 3 } else { 0 }, 3)] {
+                let single = word == 1;
+                let want: Vec<f64> = (0..n * 2)
+                    .map(|k| match (feedback, varies, single) {
+                        (true, _, true) => x0[k] / 2.0,
+                        (true, _, false) => x0[k] / 8.0,
+                        (false, true, false) => r[k] / 3.0,
+                        _ => r[k],
+                    })
+                    .collect();
+                let f = lstsq_stepping(rows, cols, (varies, feedback));
+                let held: Vec<(String, usize)> = f
+                    .unit
+                    .walk
+                    .iter()
+                    .flat_map(|walk| &walk.slots)
+                    .filter(|slot| slot.name.starts_with("hd"))
+                    .map(|slot| (slot.name.clone(), slot.shape[0] as usize))
+                    .collect();
+                let start = if feedback {
+                    x0.clone()
+                } else {
+                    vec![0.0; n * 2]
+                };
+                let planes: [(&str, &[f64]); 3] = [("J", &j), ("r", &r), ("x", &start)];
+                let host = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+                    .unwrap_or_else(|why| panic!("host: {}", why.reason));
+                let device = render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes())
+                    .unwrap_or_else(|why| panic!("device: {}", why.reason));
+                let label =
+                    format!("{rows} x {cols} varies {varies} feedback {feedback} single {single}");
+                let got = build_and_run(
+                    "lstsq_stepping",
+                    &host.text,
+                    &lstsq_driver(false, &planes, &held, (trips, word)),
+                    &[],
+                );
+                assert_eq!(got, want, "host {label}");
+                // the persistent entry reads the card's lane registers, which this machine cannot assemble: the text without it
+                let kept = {
+                    let start = device
+                        .text
+                        .find("static __device__ __forceinline__ void hawk_persist_util")
+                        .expect("a persistent entry");
+                    let end = device
+                        .text
+                        .find("#ifndef HAWK_FAST_ENTRIES")
+                        .expect("the gated entries");
+                    format!("{}{}", &device.text[..start], &device.text[end..])
+                };
+                let text = format!("{DEVICE_ON_THE_HOST}{}", kept.replace("__noinline__ ", ""));
+                let got = build_and_run(
+                    "lstsq_stepping_device",
+                    &text,
+                    &lstsq_driver(true, &planes, &held, (trips, word)),
+                    &[],
+                );
+                assert_eq!(got, want, "device {label}");
+            }
+        }
+    }
+}
+
 /// The units that hold values, each named.
 fn held_fixtures() -> Vec<(String, Fixture)> {
     let units = [
@@ -3794,6 +4023,10 @@ fn held_fixtures() -> Vec<(String, Fixture)> {
         ("affine steps", held_affine_steps(WIDE)),
         ("masked", masked(10, 8, "f64", (true, true))),
         ("masked integers", masked(10, 8, "i32", (true, true))),
+        (
+            "least squares in a step 10 x 8",
+            lstsq_stepping(10, 8, (true, false)),
+        ),
         ("where 10 x 8", where_by_components(10, 8)),
     ];
     units
@@ -4358,6 +4591,14 @@ fn every_held_fixture() -> Vec<(String, Fixture)> {
     let mut all: Vec<(String, Fixture)> = held_fixtures();
     all.push(("where 5 x 5".into(), where_by_components(5, 5)));
     all.push(("where 6 x 4".into(), where_by_components(6, 4)));
+    all.push((
+        "least squares in a step 3 x 2".into(),
+        lstsq_stepping(3, 2, (false, false)),
+    ));
+    all.push((
+        "least squares in a step 6 x 4".into(),
+        lstsq_stepping(6, 4, (true, false)),
+    ));
     all.push(("component".into(), held_component(WIDE)));
     all.push(("assembled".into(), held_assembled(8)));
     all.push(("small product".into(), held_small_product(3)));
@@ -4518,8 +4759,35 @@ fn held_int_slot(name: &str, index: i64, size: i64) -> Slot {
 /// (1 x))` with `V` read ahead of the loop and held in `hd3`, until `t >= 3`; a sample is finished once `e > 1/2`, so the host
 /// writes it as a sample split too.
 fn factor_stepping(kind: Factor, n: i64) -> Fixture {
+    factor_stepping_of(kind, n, true)
+}
+
+/// `factor_stepping` with the factorisation the thread keeps (`held` false): it is made of `A I`, the product of the input
+/// and the constant identity, which the head fills by a call of its own (the rolled product past the fold threshold); nothing
+/// is held.
+fn thread_factor_stepping(kind: Factor, n: i64) -> Fixture {
+    factor_stepping_of(kind, n, false)
+}
+
+fn factor_stepping_of(kind: Factor, n: i64, held_planes: bool) -> Fixture {
     let (c, sq, line) = (kinds(), [n, n], [n]);
-    let a = square(c, "A", 0, n);
+    let input = square(c, "A", 0, n);
+    let a = if held_planes {
+        input
+    } else {
+        let entries: Vec<u32> = (0..n * n)
+            .map(|k| {
+                let one = if k % (n + 1) == 0 { 1 } else { 0 };
+                make(c, "Const", "f64", &[], &format!("(('literal', {one}.0),)"))
+            })
+            .collect();
+        typed(
+            c,
+            "mm",
+            &[input, typed(c, "vec", &entries, &format!("({n}, {n})"))],
+            "",
+        )
+    };
     let op = match kind {
         Factor::Lu => "lu",
         Factor::Chol => "chol",
@@ -4531,9 +4799,19 @@ fn factor_stepping(kind: Factor, n: i64) -> Fixture {
     if matches!(kind, Factor::EighValues | Factor::Eigh) {
         planes.push(("hd2", "f64"));
     }
-    let f = held_factor(c, factor, &planes);
-    let vectors =
-        matches!(kind, Factor::Eigh).then(|| held(c, typed(c, "eigh_v", &[f], ""), "hd3", &sq));
+    let f = if held_planes {
+        held_factor(c, factor, &planes)
+    } else {
+        factor
+    };
+    let vectors = matches!(kind, Factor::Eigh).then(|| {
+        let v = typed(c, "eigh_v", &[f], "");
+        if held_planes {
+            held(c, v, "hd3", &sq)
+        } else {
+            v
+        }
+    });
     let value = steps_until_three(c, (n, None), |scaled, _| match kind {
         Factor::Lu => typed(c, "lu_solve", &[f, scaled], ""),
         Factor::Chol | Factor::CholFrom => typed(c, "cho_solve", &[f, scaled], ""),
@@ -4566,13 +4844,15 @@ fn factor_stepping(kind: Factor, n: i64) -> Fixture {
         slot(Role::PlaneIn, "e", Dtype::F64, 2),
         slot(Role::Terminated, "done", Dtype::Bool, 3),
         slot(Role::Lookup, "finished_count", Dtype::integer("uint64"), 4),
-        held_slot("hd0", 5, real),
-        held_int_slot("hd1", 6, ints),
     ];
-    if matches!(kind, Factor::EighValues | Factor::Eigh) {
+    if held_planes {
+        slots.push(held_slot("hd0", 5, real));
+        slots.push(held_int_slot("hd1", 6, ints));
+    }
+    if held_planes && matches!(kind, Factor::EighValues | Factor::Eigh) {
         slots.push(held_slot("hd2", 7, n * n));
     }
-    if matches!(kind, Factor::Eigh) {
+    if held_planes && matches!(kind, Factor::Eigh) {
         slots.push(held_slot("hd3", 8, n * n));
     }
     let mut f = fixture(
@@ -5124,6 +5404,78 @@ fn a_select_inside_an_expression_takes_its_truth_table_whole_and_gives_the_value
         let test = format!("truth_select_product_{n}");
         for got in both_writers(&test, &truth_select_in_product(n as i64), &planes) {
             assert_eq!(got[2 * n * n * samples..].to_vec(), want, "n = {n}");
+        }
+    }
+}
+
+/// A least-squares solve past the largest size one sample factors in its own thread, in a step, is refused by its size and
+/// the way it is written, with the single step refused alike.
+#[test]
+fn a_least_squares_solve_in_a_step_past_what_one_thread_factors_is_refused_naming_its_size() {
+    for text in texts(&lstsq_stepping(48, 40, (false, false))) {
+        let why = text
+            .expect_err("a 48 x 40 solve is not written inside a thread")
+            .reason;
+        assert!(
+            why.contains("least-squares solve or QR over a 48 x 40 matrix (larger than 32) is written as a team stage only"),
+            "{why}"
+        );
+    }
+}
+
+/// The orders of a factorisation the thread keeps that a step reads: at the fold threshold (16 elements), one past it, and
+/// up to the thread's limit (64), where the head fills the product the factorisation is made of by a call of its own.
+const THREAD_FACTOR_ORDERS: [i64; 4] = [4, 5, 6, 8];
+
+/// Oracle: three steps of `factor_step` per sample by exact integer arithmetic, as for the held factorisations; the
+/// factorisation the thread keeps is made again in each step from the input, on both writers.
+#[test]
+fn a_factorisation_the_thread_keeps_made_of_a_product_gives_the_values_of_each_sample_on_both_writers(
+) {
+    let (samples, (base, count)) = FACTOR_SAMPLES;
+    for kind in [
+        Factor::Lu,
+        Factor::Chol,
+        Factor::CholFrom,
+        Factor::EighValues,
+        Factor::Eigh,
+    ] {
+        for n in THREAD_FACTOR_ORDERS {
+            let n_ = n as usize;
+            let (mut planes, ints) = factor_planes(kind, n_, 0.0);
+            planes.truncate(5);
+            let f = thread_factor_stepping(kind, n);
+            let test = format!("thread_factor_{kind:?}_{n}");
+            let host = run(
+                &test,
+                &f,
+                &host_driver_with(&planes, &[], samples, (base, count)),
+            );
+            let device = render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes())
+                .unwrap_or_else(|why| panic!("{kind:?} {n}, device: {}", why.reason));
+            let text = format!("{DEVICE_ON_THE_HOST}{}", device.text);
+            let driver = device_driver_with(&planes, (&[], &["e", "done"]), samples, (base, count));
+            let device = build_and_run(&format!("{test}_device"), &text, &driver, &[]);
+            let _ = &ints;
+            let mut want = planes[1].2.clone();
+            for s in base..base + count {
+                let m = factor_matrix(kind, n_, s);
+                let mut x: Vec<f64> = (0..n_).map(|k| want[k * samples + s]).collect();
+                for _ in 0..3 {
+                    x = factor_step(kind, &m, n_, &x);
+                }
+                for k in 0..n_ {
+                    want[k * samples + s] = x[k];
+                }
+            }
+            let start = n_ * n_ * samples;
+            for (got, writer) in [(&host, "host"), (&device, "device")] {
+                assert_eq!(
+                    got[start..start + n_ * samples].to_vec(),
+                    want,
+                    "{kind:?} {n} {writer}"
+                );
+            }
         }
     }
 }

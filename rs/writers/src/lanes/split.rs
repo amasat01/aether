@@ -399,7 +399,7 @@ fn rebound_factors(
             if *text == name || live_ins.iter().any(|l| &l.0 == text) {
                 continue;
             }
-            if bound_from_inputs(pre, &head, text, &mut at) {
+            if bound_from_inputs(pre, (&head, live_ins), text, &mut at) {
                 continue;
             }
             // a small operand the head fills by a call of its own rides with its sample
@@ -434,11 +434,12 @@ fn head_names_in(pre: &Buffer, head: &BTreeSet<String>, k: usize) -> Vec<String>
     names
 }
 
-/// Whether the head's `name` is bound in one constant line from the inputs alone, each head name it reads bound so in turn;
-/// when it is, the lines that bind it again (those of what it reads too) are added to `at`.
+/// Whether the head's `name` is bound in one constant line from the inputs alone, each head name it reads bound so in turn or a
+/// live value, which the step's lanes bind; when it is, the lines that bind it again (those of what it reads too, not those of
+/// a live value) are added to `at`.
 fn bound_from_inputs(
     pre: &Buffer,
-    head: &BTreeSet<String>,
+    (head, live_ins): (&BTreeSet<String>, &[(String, Ty)]),
     name: &str,
     at: &mut BTreeSet<usize>,
 ) -> bool {
@@ -450,7 +451,8 @@ fn bound_from_inputs(
     }
     let mut lines = BTreeSet::from([d.line]);
     for read in &head_names_in(pre, head, d.line) {
-        if read != name && !bound_from_inputs(pre, head, read, &mut lines) {
+        let live = live_ins.iter().any(|l| &l.0 == read);
+        if read != name && !live && !bound_from_inputs(pre, (head, live_ins), read, &mut lines) {
             return false;
         }
     }

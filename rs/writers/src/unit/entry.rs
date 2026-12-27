@@ -117,7 +117,8 @@ fn without_unholdable_box(unit: &mut Unit) {
 
 /// Reads the request once and takes the unit with its least-squares nodes lowered first, as the old
 /// flow does before it
-/// renders: the walk taken again over the lowered sinks (with the unit's declared slots) and the
+/// renders: the walk taken again over the lowered sinks (with the unit's declared slots), the single step's sinks lowered
+/// with them, and the
 /// unit and the contract
 /// naming them. Nothing changes without such a node.
 ///
@@ -131,11 +132,21 @@ pub fn lowered(ctx: RxCtxPtr, walk: u32, contract_json: &str) -> Result<Prepared
         return Ok(unchanged(walk, unit));
     }
     let max_dim = unit.build.linalg_max_dim;
-    let Some(new_sinks) = crate::ir::analysis::lowered_sinks(ctx, &unit.sinks, max_dim)? else {
+    // one pass over the sinks of the kernel and those of its single step, so a node both share is lowered once
+    let step_sinks = unit
+        .one_step
+        .as_ref()
+        .map_or(vec![], |step| step.sinks.clone());
+    let all = [unit.sinks.as_slice(), step_sinks.as_slice()].concat();
+    let Some(new_sinks) = crate::ir::analysis::lowered_sinks(ctx, &all, max_dim)? else {
         return Ok(unchanged(walk, unit));
     };
-    let walk = safe::canonical_like(ctx, &new_sinks, walk).map_err(refused)?;
-    unit.sinks = new_sinks;
+    let (kernel, step) = new_sinks.split_at(unit.sinks.len());
+    let walk = safe::canonical_like(ctx, kernel, walk).map_err(refused)?;
+    unit.sinks = kernel.to_vec();
+    if let Some(one_step) = unit.one_step.as_mut() {
+        one_step.sinks = step.to_vec();
+    }
     Ok(unchanged(walk, unit))
 }
 
