@@ -434,6 +434,7 @@ fn new_frame<'e>(
         placed: wing.facts.sample_per_thread || (!cut.is_empty() && !one_trip),
         absorbed: Default::default(),
         proxies: vec![],
+        held_slices: vec![],
         stores: Default::default(),
         mutable_carries: Default::default(),
         unit: unit.clone(),

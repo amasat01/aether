@@ -257,7 +257,7 @@ fn switch(f: &mut Frame, members: &[usize]) -> Result<Vec<String>, Refusal> {
     let mut held = vec![false; members.len()];
     for (i, &m) in members.iter().enumerate() {
         if let Some(leaf) = super::linalg::held_leaf(f, m)? {
-            names[i] = super::linalg::held_item_at(f, m, leaf)?;
+            names[i] = super::layout::held_bind(f, m, leaf)?;
             held[i] = true;
         }
     }
@@ -373,9 +373,11 @@ fn write_member(
         Some(r) => super::ops::operand_element(f, r, "hawk_lk")?,
         None => format!("static_cast<{}>(0)", element(&f.node(member).ty.dtype)?),
     };
+    let slot = super::layout::held_element(f, name, "hawk_lk")
+        .ok_or_else(|| nib("a held dispatch member that is no held value"))?;
     f.emit_bare("AETHER_NO_UNROLL()".into());
     f.emit(format!(
-        "for ({} hawk_lk = 0; hawk_lk < {}; ++hawk_lk) {name}.data()[hawk_lk] = {element};",
+        "for ({} hawk_lk = 0; hawk_lk < {}; ++hawk_lk) {slot} = {element};",
         crate::spell::counter_type(),
         f.node(member).numel()
     ));

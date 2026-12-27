@@ -873,9 +873,14 @@ pub(crate) fn copy_into(f: &mut Frame, carry: &str, next: &str, h: u32) -> Resul
         .shape
         .iter()
         .product::<usize>() as i64;
+    let element = |name: &str| {
+        super::layout::held_element(f, name, "hawk_lk")
+            .ok_or_else(|| nib("a held carry copied from or into no held value"))
+    };
+    let (to, from) = (element(carry)?, element(next)?);
     f.emit_bare("AETHER_NO_UNROLL()".into());
     f.emit(format!(
-        "for ({} hawk_lk = 0; hawk_lk < {count}; ++hawk_lk) {carry}.data()[hawk_lk] = {next}.data()[hawk_lk];",
+        "for ({} hawk_lk = 0; hawk_lk < {count}; ++hawk_lk) {to} = {from};",
         spell::counter_type()
     ));
     Ok(())

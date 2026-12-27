@@ -296,14 +296,18 @@ pub(super) fn store_by_element(f: &mut Frame, p: usize, target: &str) -> Result<
     if element_kind(f.ctx(), h)? == "parts" && gather(f.ctx(), h)?.is_none() {
         for k in 0..count {
             let element = element_of(f, h, &k.to_string(), Some(k))?;
-            f.emit(format!("{target}.data()[{k}] = {element};"));
+            let slot = super::layout::held_element(f, target, &k.to_string())
+                .unwrap_or_else(|| format!("{target}.data()[{k}]"));
+            f.emit(format!("{slot} = {element};"));
         }
         return Ok(());
     }
     let element = element_of(f, h, "hawk_lk", None)?;
+    let slot = super::layout::held_element(f, target, "hawk_lk")
+        .unwrap_or_else(|| format!("{target}.data()[hawk_lk]"));
     f.emit_bare("AETHER_NO_UNROLL()".into());
     f.emit(format!(
-        "for ({} hawk_lk = 0; hawk_lk < {count}; ++hawk_lk) {target}.data()[hawk_lk] = {element};",
+        "for ({} hawk_lk = 0; hawk_lk < {count}; ++hawk_lk) {slot} = {element};",
         crate::spell::counter_type()
     ));
     Ok(())
@@ -385,7 +389,11 @@ fn element_text(
         || super::linalg::lies_in_plane(f, &f.peek_arg(node)?)?
     {
         f.record_read(at);
-        return Ok(Some(format!("{}.data()[{k}]", f.peek_arg(node)?)));
+        let text = f.peek_arg(node)?;
+        return Ok(Some(
+            super::layout::held_element(f, &text, k)
+                .unwrap_or_else(|| format!("{text}.data()[{k}]")),
+        ));
     }
     let operands = safe::operands(f.ctx(), node).map_err(refused)?;
     Ok(match element_kind(f.ctx(), node)?.as_str() {

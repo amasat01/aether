@@ -15,10 +15,10 @@ mod common;
 #[path = "common/stored.rs"]
 mod stored;
 
-use aether_contract::types::{Dtype, Role};
+use aether_contract::types::{Dtype, Role, Slot};
 use aether_writers::unit::entry::Written;
 use aether_writers::unit::wing::render_with;
-use common::{leaf, make, op, slot, Fixture};
+use common::{context, fixture, leaf, make, op, shaped, slot, Fixture};
 use std::io::Write;
 use stored::stored;
 use writer_device::Device;
@@ -89,6 +89,48 @@ fn real_math(scalar: &str) -> Fixture {
 
 /// What the caller of a writer reads of one render, as the bytes the digest covers: the text, the body, the entry name,
 /// the facts JSON and the writer's facts, each ended by a zero byte.
+/// `y = (A B) (A B)` over 33 x 33 planes (with `elementwise`, `(2 A) (2 A)`), the first product held in `hd0` and the second
+/// in `hd1`, as the held plan places them.
+fn held_products(elementwise: bool) -> Fixture {
+    let (c, sq) = (context(), [33, 33]);
+    let plane = |name: &str, index: i64| {
+        let fields = format!("(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', '{name}'), ('quantity', None), ('wire_index', {index}), ('sorted', False))");
+        shaped(c, "Leaf", "f64", &sq, &[], &fields)
+    };
+    let held = |value: u32, name: &str| {
+        let fields = format!("(('kind', 'table_read'), ('role', 'lookup'), ('name', '{name}'))");
+        let leaf = make(c, "Leaf", "f64", &[], &fields);
+        let fields = format!("(('kind', 'resident'), ('literal', '{name}'))");
+        shaped(c, "Op", "f64", &sq, &[value, leaf], &fields)
+    };
+    let kind = |kind: &str, ops: &[u32]| {
+        let fields = format!("(('kind', '{kind}'), ('literal', None))");
+        shaped(c, "Op", "f64", &sq, ops, &fields)
+    };
+    let (a, b) = (plane("A", 1), plane("B", 2));
+    let first = if elementwise {
+        let two = make(c, "Const", "f64", &[], "(('literal', 2.0),)");
+        kind("mul", &[a, two])
+    } else {
+        kind("mm", &[a, b])
+    };
+    let first = held(first, "hd0");
+    let second = held(kind("mm", &[first, first]), "hd1");
+    let y = shaped(c, "Assign", "f64", &sq, &[second], "(('name', 'y'),)");
+    let shape = |role: Role, name: &str, index: i64, shape: &[i64]| Slot {
+        shape: shape.to_vec(),
+        ..slot(role, name, Dtype::F64, index)
+    };
+    let slots = vec![
+        shape(Role::Mutable, "y", 0, &sq),
+        shape(Role::PlaneIn, "A", 1, &sq),
+        shape(Role::PlaneIn, "B", 2, &sq),
+        shape(Role::Lookup, "hd0", 3, &[33 * 33]),
+        shape(Role::Lookup, "hd1", 4, &[33 * 33]),
+    ];
+    fixture(c, vec![y], "Float64", slots)
+}
+
 fn read_back(source: &Written) -> Vec<u8> {
     let facts = format!("{:?}", source.facts);
     let meta = aether_contract::json::Json::Obj(source.meta.members()).to_text();
@@ -134,6 +176,8 @@ fn digests() -> Vec<String> {
         ("mixed_widths_f64", mixed_widths("Float64")),
         ("real_math_f64", real_math("Float64")),
         ("real_math_f32", real_math("Float32")),
+        ("held_products_f64", held_products(false)),
+        ("held_elementwise_f64", held_products(true)),
     ];
     let mut lines = vec![];
     for (name, f) in &corpus {

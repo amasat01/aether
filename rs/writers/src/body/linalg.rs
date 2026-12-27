@@ -60,7 +60,7 @@ fn triangular_name(kind: OpKind) -> Option<&'static str> {
 }
 
 /// The element type the library is instantiated with.
-fn element(dtype: &str) -> Result<&'static str, Refusal> {
+pub(super) fn element(dtype: &str) -> Result<&'static str, Refusal> {
     match dtype {
         "f64" | "f32" => Ok("Real"),
         d => Err(nib(format!("linear algebra over dtype {d}"))),
@@ -68,7 +68,7 @@ fn element(dtype: &str) -> Result<&'static str, Refusal> {
 }
 
 /// The extents of a shape as a comma-separated list, as a template argument list spells them.
-fn extents(shape: &[usize]) -> String {
+pub(super) fn extents(shape: &[usize]) -> String {
     shape
         .iter()
         .map(|e| e.to_string())
@@ -162,7 +162,7 @@ pub(super) fn direct_target(f: &Frame, p: usize) -> Result<Option<String>, Refus
 }
 
 /// The type of an item that holds the value at `p`.
-fn item_type(f: &Frame, p: usize) -> Result<String, Refusal> {
+pub(super) fn item_type(f: &Frame, p: usize) -> Result<String, Refusal> {
     let ty = &f.node(p).ty;
     Ok(format!(
         "aether::Item<{}, {}>",
@@ -186,7 +186,7 @@ pub(super) fn item_in_place(f: &mut Frame, p: usize, address: &str) -> Result<St
 /// value is held; returns its name.
 pub(super) fn fresh_item(f: &mut Frame, p: usize) -> Result<String, Refusal> {
     if let Some(leaf) = held_leaf(f, p)? {
-        return held_item_at(f, p, leaf);
+        return super::layout::held_bind(f, p, leaf);
     }
     refuse_unplanned(f, p)?;
     let name = f.names.fresh_item();
@@ -201,8 +201,7 @@ pub(super) fn fresh_item(f: &mut Frame, p: usize) -> Result<String, Refusal> {
 pub(super) fn is_fresh(f: &Frame, name: &str) -> bool {
     let found = f.buf.decls.iter().find(|d| {
         d.name.text == name
-            && (d.name.kind == NameKind::FreshItem
-                || d.name.kind == NameKind::LeafView && d.cty.starts_with("aether::Item<"))
+            && (d.name.kind == NameKind::FreshItem || super::layout::is_held_slice(f, name))
     });
     found.is_some()
 }
@@ -224,10 +223,7 @@ pub(super) fn is_held_carry(f: &Frame, name: &str) -> Result<bool, Refusal> {
 
 /// Whether the node at `q` is the leaf of a held plane: the lookup plane the held plan reads by `table_read`.
 fn is_held_leaf(f: &Frame, q: usize) -> Result<bool, Refusal> {
-    let n = f.node(q);
-    Ok(n.class == Class::Leaf
-        && text_field(f.ctx(), n.h, "kind")? == "table_read"
-        && text_field(f.ctx(), n.h, "role")? == "lookup")
+    super::is_held_plane(f.ctx(), f.node(q).h)
 }
 
 /// The position of the held plane's leaf a `resident` op at `p` places its value in; none for any other node.
@@ -260,7 +256,7 @@ pub(super) fn held_leaf(f: &Frame, p: usize) -> Result<Option<usize>, Refusal> {
 
 /// The elements of one slice of the held plane `name`: the largest value the walk places in it, which is the size the held
 /// plan gave the plane, as every value of a plane is placed by the walk the plan was made for.
-fn slice_size(f: &Frame, name: &str) -> Result<usize, Refusal> {
+pub(super) fn slice_size(f: &Frame, name: &str) -> Result<usize, Refusal> {
     let mut size = 0;
     for p in 0..f.nodes().count() {
         if let Some(leaf) = held_plane_of(f, p)? {
@@ -288,24 +284,6 @@ fn refuse_unplanned(f: &Frame, p: usize) -> Result<(), Refusal> {
         "kernel '{}': a value of {numel} elements ({what}) that the plan holds nowhere would take the stack",
         f.unit.name
     )))
-}
-
-/// Declares the value at `p` as the item in the sample's own slice of the held plane at `leaf`, written and read where it
-/// lies (`hawk_<plane>_<position>`); returns its name.
-pub(super) fn held_item_at(f: &mut Frame, p: usize, leaf: usize) -> Result<String, Refusal> {
-    let name = text_field(f.ctx(), f.node(leaf).h, "name")?;
-    let plane = binding_name("lookup", 0, &name)?;
-    // the sample's own index wherever the body runs: a persistent entry claims samples, a tile runs several
-    let base = super::team::slice_base("i.global()", slice_size(f, &name)?);
-    let item = item_type(f, p)?;
-    let text = format!("hawk_{name}_{p}");
-    let value = format!("aether::itemAt<{item}>({plane}.data() + {base})");
-    f.declare_var(
-        super::Name::new(text.clone(), NameKind::LeafView),
-        format!("{item}&"),
-        Some(&value),
-    );
-    Ok(text)
 }
 
 /// Whether an earlier declaration named `name` a materialised row or item (so a library can read it
@@ -545,7 +523,9 @@ fn consumer(f: &mut Frame, p: usize, kind: OpKind) -> Result<Out, Refusal> {
         let field = if kind == OpKind::EighW { "w" } else { "v" };
         let shape = f.node(p).ty.shape.clone();
         let count: usize = shape.iter().product();
-        let slot = if is_fresh(f, &out) {
+        let slot = if let Some(slot) = super::layout::held_element(f, &out, "hawk_lk") {
+            slot
+        } else if is_fresh(f, &out) {
             format!("{out}.data()[hawk_lk]")
         } else if shape.len() == 1 {
             format!("{out}.at(hawk_lk)")

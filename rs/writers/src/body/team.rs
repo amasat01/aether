@@ -83,8 +83,12 @@ pub(super) enum Held {
     Item,
 }
 
-/// Element `hawk_lk` (row-major) of a per-sample operand held as `how`.
-pub(super) fn element(held: &str, shape: &[usize], how: Held) -> String {
+/// Element `hawk_lk` (row-major) of a per-sample operand held as `how`; a value in a held plane is read where its layout puts
+/// it.
+pub(super) fn element(f: &Frame, held: &str, shape: &[usize], how: Held) -> String {
+    if let Some(element) = super::layout::held_element(f, held, "hawk_lk") {
+        return element;
+    }
     match (how, shape.len()) {
         (Held::Item, _) => format!("{held}.data()[hawk_lk]"),
         (Held::Proxy, 1) => format!("{held}.at(hawk_lk)"),
@@ -148,7 +152,7 @@ fn write(
     }
     let assign = format!(
         "{target}.data()[{base} + hawk_lk] = {};",
-        element(held, shape, how)
+        element(f, held, shape, how)
     );
     if copy {
         f.need(Need::Linalg);

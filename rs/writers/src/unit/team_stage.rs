@@ -741,6 +741,11 @@ pub fn stage_body(
     let sizes = stage.planes.clone();
     let mut reads = vec![];
     for &node in &stage.reads {
+        // a team kernel reads its input as one contiguous slice per sample, which a held plane's layout need not be; team stages
+        // hold nothing, so only a stage made by hand reaches this
+        if crate::body::is_held_plane(ctx, node)? {
+            return Err(nib("a held plane read by a team stage"));
+        }
         reads.push(crate::ir::spelled_text(ctx, node, "name")?.unwrap_or_default());
     }
     // every stage binds the team through the collective namespace

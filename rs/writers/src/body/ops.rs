@@ -933,13 +933,16 @@ pub(super) fn element_loop(f: &mut Frame, p: usize) -> Result<Option<Out>, Refus
     let element = element_text(f, p, "hawk_lk")?;
     let element = super::placed::cast(&element, &f.node(p).ty.dtype)?;
     let (target, held) = match linalg::held_leaf(f, p)? {
-        Some(leaf) => (linalg::held_item_at(f, p, leaf)?, super::team::Held::Item),
+        Some(leaf) => (
+            super::layout::held_bind(f, p, leaf)?,
+            super::team::Held::Item,
+        ),
         None => (
             linalg::direct_target(f, p)?.ok_or_else(|| nib("a straight write with no store"))?,
             super::team::Held::Proxy,
         ),
     };
-    let slot = super::team::element(&target, &shape, held);
+    let slot = super::team::element(f, &target, &shape, held);
     f.emit_bare("AETHER_NO_UNROLL()".into());
     f.emit(format!(
         "for ({} hawk_lk = 0; hawk_lk < {}; ++hawk_lk) {slot} = {element};",
@@ -999,6 +1002,9 @@ pub(super) fn operand_element(f: &mut Frame, q: usize, index: &str) -> Result<St
     }
     f.record_read(q);
     let text = f.text(q).clone();
+    if let Some(element) = super::layout::held_element(f, &text, index) {
+        return Ok(element);
+    }
     if is_truth_table(f, q) {
         return Ok(format!("{text}[{index}]"));
     }
@@ -1043,13 +1049,13 @@ fn held(f: &mut Frame, p: usize, leaf: usize) -> Result<Out, Refusal> {
     }
     if text.is_empty() && f.placed && !is_absorbed(f, value)? {
         // a placed walk reads the value by element where it is used: its elements are written into the slice
-        let slice = linalg::held_item_at(f, p, leaf)?;
+        let slice = super::layout::held_bind(f, p, leaf)?;
         super::placed::store_by_element(f, value, &slice)?;
         f.set_text(p, slice);
         return Ok(Out::Bound);
     }
     let operand = product_operand(f, value)?;
-    let slice = linalg::held_item_at(f, p, leaf)?;
+    let slice = super::layout::held_bind(f, p, leaf)?;
     f.need(Need::Rt);
     f.emit(format!("aether::rt::store({slice}, {operand});"));
     f.set_text(p, slice);

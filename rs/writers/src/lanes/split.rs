@@ -312,13 +312,25 @@ fn rebound_views(pre: &Buffer, step: &Buffer, live_ins: &mut Vec<(String, Ty)>) 
         .map(|d| (d.line, d.name.text.clone()))
         .collect();
     live_ins.retain(|l| !views.iter().any(|view| view.1 == l.0));
-    let at: Vec<usize> = views.iter().map(|view| view.0).collect();
+    let mut at: Vec<usize> = views.iter().map(|view| view.0).collect();
+    // a sample's proxy is taken from a view of the whole plane, declared just before it in the head: that line is bound
+    // again too
+    for &(line, _) in &views {
+        for name in head_names_in(pre, &head, line) {
+            let view = pre.decls.iter().find(|d| d.name.text == name);
+            if let Some(view) = view.filter(|d| is_slice_view(d) && !at.contains(&d.line)) {
+                at.push(view.line);
+            }
+        }
+    }
+    at.sort_unstable();
     bound_again(pre, step, &at)
 }
 
-/// Whether a declaration of the head is a view of the sample's own slice of a plane, bound from the sample index alone.
+/// Whether a declaration of the head is a view of the sample's own slice of a plane, or of the plane it is taken from, bound
+/// from the plane and the sample index alone.
 fn is_slice_view(d: &crate::body::frame::buffer::Decl) -> bool {
-    d.name.kind == NameKind::LeafView && d.cty.ends_with('&')
+    d.name.kind == NameKind::LeafView
 }
 
 /// Refuses a live value above the item limit that the step reads from the head by value: carrying it would copy it whole

@@ -7,6 +7,7 @@
 pub(crate) mod dispatch;
 pub mod frame;
 pub mod function;
+mod layout;
 mod linalg;
 pub(crate) use linalg::is_factorisation;
 pub(crate) mod loops;
@@ -57,6 +58,13 @@ fn walk_position(ctx: RxCtxPtr, walk: u32, h: u32) -> Result<usize, Refusal> {
         }
     })?;
     Ok(position as usize)
+}
+
+/// Whether the node `h` is the leaf of a held plane: the lookup plane the held plan reads by `table_read`.
+pub(crate) fn is_held_plane(ctx: RxCtxPtr, h: u32) -> Result<bool, Refusal> {
+    Ok(Class::of(ctx, h)? == Class::Leaf
+        && values::text_field(ctx, h, "kind")? == "table_read"
+        && values::text_field(ctx, h, "role")? == "lookup")
 }
 
 /// The type of a node, as the door's typed reader answers it.
@@ -193,6 +201,8 @@ pub struct Frame<'e> {
     pub absorbed: std::collections::HashSet<u32>,
     /// The sample proxies the text reads.
     pub proxies: Vec<Proxy>,
+    /// The held values bound in their planes, by the name the text reads each by.
+    pub(crate) held_slices: Vec<layout::HeldSlice>,
     /// The runtime-index stores of the body: their runs and the nodes the runs swallow.
     pub(crate) stores: stores::storeplan::Plan,
     /// The carried slots a loop without a break lets a store run write in place, by handle.
