@@ -52,26 +52,18 @@ struct Lu {
 };
 
 /**
- * @brief Factor `a` as `P A = L U` into `f`, in place: the factor is built where it
- *        lives, never returned or copied by value.
+ * @brief Factor the matrix `f.a` already holds as `P A = L U`, in place: `f.a` becomes the packed factors, the pivot rows and
+ *        the status are written to `f.ints`. The matrix is where the caller wrote it, so a producer of the matrix may fill
+ *        `f.a` itself and never make a copy of it.
  *
  * @tparam N  Dimension.
- * @param f   The factorisation, overwritten.
- * @param a   `N x N`, row-major.
+ * @param f   The factorisation: `f.a` holds `N x N`, row-major, on entry.
  */
-template<std::size_t N, class T, class FA, class FP, class A>
-    requires(detail::operand<A> && std::is_same_v<T, detail::value_t<A>>)
-AETHER_DEVICEHOST() void lu(Lu<T, N, FA, FP>& f, const A& a)
+template<std::size_t N, class T, class FA, class FP>
+AETHER_DEVICEHOST() void luInPlace(Lu<T, N, FA, FP>& f)
 {
     static_assert(detail::supported_v<T, N>, "aether::linalg: T must be float or double and 1 <= N <= 32");
     detail::infoAt(f) = 0;
-    AETHER_NO_UNROLL()
-    for (std::size_t i = 0; i < N; ++i) {
-        AETHER_NO_UNROLL()
-        for (std::size_t j = 0; j < N; ++j) {
-            detail::elemAt<N>(f.a, i, j) = detail::elemAt<N>(a, i, j);
-        }
-    }
     AETHER_NO_UNROLL()
     for (std::size_t j = 0; j < N; ++j) {
         AETHER_NO_UNROLL()
@@ -113,6 +105,28 @@ AETHER_DEVICEHOST() void lu(Lu<T, N, FA, FP>& f, const A& a)
             detail::infoAt(f) = static_cast<std::int32_t>(j + 1);
         }
     }
+}
+
+/**
+ * @brief Factor `a` as `P A = L U` into `f`, in place: the factor is built where it
+ *        lives, never returned or copied by value.
+ *
+ * @tparam N  Dimension.
+ * @param f   The factorisation, overwritten.
+ * @param a   `N x N`, row-major.
+ */
+template<std::size_t N, class T, class FA, class FP, class A>
+    requires(detail::operand<A> && std::is_same_v<T, detail::value_t<A>>)
+AETHER_DEVICEHOST() void lu(Lu<T, N, FA, FP>& f, const A& a)
+{
+    AETHER_NO_UNROLL()
+    for (std::size_t i = 0; i < N; ++i) {
+        AETHER_NO_UNROLL()
+        for (std::size_t j = 0; j < N; ++j) {
+            detail::elemAt<N>(f.a, i, j) = detail::elemAt<N>(a, i, j);
+        }
+    }
+    luInPlace<N>(f);
 }
 
 /**

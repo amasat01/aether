@@ -41,30 +41,24 @@ struct Cholesky {
 };
 
 /**
- * @brief Factor the symmetric part of `a` as `L L^T` into `f`, in place: the factor
- *        is built where it lives, never returned or copied by value.
+ * @brief Factor the symmetric part of the matrix `f.l` already holds as `L L^T`, in place: `f.l` becomes the lower factor
+ *        (upper part zero) and the status is written to `f.ints`. The matrix is where the caller wrote it, so a producer of
+ *        the matrix may fill `f.l` itself and never make a copy of it. Its symmetric part is `0.5 l[i][j] + 0.5 l[j][i]`,
+ *        both read before either is overwritten: column `j` writes its own lower entries only after reading them and the
+ *        upper entries they pair with, which only the final pass overwrites.
  *
  * @tparam N  Dimension.
- * @param f   The factorisation, overwritten.
- * @param a   `N x N`, row-major.
+ * @param f   The factorisation: `f.l` holds `N x N`, row-major, on entry.
  */
-template<std::size_t N, class T, class FL, class FI, class A>
-    requires(detail::operand<A> && std::is_same_v<T, detail::value_t<A>>)
-AETHER_DEVICEHOST() void cholesky(Cholesky<T, N, FL, FI>& f, const A& a)
+template<std::size_t N, class T, class FL, class FI>
+AETHER_DEVICEHOST() void choleskyInPlace(Cholesky<T, N, FL, FI>& f)
 {
     static_assert(detail::supported_v<T, N>, "aether::linalg: T must be float or double and 1 <= N <= 32");
     detail::infoAt(f) = 0;
     AETHER_NO_UNROLL()
-    for (std::size_t i = 0; i < N; ++i) {
-        AETHER_NO_UNROLL()
-        for (std::size_t j = 0; j < N; ++j) {
-            detail::elemAt<N>(f.l, i, j) = T(0);
-        }
-    }
-    AETHER_NO_UNROLL()
     for (std::size_t j = 0; j < N; ++j) {
         if (info(f) == 0) {
-            T d = detail::symAt<N>(a, j, j);
+            T d = detail::symAt<N>(f.l, j, j);
             AETHER_NO_UNROLL()
             for (std::size_t k = 0; k < j; ++k) {
                 d -= detail::elemAt<N>(f.l, j, k) * detail::elemAt<N>(f.l, j, k);
@@ -74,7 +68,7 @@ AETHER_DEVICEHOST() void cholesky(Cholesky<T, N, FL, FI>& f, const A& a)
                 detail::elemAt<N>(f.l, j, j) = ljj;
                 AETHER_NO_UNROLL()
                 for (std::size_t i = j + 1; i < N; ++i) {
-                    T s = detail::symAt<N>(a, i, j);
+                    T s = detail::symAt<N>(f.l, i, j);
                     AETHER_NO_UNROLL()
                     for (std::size_t k = 0; k < j; ++k) {
                         s -= detail::elemAt<N>(f.l, i, k) * detail::elemAt<N>(f.l, j, k);
@@ -86,6 +80,39 @@ AETHER_DEVICEHOST() void cholesky(Cholesky<T, N, FL, FI>& f, const A& a)
             }
         }
     }
+    // the upper part is zero, and so is every column from the failed one on
+    const std::size_t failed = info(f) == 0 ? N : static_cast<std::size_t>(info(f) - 1);
+    AETHER_NO_UNROLL()
+    for (std::size_t i = 0; i < N; ++i) {
+        AETHER_NO_UNROLL()
+        for (std::size_t j = 0; j < N; ++j) {
+            if (j > i || j >= failed) {
+                detail::elemAt<N>(f.l, i, j) = T(0);
+            }
+        }
+    }
+}
+
+/**
+ * @brief Factor the symmetric part of `a` as `L L^T` into `f`, in place: the factor
+ *        is built where it lives, never returned or copied by value.
+ *
+ * @tparam N  Dimension.
+ * @param f   The factorisation, overwritten.
+ * @param a   `N x N`, row-major.
+ */
+template<std::size_t N, class T, class FL, class FI, class A>
+    requires(detail::operand<A> && std::is_same_v<T, detail::value_t<A>>)
+AETHER_DEVICEHOST() void cholesky(Cholesky<T, N, FL, FI>& f, const A& a)
+{
+    AETHER_NO_UNROLL()
+    for (std::size_t i = 0; i < N; ++i) {
+        AETHER_NO_UNROLL()
+        for (std::size_t j = 0; j < N; ++j) {
+            detail::elemAt<N>(f.l, i, j) = detail::elemAt<N>(a, i, j);
+        }
+    }
+    choleskyInPlace<N>(f);
 }
 
 /**

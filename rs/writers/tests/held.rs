@@ -4708,6 +4708,19 @@ fn every_held_fixture() -> Vec<(String, Fixture)> {
     for (kind, n) in STEPPED_FACTORS {
         all.push((format!("{kind:?} stepping {n}"), factor_stepping(kind, n)));
     }
+    for store in BESIDES {
+        all.push((
+            format!("store {store:?} with a loop"),
+            stored_in_a_kernel_with_a_loop(store),
+        ));
+    }
+    for (kind, in_step) in SCALED_FACTORS {
+        let place = if in_step { "step" } else { "kernel" };
+        all.push((
+            format!("scaled {kind:?} in a {place}"),
+            scaled_factor(kind, 9, in_step),
+        ));
+    }
     all.push(("transposed held".into(), transposed_solve_stepping(9, true)));
     for (n, solve) in STEPPED_TABLES {
         all.push((
@@ -4716,6 +4729,27 @@ fn every_held_fixture() -> Vec<(String, Fixture)> {
         ));
     }
     all.push(("product solve 16".into(), product_solve_stepping(16)));
+    for (kind, n) in [
+        (Factor::Lu, 9),
+        (Factor::Lu, 16),
+        (Factor::Chol, 9),
+        (Factor::Chol, 16),
+    ] {
+        all.push((
+            format!("varying {kind:?} stepping {n}"),
+            varying_factor_stepping(kind, n),
+        ));
+    }
+    for n in CHOLESKY_DERIVATIVE_ORDERS {
+        all.push((
+            format!("cholesky reverse {n}"),
+            cholesky_derivative(n, true),
+        ));
+        all.push((
+            format!("cholesky forward {n}"),
+            cholesky_derivative(n, false),
+        ));
+    }
     all.push(("product solve 32".into(), product_solve_stepping(32)));
     for (rows, cols) in [(6, 4), (10, 8)] {
         all.push((
@@ -5180,6 +5214,328 @@ fn factor_stepping_of(kind: Factor, n: i64, operand: Operand) -> Fixture {
         });
     }
     f
+}
+
+/// A factorisation of the input scaled by `1 + t / 4`, made where it is read: in each step of the loop (`t` the step's own
+/// counter, `in_step`) or by a kernel with no loop (`t` is 1). Each step or the kernel then reads the factor: `x = solve(F, 1 x)`
+/// (lu, chol) or `x = w * (1 x)` (the eigenvalues); `until t >= 3` in a step.
+fn scaled_factor(kind: Factor, n: i64, in_step: bool) -> Fixture {
+    let (c, sq, line) = (kinds(), [n, n], [n]);
+    let a = square(c, "A", 0, n);
+    let (one, quarter) = (
+        make(c, "Const", "f64", &[], "(('literal', 1.0),)"),
+        make(c, "Const", "f64", &[], "(('literal', 0.25),)"),
+    );
+    // the plan holds the matrix of a factorisation that has no in-place entry in a plane of its own
+    let in_place = matches!(kind, Factor::Lu | Factor::Chol);
+    let make_operand = |t: u32| {
+        let scale = typed(c, "add", &[one, typed(c, "mul", &[quarter, t], "")], "");
+        let matrix = typed(c, "mul", &[scale, a], "");
+        if in_place {
+            matrix
+        } else {
+            held(c, matrix, "hd0", &sq)
+        }
+    };
+    let op = match kind {
+        Factor::Lu => "lu",
+        Factor::Chol => "chol",
+        Factor::CholFrom => "chol_from",
+        _ => "eigh",
+    };
+    let solved = |factor: u32, scaled: u32| match kind {
+        Factor::Lu => typed(c, "lu_solve", &[factor, scaled], ""),
+        Factor::Chol | Factor::CholFrom => typed(c, "cho_solve", &[factor, scaled], ""),
+        _ => typed(c, "mul", &[typed(c, "eigh_w", &[factor], ""), scaled], ""),
+    };
+    let mut slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::Mutable, "x", 1, &line),
+    ];
+    if !in_step {
+        let fields = "(('kind', 'prior_read'), ('role', 'mutable'), ('name', 'x'), ('quantity', None), ('wire_index', 1), ('sorted', False))";
+        let x = shaped(c, "Leaf", "f64", &line, &[], fields);
+        let factor = typed(c, op, &[make_operand(one)], "");
+        let value = solved(factor, typed(c, "mul", &[one, x], ""));
+        if !in_place {
+            slots.push(held_slot("hd0", 2, n * n));
+        }
+        return fixture(c, vec![assign(c, "x", value, &line)], "Float64", slots);
+    }
+    let value = steps_until_three(c, (n, None), |scaled, t| {
+        solved(typed(c, op, &[make_operand(t)], ""), scaled)
+    });
+    let fields = "(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', 'e'), ('quantity', None), ('wire_index', 2), ('sorted', False))";
+    let e = shaped(c, "Leaf", "f64", &[], &[], fields);
+    let half = make(c, "Const", "f64", &[], "(('literal', 0.5),)");
+    let past = make(
+        c,
+        "Op",
+        "bool",
+        &[e, half],
+        "(('kind', 'gt'), ('literal', None))",
+    );
+    let done = make(c, "Finish", "bool", &[past], "(('name', 'done'),)");
+    slots.extend([
+        slot(Role::PlaneIn, "e", Dtype::F64, 2),
+        slot(Role::Terminated, "done", Dtype::Bool, 3),
+        slot(Role::Lookup, "finished_count", Dtype::integer("uint64"), 4),
+    ]);
+    if !in_place {
+        slots.push(held_slot("hd0", 5, n * n));
+    }
+    let mut f = fixture(
+        c,
+        vec![assign(c, "x", value, &line), done],
+        "Float64",
+        slots,
+    );
+    f.unit.walk.as_mut().unwrap().finish = Some("done".into());
+    f
+}
+
+/// The matrix of sample `s` of `scaled_factor`: symmetric and diagonally dominant, diagonal alone for the eigenvalues, every
+/// entry a small integer.
+fn scaled_matrix(kind: Factor, n: usize, s: usize) -> Vec<f64> {
+    let mut a = vec![0.0; n * n];
+    for r in 0..n {
+        for c in 0..n {
+            a[r * n + c] = if r == c {
+                (2 * n + r + s) as f64
+            } else if matches!(kind, Factor::Eigh | Factor::EighValues)
+                || (matches!(kind, Factor::CholFrom) && c > r)
+            {
+                0.0
+            } else {
+                ((r + c) % 3) as f64
+            };
+        }
+    }
+    a
+}
+
+/// The values of `scaled_factor` over two samples: `steps` solves (or products by the eigenvalues) of `x`, the matrix scaled by
+/// `1 + t / 4` at step `t` .
+fn scaled_factor_values(kind: Factor, n: usize, in_step: bool) -> (Vec<f64>, Vec<f64>) {
+    let samples = 2;
+    let mut a = vec![0.0; n * n * samples];
+    let mut x0 = vec![0.0; n * samples];
+    for s in 0..samples {
+        let m = scaled_matrix(kind, n, s);
+        for (e, v) in m.iter().enumerate() {
+            a[e * samples + s] = *v;
+        }
+        for k in 0..n {
+            x0[k * samples + s] = (k + 1 + s) as f64;
+        }
+    }
+    let mut want = vec![0.0; n * samples];
+    for s in 0..samples {
+        let m = scaled_matrix(kind, n, s);
+        let mut x: Vec<f64> = (0..n).map(|k| x0[k * samples + s]).collect();
+        for t in if in_step { 0..3 } else { 1..2 } {
+            let scale = 1.0 + 0.25 * t as f64;
+            x = match kind {
+                Factor::Eigh | Factor::EighValues => {
+                    (0..n).map(|k| scale * m[k * n + k] * x[k]).collect()
+                }
+                Factor::CholFrom => {
+                    // `m` is the lower factor: solve `L L^T y = x`
+                    let l: Vec<f64> = m.iter().map(|v| scale * v).collect();
+                    let gram: Vec<f64> = (0..n * n)
+                        .map(|e| (0..n).map(|k| l[e / n * n + k] * l[e % n * n + k]).sum())
+                        .collect();
+                    dense_solve(gram, n, x)
+                }
+                _ => {
+                    let scaled: Vec<f64> = m.iter().map(|v| scale * v).collect();
+                    dense_solve(scaled, n, x)
+                }
+            };
+        }
+        for k in 0..n {
+            want[k * samples + s] = x[k];
+        }
+    }
+    (a.into_iter().chain(x0).collect(), want)
+}
+
+/// The factorisations of a scaled input, made in a step and in a kernel with no loop.
+const SCALED_FACTORS: [(Factor, bool); 8] = [
+    (Factor::Lu, true),
+    (Factor::Lu, false),
+    (Factor::Chol, true),
+    (Factor::Chol, false),
+    (Factor::CholFrom, true),
+    (Factor::CholFrom, false),
+    (Factor::EighValues, true),
+    (Factor::EighValues, false),
+];
+
+/// Oracle: the solves (or products by the eigenvalues) of `scaled_factor_values`, to a relative `1e-12`. The matrix is the
+/// factor's own storage, written by one rolled loop: no plane holds it, and the in-place entry factors it there.
+#[test]
+fn a_scaled_matrix_only_a_factorisation_reads_is_written_into_the_factor_and_gives_the_values_of_each_sample(
+) {
+    let (samples, n) = (2, 9usize);
+    for (kind, in_step) in SCALED_FACTORS {
+        let (inputs, want) = scaled_factor_values(kind, n, in_step);
+        let (a, x0) = inputs.split_at(n * n * samples);
+        let mut planes = vec![("A", false, a.to_vec()), ("x", false, x0.to_vec())];
+        if in_step {
+            planes.extend([
+                ("e", false, vec![0.0; samples]),
+                ("done", false, vec![0.0; samples]),
+                ("finished_count", true, vec![0.0; samples]),
+            ]);
+        }
+        let in_place = matches!(kind, Factor::Lu | Factor::Chol);
+        if !in_place {
+            planes.push(("hd0", true, vec![0.0; n * n * samples]));
+        }
+        let f = scaled_factor(kind, n as i64, in_step);
+        let name = format!("scaled_{kind:?}_{in_step}");
+        let got = run(&name, &f, &plane_driver(&planes, samples));
+        let got = &got[n * n * samples..(n * n + n) * samples];
+        for (k, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert!(
+                (g - w).abs() <= 1e-12 * w.abs().max(1.0),
+                "{kind:?} in_step {in_step}: entry {k} is {g}, want {w}"
+            );
+        }
+        for text in [
+            render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes()),
+            render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes()),
+        ] {
+            let text = text.unwrap_or_else(|why| panic!("{}", why.reason)).text;
+            let entry = match kind {
+                Factor::Lu => "aether::linalg::luInPlace<9>(",
+                Factor::Chol => "aether::linalg::choleskyInPlace<9>(",
+                Factor::CholFrom => "aether::linalg::choleskyFrom<9>(",
+                _ => "aether::linalg::eighValues<9>(",
+            };
+            assert!(text.contains(entry), "{kind:?} in_step {in_step}: {text}");
+            // an operand of a factorisation with no in-place entry is held in its plane, never written into the factor
+            assert_eq!(
+                text.contains("hawk_hd"),
+                !in_place,
+                "{kind:?} in_step {in_step}: {text}"
+            );
+        }
+    }
+}
+
+/// What a store of `2 A` into the plane `B` of a kernel with a loop is written beside.
+#[derive(Clone, Copy, Debug)]
+enum Beside {
+    /// Nothing else reads `B`: the plan writes it straight into the plane.
+    Alone,
+    /// Another sink reads the prior value of `B` (`y = 3 B`).
+    ReadByAnotherSink,
+    /// The expression reads the destination (`B = 2 B`): the plan holds it.
+    ReadsItsDestination,
+}
+
+const BESIDES: [Beside; 3] = [
+    Beside::Alone,
+    Beside::ReadByAnotherSink,
+    Beside::ReadsItsDestination,
+];
+
+/// `steps="auto"` doubling a mutable `x` of 9 each step until `t >= 3`, and a store of a matrix of 81 elements into the mutable
+/// plane `B` by a kernel that holds a loop, as `store` says.
+fn stored_in_a_kernel_with_a_loop(store: Beside) -> Fixture {
+    let (c, n) = (kinds(), 9i64);
+    let (sq, line) = ([n, n], [n]);
+    let two = make(c, "Const", "f64", &[], "(('literal', 2.0),)");
+    let three = make(c, "Const", "f64", &[], "(('literal', 3.0),)");
+    let leaf = |name: &str, index: i64| {
+        let fields = format!("(('kind', 'prior_read'), ('role', 'mutable'), ('name', '{name}'), ('quantity', None), ('wire_index', {index}), ('sorted', False))");
+        shaped(c, "Leaf", "f64", &sq, &[], &fields)
+    };
+    let a = square(c, "A", 0, n);
+    let value = steps_until_three(c, (n, None), |scaled, _| {
+        typed(c, "mul", &[two, scaled], "")
+    });
+    let mut slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::Mutable, "B", 1, &sq),
+        wide(Role::Mutable, "x", 2, &line),
+    ];
+    let b = match store {
+        Beside::ReadsItsDestination => {
+            let held_value = held(c, typed(c, "mul", &[two, leaf("B", 1)], ""), "hd0", &sq);
+            slots.push(held_slot("hd0", 3, n * n));
+            held_value
+        }
+        _ => typed(c, "mul", &[two, a], ""),
+    };
+    let mut sinks = vec![assign(c, "x", value, &line), assign(c, "B", b, &sq)];
+    if matches!(store, Beside::ReadByAnotherSink) {
+        slots.push(wide(Role::Mutable, "y", 3, &sq));
+        sinks.push(assign(
+            c,
+            "y",
+            typed(c, "mul", &[three, leaf("B", 1)], ""),
+            &sq,
+        ));
+    }
+    fixture(c, sinks, "Float64", slots)
+}
+
+/// Oracle: the matrix stored (and, beside it, `y`) over two samples, read back off the planes.
+#[test]
+fn a_store_in_a_kernel_with_a_loop_gives_the_values_of_each_sample_whatever_else_reads_its_plane() {
+    let (samples, n) = (2, 9usize);
+    for store in BESIDES {
+        let a: Vec<f64> = (0..n * n * samples).map(|e| (e % 7) as f64 + 1.0).collect();
+        let b0: Vec<f64> = (0..n * n * samples).map(|e| (e % 5) as f64 - 2.0).collect();
+        let x0: Vec<f64> = (0..n * samples).map(|e| (e % 3) as f64 + 1.0).collect();
+        let mut planes = vec![
+            ("A", false, a.clone()),
+            ("B", false, b0.clone()),
+            ("x", false, x0.clone()),
+        ];
+        match store {
+            Beside::ReadByAnotherSink => planes.push(("y", false, vec![0.0; n * n * samples])),
+            Beside::ReadsItsDestination => planes.push(("hd0", true, vec![0.0; n * n * samples])),
+            Beside::Alone => {}
+        }
+        let f = stored_in_a_kernel_with_a_loop(store);
+        let got = run(
+            &format!("store_{store:?}"),
+            &f,
+            &plane_driver(&planes, samples),
+        );
+        let matrix = n * n * samples;
+        let stored: Vec<f64> = match store {
+            Beside::ReadsItsDestination => b0.iter().map(|v| 2.0 * v).collect(),
+            _ => a.iter().map(|v| 2.0 * v).collect(),
+        };
+        assert_eq!(got[matrix..2 * matrix].to_vec(), stored, "{store:?}: B");
+        let kept: Vec<f64> = x0.iter().map(|v| 8.0 * v).collect();
+        assert_eq!(
+            got[2 * matrix..2 * matrix + n * samples].to_vec(),
+            kept,
+            "{store:?}: x"
+        );
+        if matches!(store, Beside::ReadByAnotherSink) {
+            let read: Vec<f64> = b0.iter().map(|v| 3.0 * v).collect();
+            assert_eq!(
+                got[2 * matrix + n * samples..3 * matrix + n * samples].to_vec(),
+                read,
+                "y reads the prior B"
+            );
+        }
+        let text = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+            .unwrap_or_else(|why| panic!("{}", why.reason))
+            .text;
+        assert_eq!(
+            text.contains("hawk_hd"),
+            matches!(store, Beside::ReadsItsDestination),
+            "{store:?}: {text}"
+        );
+    }
 }
 
 /// The factorisations a step reads in place and the orders they are read at: one past the order the thread keeps, and one more.
@@ -6787,4 +7143,136 @@ fn a_product_in_a_step_reads_the_item_its_body_made_where_it_lies() {
             "device {device}"
         );
     }
+}
+
+extern "C" {
+    fn rx_rule_vjp(
+        ctx: *mut rx_ctx,
+        table: *const std::ffi::c_char,
+        kind: *const std::ffi::c_char,
+        node: u32,
+        cot: u32,
+        buf: *mut u32,
+        cap: usize,
+        n: *mut usize,
+    ) -> i32;
+    fn rx_rule_jvp(
+        ctx: *mut rx_ctx,
+        table: *const std::ffi::c_char,
+        kind: *const std::ffi::c_char,
+        node: u32,
+        tangent_of: *const u32,
+        tangent: *const u32,
+        count: usize,
+        buf: *mut u32,
+        cap: usize,
+        n: *mut usize,
+    ) -> i32;
+}
+
+/// The nodes the library's derivative program of `kind` gives for `node`: with `cot`, the reverse's (operand, adjoint)
+/// pairs flattened; with `tangent`, the forward's one tangent, given the (operand, tangent) pairs.
+fn derivative(
+    c: RxCtxPtr,
+    kind: &str,
+    node: u32,
+    (cot, tangent): (Option<u32>, &[(u32, u32)]),
+) -> Vec<u32> {
+    let (table, kind) = (
+        std::ffi::CString::new("linalg").unwrap(),
+        std::ffi::CString::new(kind).unwrap(),
+    );
+    let (mut buf, mut n) = (vec![0u32; 16], 0usize);
+    let (of, by): (Vec<u32>, Vec<u32>) = tangent.iter().copied().unzip();
+    // SAFETY: `c` is a live context and every pointer is valid for the length given beside it.
+    let status = unsafe {
+        match cot {
+            Some(cot) => rx_rule_vjp(
+                c.raw(),
+                table.as_ptr(),
+                kind.as_ptr(),
+                node,
+                cot,
+                buf.as_mut_ptr(),
+                16,
+                &mut n,
+            ),
+            None => rx_rule_jvp(
+                c.raw(),
+                table.as_ptr(),
+                kind.as_ptr(),
+                node,
+                of.as_ptr(),
+                by.as_ptr(),
+                of.len(),
+                buf.as_mut_ptr(),
+                16,
+                &mut n,
+            ),
+        }
+    };
+    assert_eq!(status, 0, "{}", safe::last_error(c));
+    buf.truncate(n);
+    buf
+}
+
+/// `X` the derivative of `L = chol(A).L` over the input `A` of `n x n`, the input `G` of `n x n` its seed, as the front end
+/// derives it from the library's programs: with `reverse`, the adjoint of `A` for the adjoint `G` of `L`; else the tangent
+/// of `L` for the tangent `G` of `A`. The held plan of the door places what it holds.
+fn cholesky_derivative(n: i64, reverse: bool) -> Fixture {
+    let (c, sq) = (kinds(), [n, n]);
+    let (a, g) = (square(c, "A", 0, n), square(c, "G", 1, n));
+    let factor = typed(c, "chol", &[a], "");
+    let lower = typed(c, "chol_factor", &[factor], "");
+    let value = if reverse {
+        let to_factor = derivative(c, "chol_factor", lower, (Some(g), &[]));
+        let to_input = derivative(c, "chol", factor, (Some(to_factor[1]), &[]));
+        to_input[1]
+    } else {
+        let of_factor = derivative(c, "chol", factor, (None, &[(a, g)]))[0];
+        derivative(c, "chol_factor", lower, (None, &[(factor, of_factor)]))[0]
+    };
+    let mut slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::PlaneIn, "G", 1, &sq),
+        wide(Role::Mutable, "X", 2, &sq),
+    ];
+    let (made, planes) = door_plan(c, &[assign(c, "X", value, &sq)]);
+    for (name, size) in &planes {
+        slots.push(held_slot(name, slots.len() as i64, *size as i64));
+    }
+    fixture(c, made, "Float64", slots)
+}
+
+/// The orders of the Cholesky derivatives `every_held_fixture` builds and runs: below, at and past the thread's limit, and
+/// the largest a sample factors in its own thread.
+const CHOLESKY_DERIVATIVE_ORDERS: [i64; 5] = [5, 8, 9, 16, 24];
+
+/// `steps="auto"` over a matrix that varies with the step: `x = solve(lu((t + 1) A), 1 x)` (or `cho_solve` of `chol`) each step
+/// until `t >= 3`, over the input `A` of `n x n` and a mutable `x` of `n`; the held plan of the door places what it holds.
+fn varying_factor_stepping(kind: Factor, n: i64) -> Fixture {
+    let (c, sq, line) = (kinds(), [n, n], [n]);
+    let a = square(c, "A", 0, n);
+    let one = make(c, "Const", "f64", &[], "(('literal', 1.0),)");
+    let value = steps_until_three(c, (n, None), |scaled, t| {
+        let matrix = typed(c, "mul", &[a, typed(c, "add", &[t, one], "")], "");
+        match kind {
+            Factor::Lu => typed(c, "lu_solve", &[typed(c, "lu", &[matrix], ""), scaled], ""),
+            _ => typed(
+                c,
+                "cho_solve",
+                &[typed(c, "chol", &[matrix], ""), scaled],
+                "",
+            ),
+        }
+    });
+    let mut slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::Mutable, "x", 1, &line),
+    ];
+    let (made, planes) = door_plan(c, &[assign(c, "x", value, &line)]);
+    for (name, size) in &planes {
+        slots.push(held_slot(name, slots.len() as i64, *size as i64));
+    }
+    fixture(c, made, "Float64", slots)
 }

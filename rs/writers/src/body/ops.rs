@@ -961,8 +961,10 @@ pub(super) fn is_thread_item(f: &Frame, q: usize) -> bool {
 /// two, is the writer's own to place (`Lives::Thread`); a larger one is the plan's, asked of the door once.
 pub(super) fn lives(f: &Frame, p: usize) -> Result<Lives, Refusal> {
     let n = f.node(p);
-    // a value inside a loop body is no node of the sinks' graph: the writer's own rule places it
-    if n.rank() < 2 || n.numel() <= f.thread_elements_max || f.slot.contains_key(&n.h) {
+    // a loop's own carry or index is no node of the sinks' graph; every value its body computes is, and the plan places it
+    let loop_own =
+        f.slot.contains_key(&n.h) && matches!(n.class, Class::LoopCarry | Class::LoopIndex);
+    if n.rank() < 2 || n.numel() <= f.thread_elements_max || loop_own {
         return Ok(Lives::Thread);
     }
     if let Some(&found) = f.lives.borrow().get(&n.h) {
@@ -1002,7 +1004,19 @@ fn is_written_straight(f: &Frame, p: usize) -> Result<bool, Refusal> {
         _ => (false, false),
     };
     Ok(planned
-        && (team || linalg::held_leaf(f, p)?.is_some() || linalg::direct_target(f, p)?.is_some()))
+        && (team
+            || is_written_into_factor(f, p)?
+            || linalg::held_leaf(f, p)?.is_some()
+            || linalg::direct_target(f, p)?.is_some()))
+}
+
+/// The factorisation whose matrix storage the elementwise value at `p` is written into: the plan says STRAIGHT and the only
+/// reader is an `lu` or `cholesky` of it, which factors the matrix where its loop wrote it.
+pub(super) fn is_written_into_factor(f: &Frame, p: usize) -> Result<bool, Refusal> {
+    Ok(lives(f, p)? == Lives::Straight
+        && is_wide_elementwise(f, p)
+        && f.fanout(p) == 1
+        && matches!(f.users(p)[..], [(u, 0)] if matches!(f.node(u).kind, Some(OpKind::Lu | OpKind::Chol))))
 }
 
 /// Whether a value the thread keeps is written by element at all: a vector, a matrix past the thread's limit (a loop body's
@@ -1068,6 +1082,11 @@ pub(super) fn element_loop(f: &mut Frame, p: usize) -> Result<Option<Out>, Refus
     }
     if !is_written_straight(f, p)? {
         return Ok(None);
+    }
+    // the factorisation's own loop writes it into the factor's storage
+    if is_written_into_factor(f, p)? {
+        f.set_text(p, String::new());
+        return Ok(Some(Out::Bound));
     }
     // the team store's own loop writes it
     if is_stored_into_team(f, p) {

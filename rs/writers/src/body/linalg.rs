@@ -120,18 +120,14 @@ pub(super) fn is_wide_input(f: &Frame, p: usize) -> bool {
             .is_ok_and(|role| matches!(role.as_str(), "plane_in" | "lookup"))
 }
 
-/// The plane target a library result is written into directly: the own-column store of the only
-/// reader, when the kernel has
-/// no loop and never reads that plane's prior value. None when the result goes to a fresh local.
+/// The plane target a library result is written into directly: the own-column store of the only reader. A value the plan writes
+/// straight is settled by the plan; any other needs a kernel without a loop. None when the result goes to a fresh local.
 pub(super) fn direct_target(f: &Frame, p: usize) -> Result<Option<String>, Refusal> {
-    if f.fanout(p) != 1 || f.nodes().any(|n| n.class == Class::Loop) {
+    // a value the plan writes straight is settled against the loops of the kernel; the writer's own rule for a value the plan
+    // does not place keeps the kernel without a loop
+    let planned = super::ops::lives(f, p)? == crate::ir::analysis::Lives::Straight;
+    if f.fanout(p) != 1 || (!planned && f.nodes().any(|n| n.class == Class::Loop)) {
         return Ok(None);
-    }
-    let mut read_planes = vec![];
-    for n in f.nodes().filter(|n| n.class == Class::Leaf) {
-        if text_field(f.ctx(), n.h, "role")? == "mutable" {
-            read_planes.push(text_field(f.ctx(), n.h, "name")?)
-        }
     }
     let stated = crate::ir::analysis::companions(f.ctx(), f.walk())?;
     let mut companions = vec![];
@@ -151,7 +147,7 @@ pub(super) fn direct_target(f: &Frame, p: usize) -> Result<Option<String>, Refus
             continue;
         }
         let name = text_field(f.ctx(), sink.h, "name")?;
-        if read_planes.contains(&name) || companions.contains(&name) {
+        if companions.contains(&name) {
             return Ok(None);
         }
         return Ok(Some(format!(
@@ -470,12 +466,42 @@ fn factorisation(f: &mut Frame, p: usize, kind: OpKind) -> Result<Out, Refusal> 
         }
     };
     let matrix = f.opp(p)[0];
+    if super::ops::is_written_into_factor(f, matrix)? {
+        return factor_in_place(f, p, (&name, function, n));
+    }
     let held = library_operand(f, matrix, &f.text(matrix).clone())?;
     let mut args = vec![name.clone(), held];
     args.extend(work);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     f.emit(format!("{};", call(function, &[n], &args)));
     f.set_text(p, name);
+    Ok(Out::Bound)
+}
+
+/// A factorisation whose matrix the plan has written straight into its storage: the loop over the matrix's elements writes each
+/// one into the factor's own matrix, and the in-place entry factors it there, with no item, no plane and no copy.
+fn factor_in_place(
+    f: &mut Frame,
+    p: usize,
+    (name, function, n): (&str, &str, usize),
+) -> Result<Out, Refusal> {
+    let matrix = f.opp(p)[0];
+    let member = if function == "lu" { "a" } else { "l" };
+    let shape = f.node(matrix).ty.shape.clone();
+    let target = format!("{name}.{member}");
+    super::ops::emit_element_loop(f, &shape, true, |f, at| {
+        let slot = match super::layout::held_element(f, &target, at.flat()) {
+            Some(held) => held,
+            None => format!("{target}[{}]", at.flat()),
+        };
+        let element = super::ops::element_value(f, matrix, at)?;
+        Ok(format!("{slot} = {element};"))
+    })?;
+    f.emit(format!(
+        "{};",
+        call(&format!("{function}InPlace"), &[n], &[name])
+    ));
+    f.set_text(p, name.to_string());
     Ok(Out::Bound)
 }
 

@@ -628,6 +628,197 @@ TEST(LinalgCholesky, FromAnUnusableDiagonalFailsAtItsFirstBadColumn)
     }
 }
 
+// ------------------------------------------------- factoring a matrix in place
+
+namespace {
+
+/** @brief `lu` as it was before it factored in place: the operand copied into `a`, then the factorisation, written on plain
+ *         arrays. The reference every entry is compared with, bit for bit. */
+template<class T, std::size_t N>
+void referenceLu(const T* operand, T* a, std::int32_t* ints)
+{
+    ints[N] = 0;
+    for (std::size_t i = 0; i < N * N; ++i)
+        a[i] = operand[i];
+    for (std::size_t j = 0; j < N; ++j) {
+        for (std::size_t i = 0; i < N; ++i) {
+            const std::size_t m = i < j ? i : j;
+            T acc = T(0);
+            for (std::size_t k = 0; k < m; ++k)
+                acc += a[i * N + k] * a[k * N + j];
+            a[i * N + j] -= acc;
+        }
+        std::size_t p = j;
+        T big = aether::math::abs(a[j * N + j]);
+        for (std::size_t i = j + 1; i < N; ++i) {
+            const T m = aether::math::abs(a[i * N + j]);
+            if (m > big) {
+                big = m;
+                p = i;
+            }
+        }
+        ints[j] = static_cast<std::int32_t>(p);
+        if (a[p * N + j] != T(0)) {
+            if (p != j)
+                for (std::size_t c = 0; c < N; ++c) {
+                    const T t = a[j * N + c];
+                    a[j * N + c] = a[p * N + c];
+                    a[p * N + c] = t;
+                }
+            const T r = T(1) / a[j * N + j];
+            for (std::size_t i = j + 1; i < N; ++i)
+                a[i * N + j] *= r;
+        } else if (ints[N] == 0) {
+            ints[N] = static_cast<std::int32_t>(j + 1);
+        }
+    }
+}
+
+/** @brief `cholesky` as it was before it factored in place: the factor zeroed, then built from the symmetric part of the
+ *         operand, on plain arrays. */
+template<class T, std::size_t N>
+void referenceCholesky(const T* a, T* l, std::int32_t* info)
+{
+    *info = 0;
+    for (std::size_t i = 0; i < N * N; ++i)
+        l[i] = T(0);
+    const auto sym = [&](std::size_t i, std::size_t j) { return T(0.5) * a[i * N + j] + T(0.5) * a[j * N + i]; };
+    for (std::size_t j = 0; j < N; ++j) {
+        if (*info == 0) {
+            T d = sym(j, j);
+            for (std::size_t k = 0; k < j; ++k)
+                d -= l[j * N + k] * l[j * N + k];
+            if (d > T(0)) {
+                const T ljj = aether::math::sqrt(d);
+                l[j * N + j] = ljj;
+                for (std::size_t i = j + 1; i < N; ++i) {
+                    T s = sym(i, j);
+                    for (std::size_t k = 0; k < j; ++k)
+                        s -= l[i * N + k] * l[j * N + k];
+                    l[i * N + j] = s / ljj;
+                }
+            } else {
+                *info = static_cast<std::int32_t>(j + 1);
+            }
+        }
+    }
+}
+
+/** @brief The operands the in-place entries are compared on at order `N`. */
+template<class T, std::size_t N>
+std::vector<std::pair<const char*, std::vector<T>>> factoringOperands(Stream& rng)
+{
+    std::vector<std::pair<const char*, std::vector<T>>> all;
+    const auto general = [&] {
+        std::vector<T> a(N * N);
+        for (T& x : a)
+            x = static_cast<T>(rng.next());
+        return a;
+    };
+    all.emplace_back("general", general());
+    // symmetric positive definite, then not symmetric (the factor reads the symmetric part)
+    std::vector<T> spd = cast<T>(randomSpd(N, rng));
+    all.emplace_back("spd", spd);
+    std::vector<T> skew = spd;
+    for (std::size_t i = 0; i < N; ++i)
+        for (std::size_t j = 0; j < i; ++j)
+            skew[i * N + j] += static_cast<T>(0.37 * rng.next());
+    all.emplace_back("not symmetric", skew);
+    // a singular matrix: the last row repeats the first
+    std::vector<T> singular = general();
+    for (std::size_t j = 0; j < N; ++j)
+        singular[(N - 1) * N + j] = singular[j];
+    all.emplace_back("singular", singular);
+    // not positive definite: a strong diagonal with one entry negative, at the first, a middle and the last column
+    for (const std::size_t at : { std::size_t(0), N / 2, N - 1 }) {
+        std::vector<T> npd(N * N);
+        for (std::size_t i = 0; i < N; ++i)
+            for (std::size_t j = 0; j < N; ++j)
+                npd[i * N + j] = i == j ? static_cast<T>(4) : static_cast<T>(0.05 * rng.next());
+        npd[at * N + at] = static_cast<T>(-1);
+        all.emplace_back(at == 0 ? "failed at the first column" : at == N - 1 ? "failed at the last column" : "failed at a middle column", npd);
+    }
+    return all;
+}
+
+/** @brief Every output member of `lu` and `luInPlace` at order `N` equals the reference's, bit for bit, on every operand. */
+template<class T, std::size_t N>
+void expectLuEntriesAgree(Stream& rng)
+{
+    for (const auto& [label, a] : factoringOperands<T, N>(rng)) {
+        T want[N * N];
+        std::int32_t wantInts[N + 1];
+        referenceLu<T, N>(a.data(), want, wantInts);
+        const al::Lu<T, N> made = al::lu<N>(a.data());
+        al::Lu<T, N> placed;
+        std::memcpy(placed.a, a.data(), sizeof placed.a);
+        al::luInPlace<N>(placed);
+        EXPECT_EQ(std::memcmp(made.a, want, sizeof want), 0) << "lu, " << label << ", N = " << N;
+        EXPECT_EQ(std::memcmp(made.ints, wantInts, sizeof wantInts), 0) << "lu info, " << label << ", N = " << N;
+        EXPECT_EQ(std::memcmp(placed.a, want, sizeof want), 0) << "luInPlace, " << label << ", N = " << N;
+        EXPECT_EQ(std::memcmp(placed.ints, wantInts, sizeof wantInts), 0) << "luInPlace info, " << label << ", N = " << N;
+    }
+}
+
+/** @brief Every output member of `cholesky` and `choleskyInPlace` at order `N` equals the reference's, bit for bit. */
+template<class T, std::size_t N>
+void expectCholeskyEntriesAgree(Stream& rng)
+{
+    for (const auto& [label, a] : factoringOperands<T, N>(rng)) {
+        T want[N * N];
+        std::int32_t wantInfo;
+        referenceCholesky<T, N>(a.data(), want, &wantInfo);
+        const al::Cholesky<T, N> made = al::cholesky<N>(a.data());
+        al::Cholesky<T, N> placed;
+        std::memcpy(placed.l, a.data(), sizeof placed.l);
+        al::choleskyInPlace<N>(placed);
+        EXPECT_EQ(std::memcmp(made.l, want, sizeof want), 0) << "cholesky, " << label << ", N = " << N;
+        EXPECT_EQ(made.ints[0], wantInfo) << "cholesky info, " << label << ", N = " << N;
+        EXPECT_EQ(std::memcmp(placed.l, want, sizeof want), 0) << "choleskyInPlace, " << label << ", N = " << N;
+        EXPECT_EQ(placed.ints[0], wantInfo) << "choleskyInPlace info, " << label << ", N = " << N;
+    }
+}
+
+/** @brief `check<T, N>` at every order of the battery (the library factors up to 32). */
+template<class T, template<class, std::size_t> class Check>
+void atEveryOrder(Stream& rng)
+{
+    Check<T, 1>{}(rng);
+    Check<T, 2>{}(rng);
+    Check<T, 3>{}(rng);
+    Check<T, 5>{}(rng);
+    Check<T, 8>{}(rng);
+    Check<T, 9>{}(rng);
+    Check<T, 16>{}(rng);
+    Check<T, 32>{}(rng);
+}
+
+template<class T, std::size_t N>
+struct LuAgrees {
+    void operator()(Stream& rng) const { expectLuEntriesAgree<T, N>(rng); }
+};
+
+template<class T, std::size_t N>
+struct CholeskyAgrees {
+    void operator()(Stream& rng) const { expectCholeskyEntriesAgree<T, N>(rng); }
+};
+
+} // namespace
+
+TEST(LinalgLu, InPlaceAndCopyingEntriesGiveTheReferenceBitsAtEveryOrder)
+{
+    Stream rng(71);
+    atEveryOrder<float, LuAgrees>(rng);
+    atEveryOrder<double, LuAgrees>(rng);
+}
+
+TEST(LinalgCholesky, InPlaceAndCopyingEntriesGiveTheReferenceBitsAtEveryOrder)
+{
+    Stream rng(72);
+    atEveryOrder<float, CholeskyAgrees>(rng);
+    atEveryOrder<double, CholeskyAgrees>(rng);
+}
+
 // ---------------------------------------------------------------- triangular
 
 TEST(LinalgTriangular, SolvesAgainstTheFactorAndItsTranspose)
