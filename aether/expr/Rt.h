@@ -123,7 +123,7 @@ AETHER_DEVICEHOST() constexpr void matVec(Out&& out, const M& m, const V& v)
             acc = toWorkingValue(at(m, r, std::size_t{ 1 })) * toWorkingValue(at(v, std::size_t{ 1 }))
                 + toWorkingValue(at(m, r, std::size_t{ 0 })) * toWorkingValue(at(v, std::size_t{ 0 }));
         }
-        AETHER_NO_UNROLL()
+        // the k loop is left to the compiler: a device keeps fewer registers with it unrolled than with the row loop's copies
         for (std::size_t k = 2; k < K; ++k) {
             acc = toWorkingValue(at(m, r, k)) * toWorkingValue(at(v, k)) + acc;
         }
@@ -146,6 +146,8 @@ AETHER_DEVICEHOST() constexpr void matMat(Out&& out, const L& l, const R& r)
     constexpr std::size_t Cols = ext_t<R>::static_extent(1);
     AETHER_NO_UNROLL()
     for (std::size_t i = 0; i < Rows; ++i) {
+        // the inner marker keeps the product's accumulators from multiplying with an unrolled j loop; measured on a device, removing it
+        // is mixed (some products gain, some lose), so it stays
         AETHER_NO_UNROLL()
         for (std::size_t j = 0; j < Cols; ++j) {
             W acc = toWorkingValue(at(l, i, std::size_t{ 0 })) * toWorkingValue(at(r, std::size_t{ 0 }, j));
@@ -223,7 +225,6 @@ AETHER_DEVICEHOST() constexpr void store(Out&& out, const X& x)
         constexpr std::size_t C = detail::ext_t<X>::static_extent(1);
         AETHER_NO_UNROLL()
         for (std::size_t i = 0; i < R; ++i) {
-            AETHER_NO_UNROLL()
             for (std::size_t j = 0; j < C; ++j) {
                 at(out, i, j) = at(x, i, j);
             }

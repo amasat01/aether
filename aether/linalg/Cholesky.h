@@ -84,7 +84,6 @@ AETHER_DEVICEHOST() void choleskyInPlace(Cholesky<T, N, FL, FI>& f)
     const std::size_t failed = info(f) == 0 ? N : static_cast<std::size_t>(info(f) - 1);
     AETHER_NO_UNROLL()
     for (std::size_t i = 0; i < N; ++i) {
-        AETHER_NO_UNROLL()
         for (std::size_t j = 0; j < N; ++j) {
             if (j > i || j >= failed) {
                 detail::elemAt<N>(f.l, i, j) = T(0);
@@ -107,7 +106,6 @@ AETHER_DEVICEHOST() void cholesky(Cholesky<T, N, FL, FI>& f, const A& a)
 {
     AETHER_NO_UNROLL()
     for (std::size_t i = 0; i < N; ++i) {
-        AETHER_NO_UNROLL()
         for (std::size_t j = 0; j < N; ++j) {
             detail::elemAt<N>(f.l, i, j) = detail::elemAt<N>(a, i, j);
         }
@@ -159,7 +157,6 @@ AETHER_DEVICEHOST() void choleskyFrom(Cholesky<T, N, FL, FI>& f, const A& l)
     }
     AETHER_NO_UNROLL()
     for (std::size_t i = 0; i < N; ++i) {
-        AETHER_NO_UNROLL()
         for (std::size_t j = 0; j < N; ++j) {
             detail::elemAt<N>(f.l, i, j) = (info(f) == 0 && j <= i) ? detail::elemAt<N>(l, i, j) : T(0);
         }
@@ -179,7 +176,6 @@ AETHER_DEVICEHOST() void choleskyFactor(const Cholesky<T, N, FL, FI>& f, X&& out
 {
     AETHER_NO_UNROLL()
     for (std::size_t i = 0; i < N; ++i) {
-        AETHER_NO_UNROLL()
         for (std::size_t j = 0; j < N; ++j) {
             detail::elemAt<N>(out, i, j) = (info(f) == 0) ? detail::elemAt<N>(f.l, i, j) : T(0);
         }
@@ -204,7 +200,6 @@ AETHER_DEVICEHOST() void choSolve(const Cholesky<T, N, FL, FI>& f, const B& b, X
     } else {
         AETHER_NO_UNROLL()
         for (std::size_t c = 0; c < K; ++c) {
-            AETHER_NO_UNROLL()
             for (std::size_t i = 0; i < N; ++i) {
                 detail::elemAt<K>(x, i, c) = T(0);
             }

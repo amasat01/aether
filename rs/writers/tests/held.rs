@@ -3843,7 +3843,19 @@ fn fused_trips(c: RxCtxPtr, wire: i64) -> u32 {
 /// the fused body runs three trips of `x = lstsq(J, r)` (with `varies`, `lstsq((t + 1) J, r)` at the trip `t`), the single
 /// step once (with `varies`, `lstsq(J, r)` at `t = 0`). With `feedback`, each trip is `x = 0.5 lstsq(M, M (1 x))` over the
 /// mutable `x` itself, as a step that reads what it wrote, with `M` the trip's matrix (`J`, or `(t + 1) J` with `varies`). No sample finishes before its trips are done.
-fn lstsq_stepping(rows: i64, cols: i64, (varies, feedback): (bool, bool)) -> Fixture {
+fn lstsq_stepping(rows: i64, cols: i64, form: (bool, bool)) -> Fixture {
+    lstsq_unit(rows, cols, form, false)
+}
+
+/// The fed-back, varying unit as a user writes it: `jt = (t + 1) J` with `t` a mutable scalar, `x = 0.5 lstsq(jt, r + jt x)`,
+/// the step reading `x` and `t` themselves (a mutable plane and a mutable scalar read by a product over a held matrix).
+fn lstsq_as_written(rows: i64, cols: i64) -> Fixture {
+    lstsq_unit(rows, cols, (true, true), true)
+}
+
+/// `lstsq_stepping` and `lstsq_as_written`: with `written`, each trip and the single step solve for `r + M x` (the single
+/// step over `M = (t + 1) J` of the mutable scalar `t`, read raw) and the unit has the mutable `t` after the lookups.
+fn lstsq_unit(rows: i64, cols: i64, (varies, feedback): (bool, bool), written: bool) -> Fixture {
     let (c, line) = (kinds(), [cols]);
     let read = |name: &str, index: i64, shape: &[i64]| {
         let fields = format!("(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', '{name}'), ('quantity', None), ('wire_index', {index}), ('sorted', False))");
@@ -3864,12 +3876,13 @@ fn lstsq_stepping(rows: i64, cols: i64, (varies, feedback): (bool, bool)) -> Fix
             j
         };
         if feedback {
-            let solved = typed(
-                c,
-                "lstsq",
-                &[matrix, typed(c, "mv", &[matrix, scaled], "")],
-                "",
-            );
+            let product = typed(c, "mv", &[matrix, scaled], "");
+            let rhs = if written {
+                typed(c, "add", &[r, product], "")
+            } else {
+                product
+            };
+            let solved = typed(c, "lstsq", &[matrix, rhs], "");
             typed(c, "mul", &[half, solved], "")
         } else {
             typed(c, "lstsq", &[matrix, r], "")
@@ -3878,8 +3891,16 @@ fn lstsq_stepping(rows: i64, cols: i64, (varies, feedback): (bool, bool)) -> Fix
     let single = if feedback {
         let fields = "(('kind', 'prior_read'), ('role', 'mutable'), ('name', 'x'), ('quantity', None), ('wire_index', 2), ('sorted', False))";
         let x = shaped(c, "Leaf", "f64", &line, &[], fields);
-        let rhs = typed(c, "mv", &[j, typed(c, "mul", &[one, x], "")], "");
-        typed(c, "mul", &[half, typed(c, "lstsq", &[j, rhs], "")], "")
+        if written {
+            let fields = "(('kind', 'prior_read'), ('role', 'mutable'), ('name', 't'), ('quantity', None), ('wire_index', 7), ('sorted', False))";
+            let t = shaped(c, "Leaf", "f64", &[], &[], fields);
+            let m = typed(c, "mul", &[j, typed(c, "add", &[t, one], "")], "");
+            let rhs = typed(c, "add", &[r, typed(c, "mv", &[m, x], "")], "");
+            typed(c, "mul", &[half, typed(c, "lstsq", &[m, rhs], "")], "")
+        } else {
+            let rhs = typed(c, "mv", &[j, typed(c, "mul", &[one, x], "")], "");
+            typed(c, "mul", &[half, typed(c, "lstsq", &[j, rhs], "")], "")
+        }
     } else {
         typed(c, "lstsq", &[j, r], "")
     };
@@ -3902,7 +3923,7 @@ fn lstsq_stepping(rows: i64, cols: i64, (varies, feedback): (bool, bool)) -> Fix
         );
         make(c, "Finish", "bool", &[past], "(('name', 'done'),)")
     };
-    let slots = vec![
+    let mut slots = vec![
         wide(Role::PlaneIn, "J", 0, &[rows, cols]),
         wide(Role::PlaneIn, "r", 1, &[rows]),
         wide(Role::Mutable, "x", 2, &line),
@@ -3911,12 +3932,14 @@ fn lstsq_stepping(rows: i64, cols: i64, (varies, feedback): (bool, bool)) -> Fix
         slot(Role::Lookup, "finished_count", Dtype::integer("uint64"), 5),
         slot(Role::Lookup, "fused_steps", Dtype::integer("int32"), 6),
     ];
+    if written {
+        slots.push(slot(Role::Mutable, "t", Dtype::F64, 7));
+    }
     // the held plan of the door over the kernel's sinks and the single step's together, as the front end asks for it
     let kernel = vec![assign(c, "x", value, &line), finish(value)];
     let step = vec![assign(c, "x", single, &line), finish(single)];
     let (made, planes) = door_plan(c, &[kernel.as_slice(), step.as_slice()].concat());
     let (kernel, step) = made.split_at(kernel.len());
-    let mut slots = slots;
     for (name, size) in &planes {
         slots.push(held_slot(name, slots.len() as i64, *size as i64));
     }
@@ -3942,6 +3965,7 @@ fn lstsq_driver(
     planes: &[(&str, &[f64])],
     held: &[(String, usize)],
     (steps, word): (i32, i32),
+    time: bool,
 ) -> String {
     let mut text = String::from("\nint main() {\n");
     for (name, values) in planes {
@@ -3960,10 +3984,14 @@ fn lstsq_driver(
     text += &scalar("done", "bool", "false, false");
     text += &scalar("finished", "std::uint64_t", "0, 0");
     text += &scalar("fused", "std::int32_t", &format!("{word}, {word}"));
+    if time {
+        text += &scalar("t", "double", "0.0, 0.0");
+    }
+    let (time_handle, time_address) = if time { (", ht", ", &ht") } else { ("", "") };
     if device {
-        text += &format!("    for (unsigned s = 0; s < 2; ++s) {{\n        blockIdx.x = s; blockDim.x = 1; threadIdx.x = 0;\n        k_device(hJ, hr, hx, steps, hdone, hfinished, hfused{handles}, 0, 2, 2);\n    }}\n");
+        text += &format!("    for (unsigned s = 0; s < 2; ++s) {{\n        blockIdx.x = s; blockDim.x = 1; threadIdx.x = 0;\n        k_device(hJ, hr, hx, steps, hdone, hfinished, hfused{time_handle}{handles}, 0, 2, 2);\n    }}\n");
     } else {
-        text += &format!("    std::int32_t n = 2;\n    void* params[{}] = {{&hJ, &hr, &hx, &steps, &hdone, &hfinished, &hfused{addresses}, &n}};\n    k_host(params, 0, 2, 2);\n", 8 + held.len());
+        text += &format!("    std::int32_t n = 2;\n    void* params[{}] = {{&hJ, &hr, &hx, &steps, &hdone, &hfinished, &hfused{time_address}{addresses}, &n}};\n    k_host(params, 0, 2, 2);\n", 8 + held.len() + usize::from(time));
     }
     let size = planes[2].1.len();
     text + &format!("    for (int k = 0; k < {size}; ++k) std::printf(\"%.17g\\n\", x[k]);\n    return 0;\n}}\n")
@@ -4020,7 +4048,7 @@ fn a_least_squares_solve_in_a_stepping_kernel_gives_the_values_of_each_sample_on
                 let got = build_and_run(
                     "lstsq_stepping",
                     &host.text,
-                    &lstsq_driver(false, &planes, &held, (trips, word)),
+                    &lstsq_driver(false, &planes, &held, (trips, word), false),
                     &[],
                 );
                 assert_eq!(got, want, "host {label}");
@@ -4028,13 +4056,122 @@ fn a_least_squares_solve_in_a_stepping_kernel_gives_the_values_of_each_sample_on
                 let got = build_and_run(
                     "lstsq_stepping_device",
                     &text,
-                    &lstsq_driver(true, &planes, &held, (trips, word)),
+                    &lstsq_driver(true, &planes, &held, (trips, word), false),
                     &[],
                 );
                 assert_eq!(got, want, "device {label}");
             }
         }
     }
+}
+
+/// Oracle: `J` is the identity over zero rows, so the solve of `(t + 1) J` against `r + (t + 1) J x` is `x + r / (t + 1)` in
+/// its first `cols` entries and each trip keeps half of it: `x <- (x + r / (t + 1)) / 2` at the trips `t = 0, 1, 2`, and the
+/// single step is the first of them. Two samples, three trips, the bound `1e-12` of a value of the size of `r`.
+#[test]
+fn a_least_squares_solve_over_a_varying_matrix_of_a_state_gives_the_values_of_each_sample_on_both_paths(
+) {
+    let (rows, cols) = (10, 8);
+    let (m, n) = (rows as usize, cols as usize);
+    let j: Vec<f64> = (0..m * n * 2)
+        .map(|k| if (k / 2) / n == (k / 2) % n { 1.0 } else { 0.0 })
+        .collect();
+    let r: Vec<f64> = (0..m * 2)
+        .map(|k| 3.0 * ((k * 7 + 1) % 5) as f64 - 6.0)
+        .collect();
+    let x0: Vec<f64> = (0..n * 2).map(|k| 8.0 * (1 + k % 3) as f64).collect();
+    for (word, trips) in [(1, 3), (3, 3)] {
+        let want: Vec<f64> = (0..n * 2)
+            .map(|k| {
+                (0..if word == 1 { 1 } else { trips })
+                    .fold(x0[k], |x, t| 0.5 * (x + r[k] / f64::from(t + 1)))
+            })
+            .collect();
+        let f = lstsq_as_written(rows, cols);
+        let held: Vec<(String, usize)> = f
+            .unit
+            .walk
+            .iter()
+            .flat_map(|walk| &walk.slots)
+            .filter(|slot| slot.name.starts_with("hd"))
+            .map(|slot| (slot.name.clone(), slot.shape[0] as usize))
+            .collect();
+        let planes: [(&str, &[f64]); 3] = [("J", &j), ("r", &r), ("x", &x0)];
+        let host = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+            .unwrap_or_else(|why| panic!("host: {}", why.reason));
+        let device = render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes())
+            .unwrap_or_else(|why| panic!("device: {}", why.reason));
+        let close = |got: &[f64], side: &str| {
+            assert_eq!(got.len(), want.len(), "{side} word {word}");
+            for (g, w) in got.iter().zip(&want) {
+                assert!(
+                    (g - w).abs() <= 1e-12 * (1.0 + w.abs()),
+                    "{side} word {word}: {g} against {w}"
+                );
+            }
+        };
+        let got = build_and_run(
+            "lstsq_as_written",
+            &host.text,
+            &lstsq_driver(false, &planes, &held, (trips, word), true),
+            &[],
+        );
+        close(&got, "host");
+        let text = on_the_host(&device.text);
+        let got = build_and_run(
+            "lstsq_as_written_device",
+            &text,
+            &lstsq_driver(true, &planes, &held, (trips, word), true),
+            &[],
+        );
+        close(&got, "device");
+    }
+}
+
+/// The team stage of `qr_gram_solve(qr(J), J^T r)` over the 3 x 2 state `J` of the role `role` and the input `r` of 3: the stage
+/// copies `J` into the scratch plane `tm0_a` by element and its gram right side `J^T r` into `tm0_b`.
+fn qr_gram_stage_of(role: &str) -> Fixture {
+    let c = kinds();
+    let kind = if role == "mutable" {
+        "prior_read"
+    } else {
+        "vocab_read"
+    };
+    let fields = format!("(('kind', '{kind}'), ('role', '{role}'), ('name', 'J'), ('quantity', None), ('wire_index', 0), ('sorted', False))");
+    let j = shaped(c, "Leaf", "f64", &[3, 2], &[], &fields);
+    let r = plane_of(c, "r", 1, &[3]);
+    let gram = typed(c, "mv", &[typed(c, "transpose", &[j], ""), r], "");
+    let store = |name: &str, value: u32| {
+        let index = make(c, "SampleIndex", "i64", &[], "()");
+        make(
+            c,
+            "TeamStore",
+            "f64",
+            &[value, index],
+            &format!("(('name', '{name}'),)"),
+        )
+    };
+    let slots = vec![
+        wide(
+            if role == "mutable" {
+                Role::Mutable
+            } else {
+                Role::PlaneIn
+            },
+            "J",
+            0,
+            &[3, 2],
+        ),
+        wide(Role::PlaneIn, "r", 1, &[3]),
+        wide(Role::PlaneOut, "tm0_a", 2, &[6]),
+        wide(Role::PlaneOut, "tm0_b", 3, &[2]),
+    ];
+    fixture(
+        c,
+        vec![store("tm0_a", j), store("tm0_b", gram)],
+        "Float64",
+        slots,
+    )
 }
 
 /// The units that hold values, each named.
@@ -4068,6 +4205,10 @@ fn held_fixtures() -> Vec<(String, Fixture)> {
         (
             "least squares in a step 10 x 8 varying fed back",
             lstsq_stepping(10, 8, (true, true)),
+        ),
+        (
+            "least squares in a step 10 x 8 varying fed back as written",
+            lstsq_as_written(10, 8),
         ),
         ("where 10 x 8", where_by_components(10, 8)),
     ];
@@ -4691,6 +4832,10 @@ fn every_held_fixture() -> Vec<(String, Fixture)> {
         lstsq_stepping(10, 8, (false, true)),
     ));
     all.push(("component".into(), held_component(WIDE)));
+    // a team stage copying a plane's row it also reads whole as the sample's item
+    for (name, role) in [("an input", "plane_in"), ("a state", "mutable")] {
+        all.push((format!("qr stage of {name}"), qr_gram_stage_of(role)));
+    }
     for (name, unit) in [
         ("symmetrised outer", scratch_symmetrised()),
         ("scaled outer", scratch_scaled_outer()),
@@ -4719,6 +4864,12 @@ fn every_held_fixture() -> Vec<(String, Fixture)> {
     all.push(("small step".into(), stepping(4, true)));
     for (kind, n) in STEPPED_FACTORS {
         all.push((format!("{kind:?} stepping {n}"), factor_stepping(kind, n)));
+    }
+    for (read, n) in READS_OF_STORED {
+        all.push((
+            format!("read of a stored plane {read:?} {n}"),
+            read_of_stored(read, n),
+        ));
     }
     for store in BESIDES {
         all.push((
@@ -5547,6 +5698,129 @@ fn a_store_in_a_kernel_with_a_loop_gives_the_values_of_each_sample_whatever_else
             matches!(store, Beside::ReadsItsDestination),
             "{store:?}: {text}"
         );
+    }
+}
+
+/// Where a kernel reads a mutable plane `m` it also stores into, relative to the store.
+#[derive(Clone, Copy, Debug)]
+enum ReadOfStored {
+    /// `y = m[5]` then `m = 2 m`.
+    BeforeTheStore,
+    /// `m = 2 m` then `y = (2 m)[5]`: the read sees the stored value.
+    OfTheStoredValue,
+    /// `m = 2 m` listed first, then `y = m[5]` of the value the launch started with.
+    OfThePriorValueAfterTheStore,
+    /// `x` is stepped three times by `x = x + m` and `m = 2 m` follows the loop.
+    InALoopBody,
+}
+
+const READS_OF_STORED: [(ReadOfStored, usize); 7] = [
+    (ReadOfStored::BeforeTheStore, 128),
+    (ReadOfStored::BeforeTheStore, 512),
+    (ReadOfStored::OfTheStoredValue, 128),
+    (ReadOfStored::OfTheStoredValue, 512),
+    (ReadOfStored::OfThePriorValueAfterTheStore, 128),
+    (ReadOfStored::InALoopBody, 128),
+    (ReadOfStored::BeforeTheStore, 9),
+];
+
+/// A kernel over a mutable vector `m` of `n` elements (rank 1, so no plan places a value of it), a mutable scalar `y` and, for a
+/// loop body, a mutable vector `x`; the sinks as `read` says. `n` of 9 is a vector no more than the thread's limit.
+fn read_of_stored(read: ReadOfStored, n: usize) -> Fixture {
+    let (c, line) = (kinds(), [n as i64]);
+    let leaf = |name: &str, index: usize, role: &str| {
+        let fields = format!("(('kind', '{}'), ('role', '{role}'), ('name', '{name}'), ('quantity', None), ('wire_index', {index}), ('sorted', False))", if role == "mutable" { "prior_read" } else { "vocab_read" });
+        shaped(c, "Leaf", "f64", &line, &[], &fields)
+    };
+    let m = leaf("m", 0, "mutable");
+    let two = make(c, "Const", "f64", &[], "(('literal', 2.0),)");
+    let entry = |value: u32| {
+        make(
+            c,
+            "Op",
+            "f64",
+            &[value],
+            "(('kind', 'component'), ('literal', 5))",
+        )
+    };
+    let doubled = typed(c, "mul", &[m, two], "");
+    let mut slots = vec![
+        wide(Role::Mutable, "m", 0, &line),
+        slot(Role::Mutable, "y", Dtype::F64, 1),
+    ];
+    let sinks = match read {
+        ReadOfStored::BeforeTheStore => vec![
+            assign(c, "y", entry(m), &[]),
+            assign(c, "m", doubled, &line),
+        ],
+        ReadOfStored::OfTheStoredValue => vec![
+            assign(c, "m", doubled, &line),
+            assign(c, "y", entry(doubled), &[]),
+        ],
+        ReadOfStored::OfThePriorValueAfterTheStore => vec![
+            assign(c, "m", doubled, &line),
+            assign(c, "y", entry(m), &[]),
+        ],
+        ReadOfStored::InALoopBody => {
+            slots.push(wide(Role::Mutable, "x", 2, &line));
+            let x0 = {
+                let fields = "(('kind', 'prior_read'), ('role', 'mutable'), ('name', 'x'), ('quantity', None), ('wire_index', 2), ('sorted', False))";
+                shaped(c, "Leaf", "f64", &line, &[], fields)
+            };
+            let _ = x0;
+            let value = steps_until_three(c, (n as i64, None), |x, _| typed(c, "add", &[x, m], ""));
+            vec![assign(c, "x", value, &line), assign(c, "m", doubled, &line)]
+        }
+    };
+    let (made, planes) = door_plan(c, &sinks);
+    for (name, size) in &planes {
+        slots.push(held_slot(name, slots.len() as i64, *size as i64));
+    }
+    fixture(c, made, "Float64", slots)
+}
+
+/// Oracle: the plain evaluation over two samples, exact (small integers, doubling): `y` is `m[5]` of the start (`m[5]` doubled
+/// for the stored value), `m` is doubled, and a looped `x` has gained `m` three times.
+#[test]
+fn a_read_of_a_mutable_plane_a_store_into_it_orders_is_the_plain_evaluation_whatever_the_size() {
+    let samples = 2usize;
+    for (read, n) in READS_OF_STORED {
+        let m0: Vec<f64> = (0..n * samples).map(|e| (e % 7) as f64 + 1.0).collect();
+        let x0: Vec<f64> = (0..n * samples).map(|e| (e % 3) as f64).collect();
+        let mut planes = vec![("m", false, m0.clone()), ("y", false, vec![-1.0; samples])];
+        if matches!(read, ReadOfStored::InALoopBody) {
+            planes.push(("x", false, x0.clone()));
+        }
+        let f = read_of_stored(read, n);
+        let got = run(
+            &format!("read_of_stored_{read:?}_{n}"),
+            &f,
+            &plane_driver(&planes, samples),
+        );
+        let entry = |plane: &[f64], s: usize| plane[5 * samples + s];
+        let want_m: Vec<f64> = m0.iter().map(|e| 2.0 * e).collect();
+        let want_y: Vec<f64> = (0..samples)
+            .map(|s| match read {
+                ReadOfStored::OfTheStoredValue => 2.0 * entry(&m0, s),
+                _ => entry(&m0, s),
+            })
+            .collect();
+        assert_eq!(got[..n * samples].to_vec(), want_m, "{read:?} {n}: m");
+        if !matches!(read, ReadOfStored::InALoopBody) {
+            assert_eq!(
+                got[n * samples..(n + 1) * samples].to_vec(),
+                want_y,
+                "{read:?} {n}: y"
+            );
+        } else {
+            let at = (n + 1) * samples;
+            let want_x: Vec<f64> = (0..n * samples).map(|e| x0[e] + 3.0 * m0[e]).collect();
+            assert_eq!(
+                got[at..at + n * samples].to_vec(),
+                want_x,
+                "{read:?} {n}: x"
+            );
+        }
     }
 }
 

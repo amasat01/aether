@@ -121,13 +121,21 @@ pub(super) fn is_wide_input(f: &Frame, p: usize) -> bool {
 }
 
 /// The plane target a library result is written into directly: the own-column store of the only reader. A value the plan writes
-/// straight is settled by the plan; any other needs a kernel without a loop. None when the result goes to a fresh local.
+/// straight is settled by the plan; any other needs a kernel without a loop and a plane no node reads. None when the result goes to a fresh local.
 pub(super) fn direct_target(f: &Frame, p: usize) -> Result<Option<String>, Refusal> {
     // a value the plan writes straight is settled against the loops of the kernel; the writer's own rule for a value the plan
     // does not place keeps the kernel without a loop
     let planned = super::ops::lives(f, p)? == crate::ir::analysis::Lives::Straight;
     if f.fanout(p) != 1 || (!planned && f.nodes().any(|n| n.class == Class::Loop)) {
         return Ok(None);
+    }
+    // the plan settles the plane a value it writes straight is stored into; any other value is the writer's own to place, and it
+    // is never stored in place into a plane some node of the kernel reads
+    let mut read_planes = vec![];
+    for n in f.nodes().filter(|n| n.class == Class::Leaf) {
+        if text_field(f.ctx(), n.h, "role")? == "mutable" {
+            read_planes.push(text_field(f.ctx(), n.h, "name")?)
+        }
     }
     let stated = crate::ir::analysis::companions(f.ctx(), f.walk())?;
     let mut companions = vec![];
@@ -147,7 +155,7 @@ pub(super) fn direct_target(f: &Frame, p: usize) -> Result<Option<String>, Refus
             continue;
         }
         let name = text_field(f.ctx(), sink.h, "name")?;
-        if companions.contains(&name) {
+        if (!planned && read_planes.contains(&name)) || companions.contains(&name) {
             return Ok(None);
         }
         return Ok(Some(format!(
@@ -299,7 +307,7 @@ fn refuse_unplanned(f: &Frame, p: usize) -> Result<(), Refusal> {
 /// Whether an earlier declaration named `name` a materialised row or item (so a library can read it
 /// in place): a constant item, a constant read of a plane's item, or the item a library call fills, which no later line
 /// writes again.
-fn declared_as_item(f: &Frame, name: &str) -> bool {
+pub(super) fn declared_as_item(f: &Frame, name: &str) -> bool {
     let found = f.buf.decls.iter().find(|d| {
         d.name.text == name
             && (d.name.kind == NameKind::FreshItem
@@ -352,6 +360,11 @@ pub(super) fn operand(f: &mut Frame, source: usize, arg: &str) -> Result<String,
             text_field(f.ctx(), f.node(source).h, "role")?,
             text_field(f.ctx(), f.node(source).h, "name")?,
         );
+        // a leaf the line read ahead as the sample's item (a state the step reads once) is that item
+        if declared_as_item(f, arg) {
+            f.record_read(source);
+            return Ok(arg.to_string());
+        }
         if matches!(
             role.as_str(),
             "mutable" | "uniform" | "nsamples" | "lookup" | "wide_in"

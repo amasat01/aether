@@ -121,7 +121,6 @@ AETHER_DEVICEHOST() void lu(Lu<T, N, FA, FP>& f, const A& a)
 {
     AETHER_NO_UNROLL()
     for (std::size_t i = 0; i < N; ++i) {
-        AETHER_NO_UNROLL()
         for (std::size_t j = 0; j < N; ++j) {
             detail::elemAt<N>(f.a, i, j) = detail::elemAt<N>(a, i, j);
         }
@@ -243,7 +242,6 @@ AETHER_DEVICEHOST() void solveColumns(const Lu<T, N, FA, FP>& f, const B& b, X&&
     } else {
         AETHER_NO_UNROLL()
         for (std::size_t c = 0; c < K; ++c) {
-            AETHER_NO_UNROLL()
             for (std::size_t i = 0; i < N; ++i) {
                 elemAt<K>(x, i, c) = T(0);
             }

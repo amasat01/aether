@@ -73,8 +73,9 @@ fn refuse_stored(f: &Frame, plane: usize) -> Result<(), Refusal> {
 }
 
 /// How the operand of a store holds its elements, by what the value is, never by what its name looks like: a row of a plane
-/// is read through its proxy (`.at`), every other value reaches the store as an `aether::Item` (a library result, a held copy,
-/// an assembled vector or a team read), whose elements are `data()`.
+/// bound as its proxy is read through it (`.at`), every other value reaches the store as an `aether::Item` (a library result,
+/// a held copy, an assembled vector, a team read, or a plane's row the line read ahead as the sample's item), whose elements
+/// are `data()`.
 #[derive(Clone, Copy)]
 pub(super) enum Held {
     /// A row of a plane, read through its proxy.
@@ -121,7 +122,10 @@ pub fn store(f: &mut Frame, p: usize) -> Result<(), Refusal> {
         });
     }
     let held = linalg::operand(f, value_p, &value)?;
-    let how = if matches!(f.node(value_p).class, Class::Leaf | Class::At) {
+    // a leaf the line read ahead as the sample's item is an item, whose elements are `data()`; any other leaf is its proxy
+    let how = if matches!(f.node(value_p).class, Class::Leaf | Class::At)
+        && !linalg::declared_as_item(f, &held)
+    {
         Held::Proxy
     } else {
         Held::Item

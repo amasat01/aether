@@ -741,6 +741,14 @@ std::vector<std::pair<const char*, std::vector<T>>> factoringOperands(Stream& rn
     return all;
 }
 
+/** @brief Whether the reference below is compiled as the library is: a build that contracts multiply-adds rounds the library's
+ *         templates and this file's plain loops differently, so the entries are then compared with each other alone. */
+#ifdef AETHER_LINALG_TEST_CONTRACTED
+constexpr bool kReferenceSameArithmetic = false;
+#else
+constexpr bool kReferenceSameArithmetic = true;
+#endif
+
 /** @brief Every output member of `lu` and `luInPlace` at order `N` equals the reference's, bit for bit, on every operand. */
 template<class T, std::size_t N>
 void expectLuEntriesAgree(Stream& rng)
@@ -753,10 +761,12 @@ void expectLuEntriesAgree(Stream& rng)
         al::Lu<T, N> placed;
         std::memcpy(placed.a, a.data(), sizeof placed.a);
         al::luInPlace<N>(placed);
-        EXPECT_EQ(std::memcmp(made.a, want, sizeof want), 0) << "lu, " << label << ", N = " << N;
-        EXPECT_EQ(std::memcmp(made.ints, wantInts, sizeof wantInts), 0) << "lu info, " << label << ", N = " << N;
-        EXPECT_EQ(std::memcmp(placed.a, want, sizeof want), 0) << "luInPlace, " << label << ", N = " << N;
-        EXPECT_EQ(std::memcmp(placed.ints, wantInts, sizeof wantInts), 0) << "luInPlace info, " << label << ", N = " << N;
+        EXPECT_EQ(std::memcmp(placed.a, made.a, sizeof want), 0) << "luInPlace, " << label << ", N = " << N;
+        EXPECT_EQ(std::memcmp(placed.ints, made.ints, sizeof wantInts), 0) << "luInPlace info, " << label << ", N = " << N;
+        if (kReferenceSameArithmetic) {
+            EXPECT_EQ(std::memcmp(made.a, want, sizeof want), 0) << "lu, " << label << ", N = " << N;
+            EXPECT_EQ(std::memcmp(made.ints, wantInts, sizeof wantInts), 0) << "lu info, " << label << ", N = " << N;
+        }
     }
 }
 
@@ -772,10 +782,12 @@ void expectCholeskyEntriesAgree(Stream& rng)
         al::Cholesky<T, N> placed;
         std::memcpy(placed.l, a.data(), sizeof placed.l);
         al::choleskyInPlace<N>(placed);
-        EXPECT_EQ(std::memcmp(made.l, want, sizeof want), 0) << "cholesky, " << label << ", N = " << N;
-        EXPECT_EQ(made.ints[0], wantInfo) << "cholesky info, " << label << ", N = " << N;
-        EXPECT_EQ(std::memcmp(placed.l, want, sizeof want), 0) << "choleskyInPlace, " << label << ", N = " << N;
-        EXPECT_EQ(placed.ints[0], wantInfo) << "choleskyInPlace info, " << label << ", N = " << N;
+        EXPECT_EQ(std::memcmp(placed.l, made.l, sizeof want), 0) << "choleskyInPlace, " << label << ", N = " << N;
+        EXPECT_EQ(placed.ints[0], made.ints[0]) << "choleskyInPlace info, " << label << ", N = " << N;
+        if (kReferenceSameArithmetic) {
+            EXPECT_EQ(std::memcmp(made.l, want, sizeof want), 0) << "cholesky, " << label << ", N = " << N;
+            EXPECT_EQ(made.ints[0], wantInfo) << "cholesky info, " << label << ", N = " << N;
+        }
     }
 }
 

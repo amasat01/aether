@@ -107,6 +107,8 @@ AETHER_DEVICEHOST() void eighRun(Wp&& w, [[maybe_unused]] Vp&& v, std::int32_t& 
             bool rotated = false;
             AETHER_NO_UNROLL()
             for (std::size_t p = 0; p + 1 < N; ++p) {
+                // the inner marker keeps the rotation's registers from multiplying with an unrolled q loop; removing it measured 18 percent slower
+                // on one device row
                 AETHER_NO_UNROLL()
                 for (std::size_t q = p + 1; q < N; ++q) {
                     const T app = elemAt<N>(s, p, p);
