@@ -156,7 +156,12 @@ pub fn stmt(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     let tag = tag_of(f, p);
     let kname = selector(f, p, &tag)?;
     let k = f.opp(p).len() - 1;
-    let texts: Vec<String> = f.opp(p)[1..].iter().map(|&q| f.text(q).clone()).collect();
+    let mut texts = vec![];
+    let operands = f.opp(p)[1..].to_vec();
+    for q in operands {
+        let text = f.text(q).clone();
+        texts.push(f.held_operand(q, text));
+    }
     let mut expr = texts[k - 1].clone();
     for j in (0..k - 1).rev() {
         expr = if f.node(p).rank() == 0 {

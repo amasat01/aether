@@ -73,10 +73,7 @@ pub fn op(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
 
 /// The operands of an operator expression as it takes them: a proxy past the threshold (a wide input, or a loop slot that
 /// passes one on), which every other reader reads where it lies, is read here as the sample's item; a component read takes
-/// the proxy as it is, and a linear-algebra operation its operands as they are bound. An item an operand reads by value
-/// (that read, or a read of a plane at the sample or at another one kept inline) is first held in a local of its own: a
-/// node of the library keeps an item operand by reference, so a node over the temporary of the read would outlive it once
-/// the node is bound for a later line.
+/// the proxy as it is, and a linear-algebra operation its operands as they are bound. Each passes `Frame::held_operand`.
 fn item_operands(
     f: &mut Frame,
     p: usize,
@@ -94,20 +91,12 @@ fn item_operands(
                 "an operator expression ({kind}) over the held value {text}, which this target reads only by element or through a library call"
             )));
         }
-        let (text, by_value) = if f.is_lazy(q) && !is_thread_item(f, q) {
-            (format!("{text}.get()"), true)
-        } else {
-            let read = matches!(f.node(q).class, Class::Leaf | Class::At);
-            let is_name = text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-            (text, read && f.node(q).rank() > 0 && !is_name)
-        };
-        operands.push(if by_value {
-            let name = f.names.held_item();
-            f.declare_auto(name.clone(), &text);
-            name.text
+        let text = if f.is_lazy(q) && !is_thread_item(f, q) {
+            format!("{text}.get()")
         } else {
             text
-        });
+        };
+        operands.push(f.held_operand(q, text));
     }
     Ok(operands)
 }

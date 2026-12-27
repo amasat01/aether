@@ -228,7 +228,11 @@ pub fn select(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     }
     let (o1, o2) = (f.node(p).ops[1], f.node(p).ops[2]);
     let host = f.unit.build.blend && evaluates_freely(f, o1, o2)?;
-    let args: Vec<String> = f.opp(p).iter().map(|&q| f.text(q).clone()).collect();
+    let mut args = vec![];
+    for q in f.opp(p).to_vec() {
+        let text = f.text(q).clone();
+        args.push(f.held_operand(q, text));
+    }
     let (cond_rank, dtype, shape) = (
         f.node(f.opp(p)[0]).rank(),
         f.node(p).ty.dtype.clone(),

@@ -369,6 +369,23 @@ impl Frame<'_> {
         self.add_read(&name.text);
         name.text
     }
+
+    /// The text `text` of the operand at `q` as a node of the library takes it: the library keeps an operand that is an item
+    /// (or a view, or a constant) by reference, so an operand of rank >= 1 that is not a name (an item made by a read, a brace
+    /// list, a call, an expression) is held first in a local of its own, and a node bound for a later line keeps no
+    /// temporary. Every spelling of a node over operands passes its operands through here.
+    pub fn held_operand(&mut self, q: usize, text: String) -> String {
+        let is_name = text.split('.').all(|part| {
+            part.chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        if self.node(q).rank() == 0 || is_name {
+            return text;
+        }
+        self.hoist(text)
+    }
 }
 
 /// One position of the flat walk: rendered once (a part may be rendered ahead of its turn), then

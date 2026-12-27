@@ -285,8 +285,14 @@ fn a_matrix_of_at_most_the_fold_threshold_keeps_its_forms() {
     for text in written(&elementwise(2)) {
         assert_eq!(lines_with(&text, ".matDot(").len(), 1, "{text}");
         assert_eq!(lines_with(&text, "mut_E[i] = (").len(), 1, "{text}");
+        // the comparison is held in a local of its own, as every operand that is not a name, and the select reads it
         assert_eq!(
-            lines_with(&text, "aether::select(aether::cwiseLt(").len(),
+            lines_with(&text, " = aether::cwiseLt(mtx_A_i, mtx_B_i);").len(),
+            1,
+            "{text}"
+        );
+        assert_eq!(
+            lines_with(&text, "aether::select(hz1, mtx_A_i, mtx_B_i)").len(),
             1,
             "{text}"
         );
@@ -360,13 +366,7 @@ fn build_and_run(test: &str, text: &str, main: &str, extra: &[&str]) -> Vec<f64>
         .arg(format!("-I{eagle}"))
         // a finishing kernel's text includes the facts of the machine
         .arg(format!("-I{aether}/tests/facts/cpu"))
-        .args(extra)
-        // a sanitizer run, e.g. `-fsanitize=address -fsanitize-address-use-after-scope`
-        .args(
-            std::env::var("AETHER_HELD_CXXFLAGS")
-                .unwrap_or_default()
-                .split_whitespace(),
-        );
+        .args(extra);
     if let Ok(raptor) = std::env::var("RAPTOR_IR") {
         build.arg(format!("-I{raptor}/rs/core/include"));
     }
@@ -378,10 +378,13 @@ fn build_and_run(test: &str, text: &str, main: &str, extra: &[&str]) -> Vec<f64>
         text
     );
     let ran = std::process::Command::new(&exe).output().unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
+    if ran.status.success() {
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     assert!(
         ran.status.success(),
-        "{}",
+        "{test}: {}\n{}",
+        ran.status,
         String::from_utf8_lossy(&ran.stderr)
     );
     String::from_utf8(ran.stdout)
@@ -602,7 +605,7 @@ fn lookup_plane(name: &str, values: &[f64], int: bool) -> String {
 /// written.
 fn canary_kept(name: &str, count: usize, int: bool) -> String {
     format!(
-        "    for (int k = {count}; k < {}; ++k) if ({name}[k] != {}) return 3;\n",
+        "    for (int hawk_e = {count}; hawk_e < {}; ++hawk_e) if ({name}[hawk_e] != {}) return 3;\n",
         count + CANARY.0,
         entry(CANARY.1, int)
     )
@@ -648,7 +651,7 @@ fn printed(planes: &[(&str, bool, Vec<f64>)], ints: &[&str]) -> String {
     }
     for (name, _, values) in planes {
         text += &format!(
-            "    for (int k = 0; k < {}; ++k) std::printf(\"%.17g\\n\", static_cast<double>({name}[k]));\n",
+            "    for (int hawk_e = 0; hawk_e < {}; ++hawk_e) std::printf(\"%.17g\\n\", static_cast<double>({name}[hawk_e]));\n",
             values.len()
         );
     }
@@ -4445,7 +4448,7 @@ fn as_bool_planes(driver: &str, bools: &[&str]) -> String {
             });
             let canary = bools
                 .iter()
-                .any(|name| line.contains(&format!("if ({name}[k] != 4096.5)")));
+                .any(|name| line.contains(&format!("if ({name}[hawk_e] != 4096.5)")));
             if declared {
                 let name = line
                     .split("static double ")
@@ -4624,54 +4627,201 @@ fn every_held_fixture() -> Vec<(String, Fixture)> {
     for n in TRUTH_SELECTS {
         all.push((format!("truth select {n}"), truth_select_in_product(n)));
     }
+    for form in BY_VALUE {
+        all.push((format!("{form:?} operand"), by_value_operand(form)));
+    }
     all
 }
 
-/// The lines of `text` where a local of inferred type (an expression node the library keeps for later lines) takes as an
-/// operand an item read by value (`.get()` not read at once by a component call): the node would keep a reference to a
-/// temporary that dies at the end of the line. A value that is the read itself (`x[i].get()`) is the item, not a node.
-fn dangling_reads(text: &str) -> Vec<String> {
+/// The driver of a run of `f` over two samples by the host unit `k_host` (`device` false) or the device text's `k_device`,
+/// every slot in slot order: a uniform as its value (3), a scalar on the device and a lookup plane through a scalar handle
+/// followed by its canary, any other plane through its mirror; each entry small and positive.
+fn scope_driver(f: &Fixture, device: bool) -> String {
+    let mut slots = f.unit.walk.as_ref().expect("a walk").slots.clone();
+    slots.sort_by_key(|slot| slot.index);
+    let (mut text, mut params, mut planes, mut ints, mut bools) = (
+        String::from("\nint main() {\n"),
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+    );
+    for (k, slot) in slots.iter().enumerate() {
+        // the entry reads its arguments by their slot index: a gap would read past the arguments the driver passes
+        assert_eq!(
+            slot.index, k as i64,
+            "the slots of a driven fixture are consecutive from 0: slot {} is at {}, where {k} is due",
+            slot.name, slot.index
+        );
+        let name: &'static str = Box::leak(slot.name.clone().into_boxed_str());
+        let int = slot.dtype != Dtype::F64;
+        if slot.role == Role::Uniform {
+            let ctype = if int { "std::int32_t" } else { "double" };
+            text += &format!("    static {ctype} u{name} = 3;\n");
+            params.push(if device {
+                format!("u{name}")
+            } else {
+                format!("&u{name}")
+            });
+            continue;
+        }
+        let count = slot.shape.iter().product::<i64>() as usize * 2;
+        let values: Vec<f64> = (0..count)
+            .map(|e| ((e * 5 + k) % 4) as f64 * 0.25 + 0.5)
+            .collect();
+        let lookup = slot.role == Role::Lookup || (device && slot.shape.is_empty());
+        text += &if lookup {
+            lookup_plane(name, &values, int)
+        } else {
+            let entries: Vec<String> = values.iter().map(|v| format!("{v:?}")).collect();
+            format!("    static double {name}[{}] = {{{}}};\n    eagle::plugin::GRefMirror h{name}{{}};\n    h{name}.data_ = {name};\n    h{name}.samples_ = 2;\n    h{name}.compStride_ = 2;\n    h{name}.deviceType_ = 1;\n", values.len(), entries.join(", "))
+        };
+        params.push(if device {
+            format!("h{name}")
+        } else {
+            format!("&h{name}")
+        });
+        if slot.dtype == Dtype::Bool && slot.role == Role::Lookup {
+            bools.push(name);
+        } else if int {
+            ints.push(name);
+        }
+        planes.push((name, lookup, values));
+    }
+    text += &if device {
+        format!("    for (unsigned s = 0; s < 2; ++s) {{\n        blockIdx.x = s; blockDim.x = 1; threadIdx.x = 0;\n        k_device({}, 0, 2, 2);\n    }}\n", params.join(", "))
+    } else {
+        format!("    std::int32_t n = 2;\n    void* params[{}] = {{{}, &n}};\n    k_host(params, 0, 2, 2);\n", params.len() + 1, params.join(", "))
+    };
+    as_bool_planes(&(text + &printed(&planes, &ints)), &bools)
+}
+
+/// The lines of `text` where a local of inferred type (an expression the library keeps for later lines) takes as an operand
+/// an item made by value: a read (`.get()` not read at once by a component call), a brace list `aether::Item<..>{..}`, a
+/// constant `aether::constant<..>(..)` or a view's item `view_item<..>(..)`. A value that is that item and nothing more is
+/// the item, not an expression over it.
+fn by_value_operands(text: &str) -> Vec<String> {
+    const MADE: [&str; 3] = ["aether::Item<", "aether::constant<", "view_item<"];
+    // the end of the bracket group that opens first at or after `from`
+    let group_end = |v: &str, from: usize| {
+        let mut depth = 0;
+        for (k, ch) in v[from..].char_indices() {
+            match ch {
+                '(' | '{' | '<' | '[' => depth += 1,
+                ')' | '}' | '>' | ']' => {
+                    depth -= 1;
+                    if depth == 0 && matches!(ch, ')' | '}') {
+                        return from + k + 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        v.len()
+    };
     text.lines()
         .filter(|line| {
             let Some((head, value)) = line.split_once(" = ") else {
                 return false;
             };
-            let value = value.trim_end_matches(';');
-            let whole_read = value
-                .strip_suffix(".get()")
-                .is_some_and(|read| !read.contains(['(', ' ']));
-            head.trim_start()
+            if !head
+                .trim_start()
                 .trim_start_matches("const ")
                 .starts_with("auto ")
-                && !whole_read
+            {
+                return false;
+            }
+            let value = value.trim().trim_end_matches(';');
+            let reads = value
+                .match_indices(".get()")
+                .filter(|(at, _)| !value[at + 6..].starts_with('('))
+                .count();
+            let whole_read = reads == 1
                 && value
-                    .match_indices(".get()")
-                    .any(|(at, _)| !value[at + 6..].starts_with('('))
+                    .strip_suffix(".get()")
+                    .is_some_and(|read| !read.contains(['(', ' ']));
+            let made = MADE.iter().any(|m| {
+                value
+                    .match_indices(m)
+                    .any(|(at, _)| at != 0 || group_end(value, at) != value.len())
+            });
+            (reads > 0 && !whole_read) || made
         })
         .map(|line| line.trim().to_string())
         .collect()
 }
 
-/// Oracle: the library's nodes keep an item operand by reference. No host or device text of a fixture binds a node over an
-/// item read by value for a later line; the line that once read a dead copy of a least-squares input is the check's own case.
+/// Oracle: the compiler's use-after-scope check. The host text of every held fixture, and its device text built for this
+/// machine by `DEVICE_ON_THE_HOST`, runs over two samples with the check on: a node that keeps a temporary past its line
+/// stops the run. A device text with inline assembly (the lane id of a persistent step) has no build on this machine: the
+/// scan `by_value_operands` stands for the run there, and every such text is named. A text a writer refuses fails the row.
 #[test]
-fn no_text_binds_an_expression_over_an_item_read_by_value() {
+fn every_held_fixture_runs_clean_under_the_use_after_scope_check() {
+    // unoptimised, so that every temporary keeps a slot of its own the check can mark dead at the end of its line
+    let sanitisers = [
+        "-O0",
+        "-g",
+        "-fsanitize=address",
+        "-fsanitize-address-use-after-scope",
+    ];
+    let (mut runs, mut scanned) = (vec![], vec![]);
     assert_eq!(
-        dangling_reads("        const auto t1 = mtx_J_i.get().transpose();\n        const auto mtx_J_i = mtx_J[i].get();"),
-        ["const auto t1 = mtx_J_i.get().transpose();"]
+        by_value_operands("const auto t1 = mtx_J_i.get().transpose();\nconst auto t4 = aether::outer(aether::Item<Real, 4>{hz0.v[0], hz0.v[1], hz0.v[2], hz0.v[3]}, vin_d_i);\nconst auto t5 = aether::Item<Real, 4>{a, b, c, d};\nconst auto mtx_J_i = mtx_J[i].get();"),
+        [
+            "const auto t1 = mtx_J_i.get().transpose();",
+            "const auto t4 = aether::outer(aether::Item<Real, 4>{hz0.v[0], hz0.v[1], hz0.v[2], hz0.v[3]}, vin_d_i);"
+        ]
     );
-    let mut found = vec![];
     for (name, f) in every_held_fixture() {
-        for (writer, text) in ["host", "device"].into_iter().zip(texts(&f)) {
-            let Ok(text) = text else { continue };
-            found.extend(
-                dangling_reads(&text)
-                    .into_iter()
-                    .map(|line| format!("{name} ({writer}): {line}")),
-            );
+        let [host, device] =
+            texts(&f).map(|text| text.unwrap_or_else(|why| panic!("{name}: {}", why.reason)));
+        let test = format!("scope_{}", name.replace(' ', "_"));
+        // the device's own attribute is the host's word that the host's library headers test for: dropped, not defined
+        let device = format!(
+            "{DEVICE_ON_THE_HOST}{}",
+            device.replace("__noinline__ ", "")
+        );
+        runs.push((test.clone(), host, scope_driver(&f, false)));
+        if device.contains("asm volatile") {
+            let found = by_value_operands(&device);
+            assert!(found.is_empty(), "{name} (device): {found:?}");
+            scanned.push(name);
+        } else {
+            runs.push((format!("{test}_device"), device, scope_driver(&f, true)));
         }
     }
-    assert!(found.is_empty(), "{}", found.join("\n"));
+    // the device texts no run covers here, which a device run under its own checker must
+    assert_eq!(
+        scanned,
+        [
+            "scaled square stepping",
+            "least squares in a step 10 x 8",
+            "least squares in a step 3 x 2",
+            "least squares in a step 6 x 4"
+        ],
+        "the device texts only scanned"
+    );
+    let width = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let mut failed = vec![];
+    for chunk in runs.chunks(width) {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = chunk
+                .iter()
+                .map(|(test, text, main)| {
+                    (
+                        test,
+                        scope.spawn(|| build_and_run(test, text, main, &sanitisers)),
+                    )
+                })
+                .collect();
+            for (test, handle) in handles {
+                if handle.join().is_err() {
+                    failed.push(test.clone());
+                }
+            }
+        });
+    }
+    assert!(failed.is_empty(), "{failed:?}");
 }
 
 /// Oracle: the host compiler. Every device text of a unit that holds a value builds on this machine through
@@ -5406,6 +5556,94 @@ fn a_select_inside_an_expression_takes_its_truth_table_whole_and_gives_the_value
             assert_eq!(got[2 * n * n * samples..].to_vec(), want, "n = {n}");
         }
     }
+}
+
+/// A value an operand reads by value under an expression three stores read, so the writer binds the expression for later
+/// lines: `outer(w, d)` with `w` a ray's four values, a vector of four reads or a splat, and `select(s > 0, L, B)` with `L`
+/// a lookup leaf of `3 x 3`.
+#[derive(Debug, Clone, Copy)]
+enum ByValue {
+    Ray,
+    Vec,
+    Splat,
+    LookupSelect,
+}
+
+const BY_VALUE: [ByValue; 4] = [
+    ByValue::Ray,
+    ByValue::Vec,
+    ByValue::Splat,
+    ByValue::LookupSelect,
+];
+
+/// The fixture of `form`, its slots consecutive: `o`, `d`, `s`, then `L` and `B` for the select, then the stores `X`, `Y`,
+/// `Z`; built at the fold threshold of 16, so that each value stays one expression.
+fn by_value_operand(form: ByValue) -> Fixture {
+    let c = kinds();
+    let read = |role: &str, name: &str, index: i64, shape: &[i64]| {
+        let fields = format!("(('kind', 'vocab_read'), ('role', '{role}'), ('name', '{name}'), ('quantity', None), ('wire_index', {index}), ('sorted', False))");
+        shaped(c, "Leaf", "f64", shape, &[], &fields)
+    };
+    let (o, d, s) = (
+        read("plane_in", "o", 0, &[3]),
+        read("plane_in", "d", 1, &[3]),
+        read("plane_in", "s", 2, &[]),
+    );
+    let (value, shape): (u32, Vec<i64>) = match form {
+        ByValue::Ray => (
+            typed(
+                c,
+                "outer",
+                &[typed(c, "ray_sphere", &[o, d, o, s, s], ""), d],
+                "",
+            ),
+            vec![4, 3],
+        ),
+        ByValue::Vec => (
+            typed(c, "outer", &[typed(c, "vec", &[s, s, s, s], ""), d], ""),
+            vec![4, 3],
+        ),
+        ByValue::Splat => {
+            let splat = shaped(
+                c,
+                "Op",
+                "f64",
+                &[4],
+                &[s],
+                "(('kind', 'splat'), ('literal', (4,)))",
+            );
+            (typed(c, "outer", &[splat, d], ""), vec![4, 3])
+        }
+        ByValue::LookupSelect => {
+            let (lut, b) = (
+                read("lookup", "L", 3, &[3, 3]),
+                read("plane_in", "B", 4, &[3, 3]),
+            );
+            let zero = make(c, "Const", "f64", &[], "(('literal', 0.0),)");
+            let cond = typed(c, "gt", &[s, zero], "");
+            (
+                shaped(c, "Select", "f64", &[3, 3], &[cond, lut, b], "()"),
+                vec![3, 3],
+            )
+        }
+    };
+    let mut slots = vec![
+        wide(Role::PlaneIn, "o", 0, &[3]),
+        wide(Role::PlaneIn, "d", 1, &[3]),
+        slot(Role::PlaneIn, "s", Dtype::F64, 2),
+    ];
+    if let ByValue::LookupSelect = form {
+        slots.push(wide(Role::Lookup, "L", 3, &[3, 3]));
+        slots.push(wide(Role::PlaneIn, "B", 4, &[3, 3]));
+    }
+    let mut sinks = vec![];
+    for name in ["X", "Y", "Z"] {
+        slots.push(wide(Role::Mutable, name, slots.len() as i64, &shape));
+        sinks.push(assign(c, name, value, &shape));
+    }
+    let mut f = fixture(c, sinks, "Float64", slots);
+    f.unit.build.form.rolled_fold_min = 16;
+    f
 }
 
 /// A least-squares solve past the largest size one sample factors in its own thread, in a step, is refused by its size and
