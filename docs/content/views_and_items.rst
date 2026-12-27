@@ -51,7 +51,8 @@ expression to ``v[i]`` writes the sample back.
 A large value does not fit in registers: an ``Item<double,128,128>`` of its own
 takes 128 KB of the stack of every thread. When its elements already lie in
 memory, contiguous and row-major, ``aether::itemAt<ItemT>(pointer)`` reads them
-there. It copies nothing and returns a ``const ItemT&``.
+there. It copies nothing and returns a ``const ItemT&``; given a pointer to
+writable memory it returns an ``ItemT&``, and a write through it lands there.
 
 A check you can run
 -------------------

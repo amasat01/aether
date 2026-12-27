@@ -243,6 +243,12 @@ fn emit_plain_trip(
     let (elems, names, nexts, flag, planed) = (&head.elems, &t.names, &t.nexts, &t.flag, &t.planed);
     render_scope(f, head, base, fan, None, &[])?;
     for j in 0..names.len() {
+        if planed[j] && crate::body::loops::is_held(f, edge.inits[j])? {
+            // the next value lies in the other plane of the held slot: copied into the carry's own at the end of the trip
+            let next = f.arg(edge.nexts[j])?;
+            crate::body::loops::copy_into(f, &names[j], &next, edge.nexts[j])?;
+            continue;
+        }
         if planed[j] {
             if f.arg(edge.nexts[j])? != names[j] {
                 return Err(nib("a carried slot in a plane that is not stored in place"));

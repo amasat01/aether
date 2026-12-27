@@ -116,6 +116,8 @@ fn warp_kernel(widths: &[i64], tile_bytes: Option<i64>) -> (Warp, u32) {
             WARP,
             64,
             64,
+            // the fold threshold of every backend's build
+            16,
             1,
             sliced.as_mut_ptr(),
             sliced.len(),

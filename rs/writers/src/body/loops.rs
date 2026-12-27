@@ -356,7 +356,8 @@ pub(crate) fn render_scope(
         }
         let named = f.naming(s, ScopeKind::Loop, None, sf[s - base])?;
         match node_out(f, s)? {
-            Out::Value(text, _) if named => {
+            // an item in a plane (a held slice, a held carry written in place) is read where it lies, never named again
+            Out::Value(text, _) if named && !super::linalg::lies_in_plane(f, &text)? => {
                 let name = f.names.body_temp();
                 let ty = f.node(s).ty.clone();
                 let held = sf[s - base] >= 2 && !f.leaf_valued(s)?;
@@ -510,7 +511,8 @@ fn emit_loop(f: &mut Frame, lp: u32) -> Result<(), Refusal> {
     let mut head = read_head(f, lp)?;
     let mut planed = vec![];
     for (j, &init) in head.inits.iter().enumerate() {
-        let in_plane = f.placed && (is_resident(f.ctx(), init)? || is_scratch(f.ctx(), init)?);
+        let in_plane = f.placed && (is_resident(f.ctx(), init)? || is_scratch(f.ctx(), init)?)
+            || is_held(f, init)?;
         if in_plane {
             head.names[j] = f.arg(init)?;
         }
@@ -780,6 +782,12 @@ fn emit_results(f: &mut Frame, head: &LoopHead, locals: &LoopLocals) -> Result<(
         let next = f.names.next(pos, j);
         let r = next.text.clone();
         let value = f.arg(head.nexts[j])?;
+        if locals.planed[j] && is_held(f, head.inits[j])? {
+            // the next value lies in the other plane of the slot: it is copied into the carry's own at the end of the trip
+            copy_into(f, &head.names[j], &value, head.nexts[j])?;
+            results.push(None);
+            continue;
+        }
         if locals.planed[j] {
             // the pass admits only chains stored in place: the next value is the proxy itself
             if value != head.names[j] {
@@ -808,5 +816,35 @@ fn emit_results(f: &mut Frame, head: &LoopHead, locals: &LoopLocals) -> Result<(
     if head.form == "tail" {
         f.emit(format!("if ({}) break;", f.names.exit_flag(pos).text))
     }
+    Ok(())
+}
+
+/// Whether a loop's init (by handle) is placed in a held plane: the held plan keeps the carry there across trips.
+pub(crate) fn is_held(f: &Frame, init: u32) -> Result<bool, Refusal> {
+    match f.at(init) {
+        Ok(p) => Ok(super::linalg::held_plane_of(f, p)?.is_some()),
+        Err(_) => Ok(false),
+    }
+}
+
+/// The next value `next` (the node `h`) of a held carry copied into the carry `carry` by one rolled loop over its elements.
+pub(crate) fn copy_into(f: &mut Frame, carry: &str, next: &str, h: u32) -> Result<(), Refusal> {
+    if next == carry {
+        return Ok(());
+    }
+    if !super::linalg::is_fresh(f, next) {
+        return Err(nib(
+            "a held carry whose next value is not an item in a plane",
+        ));
+    }
+    let count: i64 = crate::body::ty_of(f.ctx(), h)?
+        .shape
+        .iter()
+        .product::<usize>() as i64;
+    f.emit_bare("AETHER_NO_UNROLL()".into());
+    f.emit(format!(
+        "for ({} hawk_lk = 0; hawk_lk < {count}; ++hawk_lk) {carry}.data()[hawk_lk] = {next}.data()[hawk_lk];",
+        spell::counter_type()
+    ));
     Ok(())
 }

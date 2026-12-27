@@ -5,6 +5,7 @@
 //! a whole tile of samples side by side.
 use super::cut::{Carry, CutLoop};
 pub use super::model::{SampleFree, SampleSplit};
+use crate::body::frame::namer::NameKind;
 use crate::body::frame::needs::Needs;
 use crate::body::loops::{body_fanout, int, read_head, render_scope, LoopHead};
 use crate::body::Buffer;
@@ -14,7 +15,7 @@ use crate::ir::analysis::{loops_flat, speculative_step};
 use crate::ir::refused;
 use crate::kind::OpKind;
 use crate::spell::ident;
-use aether_contract::refuse::Refusal;
+use aether_contract::refuse::{fault, nib, Refusal};
 use raptor_door::safe;
 use raptor_door::safe::RxCtxPtr;
 use std::collections::BTreeSet;
@@ -295,6 +296,132 @@ fn live_values(
     Ok(Some(live_ins))
 }
 
+/// The step with the views of held slices it reads bound again at its start, and those views taken out of the live values: a
+/// view is a reference into the sample's own slice, bound from the sample index wherever the step runs, never copied.
+fn rebound_views(pre: &Buffer, step: &Buffer, live_ins: &mut Vec<(String, Ty)>) -> Buffer {
+    let views: Vec<(usize, String)> = pre
+        .decls
+        .iter()
+        .filter(|d| is_slice_view(d) && live_ins.iter().any(|l| l.0 == d.name.text))
+        .map(|d| (d.line, d.name.text.clone()))
+        .collect();
+    live_ins.retain(|l| !views.iter().any(|view| view.1 == l.0));
+    let at: Vec<usize> = views.iter().map(|view| view.0).collect();
+    bound_again(pre, step, &at)
+}
+
+/// Whether a declaration of the head is a view of the sample's own slice of a plane, bound from the sample index alone.
+fn is_slice_view(d: &crate::body::frame::buffer::Decl) -> bool {
+    d.name.kind == NameKind::LeafView && d.cty.ends_with('&')
+}
+
+/// The step with each factorisation it reads made again at its start from its operand, and those factorisations taken out of
+/// the live values: a factorisation is its work struct in the thread, never copied into a lane. Its operand is reached in the
+/// step as a view bound again, a live value, or a value carried as one when it is at most `rolled_fold_min`
+/// elements; any other operand is refused, as carrying it would copy it into the lane.
+fn rebound_factors(
+    f: &Frame,
+    lp: u32,
+    carry_count: usize,
+    (pre, step): (&Buffer, Buffer),
+    live_ins: &mut Vec<(String, Ty)>,
+) -> Result<Buffer, Refusal> {
+    let head = pre.declared_all();
+    let mut at: BTreeSet<usize> = BTreeSet::new();
+    for &free in safe::operands(f.ctx(), lp)
+        .map_err(refused)?
+        .iter()
+        .skip(carry_count)
+    {
+        let name = f.arg(free)?;
+        let factor = Class::of(f.ctx(), free)? == Class::Op
+            && crate::body::is_factorisation(OpKind::of(f.ctx(), free)?);
+        if !factor || !live_ins.iter().any(|l| l.0 == name) {
+            continue;
+        }
+        live_ins.retain(|l| l.0 != name);
+        let decl = pre
+            .decls
+            .iter()
+            .find(|d| d.name.text == name)
+            .ok_or_else(|| fault("a factorisation the head does not declare"))?;
+        // the library call that fills the work struct is the first line after its declaration that names it
+        let fill = (decl.line + 1..pre.lines.len())
+            .find(|&k| crate::body::frame::buffer::tokens(&pre.lines[k]).any(|w| w == name))
+            .ok_or_else(|| fault("a factorisation the head never fills"))?;
+        at.extend([decl.line, fill]);
+        for operand in safe::operands(f.ctx(), free).map_err(refused)? {
+            let text = f.arg(operand)?;
+            if !head.contains(&text) || live_ins.iter().any(|l| l.0 == text) {
+                continue;
+            }
+            match pre.decls.iter().find(|d| d.name.text == text) {
+                Some(view) if is_view_of_nothing_computed(pre, &head, view) => {
+                    at.insert(view.line);
+                }
+                _ if crate::body::ty_of(f.ctx(), operand)?.shape.iter().product::<usize>() <= f.unit.build.form.rolled_fold_min as usize => {
+                    live_ins.push((text, crate::body::ty_of(f.ctx(), operand)?));
+                }
+                _ => {
+                    return Err(nib(format!(
+                        "kernel '{}': a factorisation each step reads is of a value computed ahead of the loop, which no lane carries: compute the factorisation inside the step",
+                        f.unit.name
+                    )))
+                }
+            }
+        }
+    }
+    Ok(bound_again(pre, &step, &at.into_iter().collect::<Vec<_>>()))
+}
+
+/// Whether a declaration of the head is a view bound in one line from nothing the head computes: a plane at the sample, the
+/// sample's slice of a held plane, or a table of constants.
+fn is_view_of_nothing_computed(
+    pre: &Buffer,
+    head: &BTreeSet<String>,
+    d: &crate::body::frame::buffer::Decl,
+) -> bool {
+    let view = d.name.kind == NameKind::LeafView || d.cty.ends_with('&');
+    view && d.one_line
+        && d.constant
+        && pre.reads[d.line]
+            .iter()
+            .all(|name| *name == d.name.text || !head.contains(name))
+}
+
+/// The step with the head's lines at `at` (in the head's order) written again at its start, with what they read and declare.
+fn bound_again(pre: &Buffer, step: &Buffer, at: &[usize]) -> Buffer {
+    let mut bound = step.clone();
+    if at.is_empty() {
+        return bound;
+    }
+    let count = at.len();
+    bound.lines.splice(
+        0..0,
+        at.iter()
+            .map(|&k| format!("{}{}", step.indent, pre.lines[k].trim())),
+    );
+    bound
+        .reads
+        .splice(0..0, at.iter().map(|&k| pre.reads[k].clone()));
+    for decl in &mut bound.decls {
+        decl.line += count;
+    }
+    let copied = at.iter().enumerate().filter_map(|(line, &k)| {
+        pre.decls
+            .iter()
+            .find(|d| d.line == k)
+            .map(|d| crate::body::frame::buffer::Decl { line, ..d.clone() })
+    });
+    for (slot, decl) in copied.enumerate() {
+        bound.decls.insert(slot, decl);
+    }
+    for mark in &mut bound.marks {
+        mark.1 += count;
+    }
+    bound
+}
+
 /// The one-line declarations in the head of the live values that read nothing per sample and of the values they read.
 fn sample_free_lines(
     f: &Frame,
@@ -389,21 +516,24 @@ fn assemble(
         (0, f.buf.lines.len())
     };
     let (pre, post) = (f.buf.slice(start, cut.mark), f.buf.slice(cut.mark, end));
-    let head = pre.declared();
+    // every name the head declares, set or not: an item a library call fills is declared without a value
+    let head = pre.declared_all();
     let post_mentions = post.reads_of(&head);
     if !post_mentions.is_empty() {
         return Ok(None);
     }
     let carry_count = cut.carries.len();
-    let Some(live_ins) = live_values(f, lp, cut, &head)? else {
+    let Some(mut live_ins) = live_values(f, lp, cut, &head)? else {
         return Ok(None);
     };
+    let step = rebound_views(&pre, &cut.step, &mut live_ins);
+    let step = rebound_factors(f, lp, carry_count, (&pre, step), &mut live_ins)?;
     let sample_free = sample_free_lines(f, lp, carry_count, &live_ins, &pre)?;
     let op_count = count_ops(f, lp)?;
     Ok(Some(SampleSplit {
         guard,
         pre,
-        step: cut.step.clone(),
+        step,
         post,
         carries: cut.carries.clone(),
         live_ins,

@@ -252,7 +252,15 @@ fn switch(f: &mut Frame, members: &[usize]) -> Result<Vec<String>, Refusal> {
     let k = f.opp(members[0]).len() - 1;
     let tags: Vec<String> = members.iter().map(|&m| tag_of(f, m)).collect();
     let kname = selector(f, members[0], &tags[0])?;
-    let names: Vec<String> = tags.iter().map(|t| f.names.switch(t).text).collect();
+    let mut names: Vec<String> = tags.iter().map(|t| f.names.switch(t).text).collect();
+    // a member the held plan places is the item in its slice of the held plane: each branch copies its arm there
+    let mut held = vec![false; members.len()];
+    for (i, &m) in members.iter().enumerate() {
+        if let Some(leaf) = super::linalg::held_leaf(f, m)? {
+            names[i] = super::linalg::held_item_at(f, m, leaf)?;
+            held[i] = true;
+        }
+    }
     let mut elided: Vec<Vec<bool>> = vec![];
     for &m in members {
         elided.push(
@@ -284,7 +292,7 @@ fn switch(f: &mut Frame, members: &[usize]) -> Result<Vec<String>, Refusal> {
         }
     }
     hoist_common(f, &roots)?;
-    for (name, ty) in names.iter().zip(&types) {
+    for ((name, ty), _) in names.iter().zip(&types).zip(&held).filter(|(_, &h)| !h) {
         f.emit(format!("{} {name};", ty.0))
     }
     f.emit(format!("switch ({kname}) {{"));
@@ -295,13 +303,19 @@ fn switch(f: &mut Frame, members: &[usize]) -> Result<Vec<String>, Refusal> {
             continue;
         }
         f.emit(format!("case {j}: {{"));
-        case_body(f, &names, &types, members, &elided, j)?;
+        case_body(f, (&names, &held), &types, members, &elided, j)?;
         f.emit("break;".into());
         f.emit("}".into());
     }
     if plain {
         f.emit("default: {".into());
-        case_body(f, &names, &types, members, &elided, last)?;
+        case_body(f, (&names, &held), &types, members, &elided, last)?;
+        f.emit("}".into());
+    } else if held.contains(&true) {
+        f.emit("default: {".into());
+        for (i, &m) in members.iter().enumerate() {
+            write_member(f, (&names[i], held[i]), &types[i], m, None)?;
+        }
         f.emit("}".into());
     } else {
         for (n, (name, ty)) in names.iter().zip(&types).enumerate() {
@@ -320,7 +334,7 @@ fn switch(f: &mut Frame, members: &[usize]) -> Result<Vec<String>, Refusal> {
 /// One case's own scope: what it names does not leak to the next case.
 fn case_body(
     f: &mut Frame,
-    names: &[String],
+    (names, held): (&[String], &[bool]),
     types: &[(String, String)],
     members: &[usize],
     elided: &[Vec<bool>],
@@ -332,13 +346,40 @@ fn case_body(
         let roots: Vec<usize> = live.iter().map(|&i| f.opp(members[i])[1 + j]).collect();
         render_branch(f, &roots)?;
         for (&i, &root) in live.iter().zip(&roots) {
-            f.emit(format!("{} = {};", names[i], f.text(root)))
+            write_member(f, (&names[i], held[i]), &types[i], members[i], Some(root))?;
         }
         for i in (0..members.len()).filter(|&i| elided[i][j]) {
-            f.emit(format!("{} = {};", names[i], types[i].1))
+            write_member(f, (&names[i], held[i]), &types[i], members[i], None)?;
         }
         Ok(())
     })
+}
+
+/// Writes a member's output in a branch: the arm at `root`, or the typed zero of an elided branch. A held member's output is
+/// its slice, written by element in one rolled loop (the arm read where it lies); any other is assigned whole.
+fn write_member(
+    f: &mut Frame,
+    (name, held): (&str, bool),
+    ty: &(String, String),
+    member: usize,
+    root: Option<usize>,
+) -> Result<(), Refusal> {
+    if !held {
+        let value = root.map_or_else(|| ty.1.clone(), |r| f.text(r).clone());
+        f.emit(format!("{name} = {value};"));
+        return Ok(());
+    }
+    let element = match root {
+        Some(r) => super::ops::operand_element(f, r, "hawk_lk")?,
+        None => format!("static_cast<{}>(0)", element(&f.node(member).ty.dtype)?),
+    };
+    f.emit_bare("AETHER_NO_UNROLL()".into());
+    f.emit(format!(
+        "for ({} hawk_lk = 0; hawk_lk < {}; ++hawk_lk) {name}.data()[hawk_lk] = {element};",
+        crate::spell::counter_type(),
+        f.node(member).numel()
+    ));
+    Ok(())
 }
 
 /// Post-order over the roots' dependencies, leaving out what the enclosing scopes already bind.

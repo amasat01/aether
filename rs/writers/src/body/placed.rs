@@ -288,6 +288,27 @@ fn rolled_elements(f: &Frame, value: u32) -> Result<bool, Refusal> {
     Ok(true)
 }
 
+/// Writes the value at `p`, which a placed walk renders by element where it is read and never whole, into the item `target`
+/// by element: one rolled loop over its elements, or one store per part when its parts are distinct expressions.
+pub(super) fn store_by_element(f: &mut Frame, p: usize, target: &str) -> Result<(), Refusal> {
+    let h = f.node(p).h;
+    let count = f.node(p).numel();
+    if element_kind(f.ctx(), h)? == "parts" && gather(f.ctx(), h)?.is_none() {
+        for k in 0..count {
+            let element = element_of(f, h, &k.to_string(), Some(k))?;
+            f.emit(format!("{target}.data()[{k}] = {element};"));
+        }
+        return Ok(());
+    }
+    let element = element_of(f, h, "hawk_lk", None)?;
+    f.emit_bare("AETHER_NO_UNROLL()".into());
+    f.emit(format!(
+        "for ({} hawk_lk = 0; hawk_lk < {count}; ++hawk_lk) {target}.data()[hawk_lk] = {element};",
+        crate::spell::counter_type()
+    ));
+    Ok(())
+}
+
 /// The text of element `k` of a value (`fixed` its number when it is a compile-time index): a plane
 /// read at it, a part, or the
 /// operation on the elements of its operands.
@@ -356,6 +377,15 @@ fn element_text(
             f.record_read(f.pos_of(node)?);
             return Ok(Some(format!("{text}.at({k})")));
         }
+    }
+    // a held value, or a carry the held plan keeps in a plane, is the item in the sample's own slice: its element is read
+    // there, at the element's index
+    let at = f.pos_of(node)?;
+    if super::linalg::held_plane_of(f, at)?.is_some()
+        || super::linalg::lies_in_plane(f, &f.peek_arg(node)?)?
+    {
+        f.record_read(at);
+        return Ok(Some(format!("{}.data()[{k}]", f.peek_arg(node)?)));
     }
     let operands = safe::operands(f.ctx(), node).map_err(refused)?;
     Ok(match element_kind(f.ctx(), node)?.as_str() {

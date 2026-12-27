@@ -8,6 +8,7 @@ pub(crate) mod dispatch;
 pub mod frame;
 pub mod function;
 mod linalg;
+pub(crate) use linalg::is_factorisation;
 pub(crate) mod loops;
 mod ops;
 mod placed;

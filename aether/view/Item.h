@@ -295,4 +295,23 @@ AETHER_DEVICEHOST() AETHER_FORCEINLINE() const ItemT& itemAt(
     return *reinterpret_cast<const ItemT*>(data);
 }
 
+/**
+ * @brief The `ItemT` whose elements lie at `data`, contiguous and row-major,
+ *        written and read where they are.
+ *
+ * The writable form of the read above: a library call, a store or a loop
+ * writes the item's elements straight into the caller's memory, which no
+ * other reference reads while it is written.
+ */
+template<class ItemT>
+AETHER_DEVICEHOST() AETHER_FORCEINLINE() ItemT& itemAt(
+    typename ItemT::element_type* data)
+{
+    static_assert(std::is_standard_layout_v<ItemT>
+            && sizeof(ItemT)
+                == ItemT::Size * sizeof(typename ItemT::element_type),
+        "itemAt: an Item is its elements and nothing else");
+    return *reinterpret_cast<ItemT*>(data);
+}
+
 } // namespace aether

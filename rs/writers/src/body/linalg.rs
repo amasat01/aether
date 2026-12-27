@@ -99,7 +99,8 @@ pub fn leaf_is_proxy(f: &Frame, p: usize) -> bool {
             // a placed value's store loop reads its operand by element, and so does a value only
             // that loop reads
             || (f.placed && (f.absorbed.contains(&reader) || kind == Some(OpKind::Resident)))
-            || super::ops::is_rolled_handle(f, reader) || super::ops::reads_operands_in_place(f, reader) || safe::walk_position(f.ctx(), f.walk(), reader).ok().is_some_and(|u| super::ops::is_absorbed(f, u as usize).unwrap_or(false));
+            || super::ops::is_rolled_handle(f, reader) || super::ops::reads_operands_in_place(f, reader)
+            || held_resident(f, reader) || safe::walk_position(f.ctx(), f.walk(), reader).ok().is_some_and(|u| super::ops::is_absorbed(f, u as usize).unwrap_or(false));
         proxied |= library_use;
         all_read &= library_use || (kind == Some(OpKind::Component) && slot == 0);
     }
@@ -169,9 +170,13 @@ pub(super) fn item_in_place(f: &mut Frame, p: usize, address: &str) -> Result<St
     Ok(text)
 }
 
-/// Declares an unset `aether::Item` for library calls to fill, named by the shared counter; returns
-/// its name.
+/// Declares an unset `aether::Item` for library calls to fill, named by the shared counter, or the item in its slice when the
+/// value is held; returns its name.
 pub(super) fn fresh_item(f: &mut Frame, p: usize) -> Result<String, Refusal> {
+    if let Some(leaf) = held_leaf(f, p)? {
+        return held_item_at(f, p, leaf);
+    }
+    refuse_unplanned(f, p)?;
     let name = f.names.fresh_item();
     let cty = item_type(f, p)?;
     let text = name.text.clone();
@@ -182,12 +187,116 @@ pub(super) fn fresh_item(f: &mut Frame, p: usize) -> Result<String, Refusal> {
 /// Whether a text names a fresh item of a library call (those are filled element by element through
 /// `data()`).
 pub(super) fn is_fresh(f: &Frame, name: &str) -> bool {
-    let found = f
-        .buf
-        .decls
-        .iter()
-        .find(|d| d.name.text == name && d.name.kind == NameKind::FreshItem);
+    let found = f.buf.decls.iter().find(|d| {
+        d.name.text == name
+            && (d.name.kind == NameKind::FreshItem
+                || d.name.kind == NameKind::LeafView && d.cty.starts_with("aether::Item<"))
+    });
     found.is_some()
+}
+
+/// Whether the value named `name` lies in a plane: an item in a slice declared here, or a carry the held plan keeps in a plane
+/// (whose view a scope outside declares).
+pub(super) fn lies_in_plane(f: &Frame, name: &str) -> Result<bool, Refusal> {
+    Ok(is_fresh(f, name) || is_held_carry(f, name)?)
+}
+
+/// Whether `name` is a carry of a loop of the walk that the held plan keeps in a plane: the view of its slice, an item.
+pub(super) fn is_held_carry(f: &Frame, name: &str) -> Result<bool, Refusal> {
+    for (pos, names) in f.carry_names().to_vec() {
+        let Some(j) = names.iter().position(|n| n == name) else {
+            continue;
+        };
+        let init = safe::operands(f.ctx(), f.node(pos).h).map_err(crate::ir::refused)?[j];
+        return super::loops::is_held(f, init);
+    }
+    Ok(false)
+}
+
+/// Whether the node at `q` is the leaf of a held plane: the lookup plane the held plan reads by `table_read`.
+fn is_held_leaf(f: &Frame, q: usize) -> Result<bool, Refusal> {
+    let n = f.node(q);
+    Ok(n.class == Class::Leaf
+        && text_field(f.ctx(), n.h, "kind")? == "table_read"
+        && text_field(f.ctx(), n.h, "role")? == "lookup")
+}
+
+/// The position of the held plane's leaf a `resident` op at `p` places its value in; none for any other node.
+pub(super) fn held_plane_of(f: &Frame, p: usize) -> Result<Option<usize>, Refusal> {
+    if f.node(p).class != Class::Op || f.node(p).kind != Some(OpKind::Resident) {
+        return Ok(None);
+    }
+    let leaf = f.opp(p)[1];
+    Ok(is_held_leaf(f, leaf)?.then_some(leaf))
+}
+
+/// Whether the node (by handle) is a `resident` op placing its value in a held plane, which reads it by element.
+fn held_resident(f: &Frame, h: u32) -> bool {
+    safe::walk_position(f.ctx(), f.walk(), h)
+        .ok()
+        .is_some_and(|u| held_plane_of(f, u as usize).ok().flatten().is_some())
+}
+
+/// The position of the held plane's leaf the value at `p` is placed in by its `resident` reader, if it is held.
+pub(super) fn held_leaf(f: &Frame, p: usize) -> Result<Option<usize>, Refusal> {
+    for &(u, slot) in f.users(p) {
+        if slot == 0 {
+            if let Some(leaf) = held_plane_of(f, u)? {
+                return Ok(Some(leaf));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The elements of one slice of the held plane `name`: the largest value the walk places in it, which is the size the held
+/// plan gave the plane, as every value of a plane is placed by the walk the plan was made for.
+fn slice_size(f: &Frame, name: &str) -> Result<usize, Refusal> {
+    let mut size = 0;
+    for p in 0..f.nodes().count() {
+        if let Some(leaf) = held_plane_of(f, p)? {
+            if text_field(f.ctx(), f.node(leaf).h, "name")? == name {
+                size = size.max(f.node(p).numel());
+            }
+        }
+    }
+    Ok(size)
+}
+
+/// Refuses an item of its own for a value of rank 2 or more past the fold threshold: the held plan places every such value in
+/// a plane, reads it where it lies or writes it straight, so an item left for the stack is a value the plan missed. A vector
+/// is placement's or the thread's, an item of its own where placement left it.
+fn refuse_unplanned(f: &Frame, p: usize) -> Result<(), Refusal> {
+    let numel = f.node(p).numel();
+    if f.node(p).rank() < 2 || numel <= f.unit.build.form.rolled_fold_min as usize {
+        return Ok(());
+    }
+    let what = match f.node(p).kind {
+        Some(kind) => kind.to_string(),
+        None => f.node(p).class.to_string(),
+    };
+    Err(nib(format!(
+        "kernel '{}': a value of {numel} elements ({what}) that the plan holds nowhere would take the stack",
+        f.unit.name
+    )))
+}
+
+/// Declares the value at `p` as the item in the sample's own slice of the held plane at `leaf`, written and read where it
+/// lies (`hawk_<plane>_<position>`); returns its name.
+pub(super) fn held_item_at(f: &mut Frame, p: usize, leaf: usize) -> Result<String, Refusal> {
+    let name = text_field(f.ctx(), f.node(leaf).h, "name")?;
+    let plane = binding_name("lookup", 0, &name)?;
+    // the sample's own index wherever the body runs: a persistent entry claims samples, a tile runs several
+    let base = super::team::slice_base("i.global()", slice_size(f, &name)?);
+    let item = item_type(f, p)?;
+    let text = format!("hawk_{name}_{p}");
+    let value = format!("aether::itemAt<{item}>({plane}.data() + {base})");
+    f.declare_var(
+        super::Name::new(text.clone(), NameKind::LeafView),
+        format!("{item}&"),
+        Some(&value),
+    );
+    Ok(text)
 }
 
 /// Whether an earlier declaration named `name` a materialised row or item (so a library can read it
@@ -224,6 +333,15 @@ pub(super) fn operand(f: &mut Frame, source: usize, arg: &str) -> Result<String,
     let (class, rank) = (f.node(source).class.clone(), f.node(source).rank());
     // a value that lives in a plane: its proxy
     if f.proxies.iter().any(|x| x.name == arg) {
+        f.record_read(source);
+        return Ok(arg.to_string());
+    }
+    if class == Class::Leaf
+        && rank > 0
+        && f.is_lazy(source)
+        && f.node(source).numel() > f.unit.build.form.rolled_fold_min as usize
+    {
+        // a plane past the fold threshold bound as its proxy, a mutable one read before any store into it
         f.record_read(source);
         return Ok(arg.to_string());
     }
@@ -268,12 +386,18 @@ pub(super) fn operand(f: &mut Frame, source: usize, arg: &str) -> Result<String,
 /// The name of a value materialised once as a const item, declared ahead of the line on first use
 /// (`arg` is its expression).
 pub(super) fn held_item(f: &mut Frame, source: usize, arg: &str) -> Result<String, Refusal> {
-    if declared_as_item(f, arg) {
+    // a value the held plan placed, and a carry it keeps in a plane, is the view of its slice, an item already: the view is a
+    // declaration of the scope that placed the value, readable from every body nested in it
+    if declared_as_item(f, arg)
+        || held_plane_of(f, source)?.is_some()
+        || f.node(source).class == Class::LoopCarry && is_held_carry(f, arg)?
+    {
         return Ok(arg.to_string());
     }
     if let Some(held) = held_item_of(f, arg) {
         return Ok(held);
     }
+    refuse_unplanned(f, source)?;
     let held = f.names.held_item();
     let cty = format!(
         "aether::Item<{}, {}>",
@@ -300,6 +424,15 @@ fn call(name: &str, targs: &[usize], args: &[&str]) -> String {
         )
     };
     format!("aether::linalg::{name}{targs}({})", args.join(", "))
+}
+
+/// Whether the op kind is a factorisation, whose value is its work struct: the thread keeps it (the lowering leaves no factorisation
+/// past the target's `linalg_max_dim`) and the library fills it in place.
+pub(crate) fn is_factorisation(kind: OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::Lu | OpKind::Chol | OpKind::CholFrom | OpKind::Eigh
+    )
 }
 
 /// A factorisation: declares the struct (`hawk_lf<k>`) and fills it in place from the matrix
@@ -419,7 +552,7 @@ fn consumer(f: &mut Frame, p: usize, kind: OpKind) -> Result<Out, Refusal> {
 /// determinant call.
 pub fn op(f: &mut Frame, p: usize, kind: OpKind) -> Result<Out, Refusal> {
     match kind {
-        OpKind::Lu | OpKind::Chol | OpKind::CholFrom | OpKind::Eigh => factorisation(f, p, kind),
+        _ if is_factorisation(kind) => factorisation(f, p, kind),
         _ if is_info_kind(kind) => Ok(Out::Value(format!("{}.info", f.text(f.opp(p)[0])), None)),
         OpKind::LuDet => Ok(Out::Value(call("luDet", &[], &[f.text(f.opp(p)[0])]), None)),
         OpKind::LuSolve

@@ -41,7 +41,7 @@ pub fn op(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
         return Ok(out);
     }
     if kind == OpKind::Vec
-        && f.node(p).rank() == 2
+        && (f.node(p).rank() == 2 || is_constant_table(f, p))
         && f.node(p).numel() > f.unit.build.form.rolled_fold_min as usize
     {
         return assembled(f, p);
@@ -106,6 +106,9 @@ fn whole_value(
 ) -> Result<Option<Out>, Refusal> {
     // a value placed in its plane: the host text has no planes, so the value is its own text and is
     // never named
+    if let Some(leaf) = linalg::held_plane_of(f, p)? {
+        return held(f, p, leaf).map(Some);
+    }
     if kind == OpKind::Resident && f.placed {
         return super::placed::resident(f, p).map(Some);
     }
@@ -615,10 +618,11 @@ fn product_operand(f: &mut Frame, q: usize) -> Result<String, Refusal> {
     linalg::operand(f, q, &arg)
 }
 
-/// A matrix built from more entries than the fold threshold. Entries that are all constants are a table of static storage
-/// (`hawk_tb<position>`, row-major) read where it lies; any other entries are stored into a fresh item, one statement each.
+/// A matrix built from more entries than the fold threshold, or a vector of that many constants. Entries that are all
+/// constants are a table of static storage (`hawk_tb<position>`, row-major) read where it lies; any other entries are stored
+/// into a fresh item, one statement each.
 fn assembled(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
-    if !f.banded() && f.opp(p).iter().all(|&q| f.node(q).class == Class::Const) {
+    if is_constant_table(f, p) {
         return table(f, p);
     }
     let out = linalg::fresh_item(f, p)?;
@@ -636,7 +640,22 @@ fn assembled(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     Ok(Out::Bound)
 }
 
-/// A matrix of constants as `static const Real hawk_tb<position>[<elements>] = {...};`, read through `aether::itemAt`.
+/// Whether the matrix or vector at `p`, built from more entries than the fold threshold, is all constants: a table of static
+/// storage.
+fn is_constant_table(f: &Frame, p: usize) -> bool {
+    !f.banded() && f.opp(p).iter().all(|&q| f.node(q).class == Class::Const)
+}
+
+/// Whether the value at `q` is a table of truths: read by element alone (a select's condition), it is indexed where it lies.
+fn is_truth_table(f: &Frame, q: usize) -> bool {
+    f.node(q).kind == Some(OpKind::Vec)
+        && f.node(q).ty.dtype == "bool"
+        && f.node(q).numel() > f.unit.build.form.rolled_fold_min as usize
+        && is_constant_table(f, q)
+}
+
+/// A matrix or vector of constants as `static const <element> hawk_tb<position>[<elements>] = {...};`: a real one read through
+/// `aether::itemAt`, a table of truths indexed where an element loop reads it.
 fn table(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     let mut entries = vec![];
     for &q in f.opp(p) {
@@ -644,6 +663,7 @@ fn table(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     }
     let element = match f.node(p).ty.dtype.as_str() {
         "f64" | "f32" => "Real",
+        "bool" => "bool",
         d => return Err(nib(format!("a table of constants of dtype {d}"))),
     };
     let name = format!("hawk_tb{p}");
@@ -652,6 +672,10 @@ fn table(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
         entries.len(),
         entries.join(", ")
     ));
+    if is_truth_table(f, p) {
+        f.set_text(p, name);
+        return Ok(Out::Bound);
+    }
     let out = linalg::item_in_place(f, p, &name)?;
     f.set_text(p, out);
     Ok(Out::Bound)
@@ -687,8 +711,8 @@ pub(super) fn is_rolled_product(f: &Frame, p: usize) -> bool {
 }
 
 /// Whether a value is read only through the operand it hides: a transpose every reader of which is
-/// a rolled product (which
-/// reads through it), or the identity matrix a solve replaces by an inverse. No statement renders
+/// a rolled product or a held plane's copy (which
+/// read through it), or the identity matrix a solve replaces by an inverse. No statement renders
 /// such a value.
 pub(super) fn is_absorbed(f: &Frame, p: usize) -> Result<bool, Refusal> {
     if f.node(p).class != Class::Op || f.users(p).is_empty() {
@@ -696,8 +720,11 @@ pub(super) fn is_absorbed(f: &Frame, p: usize) -> Result<bool, Refusal> {
     }
     let kind = f.op_kind(p)?;
     if kind == OpKind::Transpose {
-        return Ok(f.users(p).len() == f.fanout(p)
-            && f.users(p).iter().all(|&(u, _)| is_rolled_product(f, u)));
+        let mut through = f.users(p).len() == f.fanout(p);
+        for &(u, _) in f.users(p) {
+            through &= is_rolled_product(f, u) || linalg::held_plane_of(f, u)?.is_some();
+        }
+        return Ok(through);
     }
     if kind == OpKind::Vec && linalg::is_identity(f, p)? {
         return Ok(f.users(p).len() == f.fanout(p)
@@ -759,7 +786,9 @@ fn is_wide_elementwise(f: &Frame, p: usize) -> bool {
         return false;
     }
     let scalar = match (&n.class, n.kind) {
-        (Class::Select, _) => true,
+        // a splat is one scalar at every index
+        (Class::Select, _) | (Class::Op, Some(OpKind::Splat)) => true,
+        (Class::Op, Some(OpKind::Outer)) => return is_outer_of_vectors(f, p),
         (Class::Op, Some(kind)) => spell::vocabulary::row(
             kind,
             n.ops.len(),
@@ -775,21 +804,57 @@ fn is_wide_elementwise(f: &Frame, p: usize) -> bool {
         })
 }
 
-/// Whether every element of the operand at `q` can be read by a loop over its elements: a scalar, a plane leaf other than a
-/// mutable one, a team read, a product or a library result, or an elementwise value whose operands all can.
+/// Whether the value at `p` is the outer product of two vectors, whose lengths are its two extents.
+fn is_outer_of_vectors(f: &Frame, p: usize) -> bool {
+    let lengths: Vec<Vec<usize>> = f
+        .opp(p)
+        .iter()
+        .map(|&q| f.node(q).ty.shape.clone())
+        .collect();
+    lengths.len() == 2
+        && lengths.iter().all(|l| l.len() == 1)
+        && [lengths[0][0], lengths[1][0]] == f.node(p).ty.shape[..]
+}
+
+/// Whether every element of the operand at `q` can be read by a loop over its elements: a scalar, a vector or a value of at
+/// most `rolled_fold_min` elements (an item of the thread), a plane leaf other than a mutable one, a team read, a held value, a
+/// matrix of entries, a product or a library result, or an elementwise value whose operands all can.
 fn reads_by_element(f: &Frame, q: usize) -> bool {
     let n = f.node(q);
-    if n.rank() == 0 || matches!(n.class, Class::TeamRead) {
+    if n.rank() == 0
+        || matches!(n.class, Class::TeamRead)
+        || n.kind == Some(OpKind::Resident)
+        || is_thread_item(f, q)
+    {
         return true;
     }
-    if n.class == Class::Leaf {
-        return text_field(f.ctx(), n.h, "role")
-            .is_ok_and(|role| !matches!(role.as_str(), "mutable" | "uniform" | "nsamples"));
+    // a carry the held plan keeps in a plane is read in its slice
+    if n.class == Class::LoopCarry {
+        return linalg::lies_in_plane(f, f.text(q)).is_ok_and(|lies| lies);
     }
-    if is_rolled_product(f, q) || n.kind.is_some_and(linalg::is_item_result) {
+    if n.class == Class::Leaf {
+        // a mutable plane is read by element where it is read at its value when the launch starts: an elementwise loop reads
+        // each element before any store of that element
+        let at_start = text_field(f.ctx(), n.h, "kind").is_ok_and(|kind| kind == "prior_read");
+        return text_field(f.ctx(), n.h, "role").is_ok_and(|role| match role.as_str() {
+            "mutable" => at_start,
+            "uniform" | "nsamples" => false,
+            _ => true,
+        });
+    }
+    // a matrix of entries past the threshold is an item of its own: a table of constants, or the item its entries are
+    // stored into; a vector of constants is its table too
+    let assembled = n.kind == Some(OpKind::Vec) && (n.rank() == 2 || is_constant_table(f, q));
+    if assembled || is_rolled_product(f, q) || n.kind.is_some_and(linalg::is_item_result) {
         return true;
     }
     is_wide_elementwise(f, q) && f.opp(q).iter().all(|&o| reads_by_element(f, o))
+}
+
+/// Whether the thread keeps the value at `q` as an item of its own: a vector of any length, which the held plan leaves to the
+/// thread, or a value of at most `rolled_fold_min` elements.
+fn is_thread_item(f: &Frame, q: usize) -> bool {
+    f.node(q).rank() == 1 || f.node(q).numel() <= f.unit.build.form.rolled_fold_min as usize
 }
 
 /// Whether the elementwise value at `p` is written straight into the plane of its only reader, a store of the whole value:
@@ -797,7 +862,7 @@ fn reads_by_element(f: &Frame, q: usize) -> bool {
 fn is_written_straight(f: &Frame, p: usize) -> Result<bool, Refusal> {
     Ok(is_wide_elementwise(f, p)
         && f.opp(p).iter().all(|&q| reads_by_element(f, q))
-        && linalg::direct_target(f, p)?.is_some())
+        && (linalg::held_leaf(f, p)?.is_some() || linalg::direct_target(f, p)?.is_some()))
 }
 
 /// Whether the elementwise value at `p` is computed inside the loop of the value it feeds: every reader is written by
@@ -834,7 +899,8 @@ fn is_wide_matrix(f: &Frame, q: usize) -> bool {
     f.node(q).rank() == 2 && f.node(q).numel() > f.unit.build.form.rolled_fold_min as usize
 }
 
-/// An elementwise value written straight into its store's plane by one rolled loop, or none when it is not one.
+/// An elementwise value written straight by one rolled loop into its store's plane or into its slice of the held plane, or none
+/// when it is not one.
 pub(super) fn element_loop(f: &mut Frame, p: usize) -> Result<Option<Out>, Refusal> {
     if is_fused(f, p)? {
         f.set_text(p, String::new());
@@ -843,12 +909,17 @@ pub(super) fn element_loop(f: &mut Frame, p: usize) -> Result<Option<Out>, Refus
     if !is_written_straight(f, p)? {
         return Ok(None);
     }
-    let target =
-        linalg::direct_target(f, p)?.ok_or_else(|| nib("a straight write with no store"))?;
     let shape = f.node(p).ty.shape.clone();
-    let element = element_text(f, p)?;
+    let element = element_text(f, p, "hawk_lk")?;
     let element = super::placed::cast(&element, &f.node(p).ty.dtype)?;
-    let slot = super::team::element(&target, &shape, super::team::Held::Proxy);
+    let (target, held) = match linalg::held_leaf(f, p)? {
+        Some(leaf) => (linalg::held_item_at(f, p, leaf)?, super::team::Held::Item),
+        None => (
+            linalg::direct_target(f, p)?.ok_or_else(|| nib("a straight write with no store"))?,
+            super::team::Held::Proxy,
+        ),
+    };
+    let slot = super::team::element(&target, &shape, held);
     f.emit_bare("AETHER_NO_UNROLL()".into());
     f.emit(format!(
         "for ({} hawk_lk = 0; hawk_lk < {}; ++hawk_lk) {slot} = {element};",
@@ -859,36 +930,108 @@ pub(super) fn element_loop(f: &mut Frame, p: usize) -> Result<Option<Out>, Refus
     Ok(Some(Out::Bound))
 }
 
-/// Element `hawk_lk` of the elementwise value at `p`: its scalar operation over the elements of its operands.
-fn element_text(f: &mut Frame, p: usize) -> Result<String, Refusal> {
+/// Element `index` (row-major) of the elementwise value at `p`: its scalar operation over the elements of its operands; an
+/// outer product multiplies element `index / c` of its first operand by element `index % c` of its second.
+fn element_text(f: &mut Frame, p: usize, index: &str) -> Result<String, Refusal> {
+    let outer = f.node(p).kind == Some(OpKind::Outer);
+    let columns = f.node(p).ty.shape.last().copied().unwrap_or(1);
     let mut args = vec![];
-    for q in f.opp(p).clone() {
-        args.push(operand_element(f, q)?);
+    for (k, q) in f.opp(p).clone().into_iter().enumerate() {
+        let at = match (outer, k) {
+            (false, _) => index.to_string(),
+            (true, 0) => format!("{} / {columns}", grouped(index)),
+            (true, _) => format!("{} % {columns}", grouped(index)),
+        };
+        args.push(operand_element(f, q, &at)?);
     }
     if f.node(p).class == Class::Select {
         return Ok(format!("({} ? {} : {})", args[0], args[1], args[2]));
     }
-    let (kind, dtype) = (f.op_kind(p)?, f.node(p).ty.dtype.clone());
+    if f.node(p).kind == Some(OpKind::Splat) {
+        return Ok(args.swap_remove(0));
+    }
+    let kind = if outer { OpKind::Mul } else { f.op_kind(p)? };
+    let dtype = f.node(p).ty.dtype.clone();
     let mut used = vec![];
     let text = spell::scalar_op(kind, &args, &dtype, &mut used)?;
     f.need_spelled(&used);
     Ok(text)
 }
 
-/// Element `hawk_lk` of an operand of an elementwise value written by element: a scalar as it is, a value computed in the
-/// same loop by its own operation, a plane read through its proxy, any other value an item read through `data()`.
-fn operand_element(f: &mut Frame, q: usize) -> Result<String, Refusal> {
+/// An index text as an operand of `/` or `%`: in parentheses unless it is one name.
+fn grouped(index: &str) -> String {
+    if index.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        index.to_string()
+    } else {
+        format!("({index})")
+    }
+}
+
+/// Element `index` (row-major) of an operand of an elementwise value written by element: a scalar as it is, a value computed
+/// in the same loop by its own operation, a plane read through its proxy, any other value an item read through `data()`.
+pub(super) fn operand_element(f: &mut Frame, q: usize, index: &str) -> Result<String, Refusal> {
+    // a splat is its one scalar at every index
+    if f.node(q).kind == Some(OpKind::Splat) {
+        return operand_element(f, f.opp(q)[0], index);
+    }
     if f.node(q).rank() > 0 && is_fused(f, q)? {
-        return element_text(f, q);
+        return element_text(f, q, index);
     }
     f.record_read(q);
     let text = f.text(q).clone();
+    if is_truth_table(f, q) {
+        return Ok(format!("{text}[{index}]"));
+    }
     let shape = f.node(q).ty.shape.clone();
-    Ok(if shape.is_empty() {
-        text
-    } else if f.is_lazy(q) || f.proxies.iter().any(|x| x.name == text) {
-        super::team::element(&text, &shape, super::team::Held::Proxy)
+    let proxy = f.is_lazy(q) || f.proxies.iter().any(|x| x.name == text);
+    // an item of the thread is named once ahead of the loop when its text is an expression
+    let text = if !proxy && !shape.is_empty() && is_thread_item(f, q) {
+        linalg::held_item(f, q, &text)?
     } else {
-        super::team::element(&text, &shape, super::team::Held::Item)
+        text
+    };
+    Ok(match (shape.len(), proxy) {
+        (0, _) => text,
+        (_, false) => format!("{text}.data()[{index}]"),
+        (1, true) => format!("{text}.at({index})"),
+        (_, true) => {
+            let (row, column) = (grouped(index), shape[1]);
+            format!("{text}.at({row} / {column}, {row} % {column})")
+        }
     })
+}
+
+/// A value the held plan placed in the held plane at `leaf`: the item in the sample's slice, which a library result, a product
+/// or an elementwise loop already wrote; any other value is copied into the slice by element.
+fn held(f: &mut Frame, p: usize, leaf: usize) -> Result<Out, Refusal> {
+    let value = f.opp(p)[0];
+    let text = f.text(value).clone();
+    if linalg::is_fresh(f, &text) && linalg::held_leaf(f, value)? == Some(leaf) {
+        f.set_text(p, text);
+        return Ok(Out::Bound);
+    }
+    // a store that wrote one element of a held carry in place is that carry: the next value already lies in the carry's
+    // plane, which the loop reads at the next trip
+    if linalg::is_held_carry(f, &text)? {
+        f.set_text(p, text);
+        return Ok(Out::Bound);
+    }
+    // a factorisation is its work struct, in the thread already: no item of the factor's size is made to copy it
+    if f.node(value).kind.is_some_and(linalg::is_factorisation) {
+        f.set_text(p, text);
+        return Ok(Out::Bound);
+    }
+    if text.is_empty() && f.placed && !is_absorbed(f, value)? {
+        // a placed walk reads the value by element where it is used: its elements are written into the slice
+        let slice = linalg::held_item_at(f, p, leaf)?;
+        super::placed::store_by_element(f, value, &slice)?;
+        f.set_text(p, slice);
+        return Ok(Out::Bound);
+    }
+    let operand = product_operand(f, value)?;
+    let slice = linalg::held_item_at(f, p, leaf)?;
+    f.need(Need::Rt);
+    f.emit(format!("aether::rt::store({slice}, {operand});"));
+    f.set_text(p, slice);
+    Ok(Out::Bound)
 }

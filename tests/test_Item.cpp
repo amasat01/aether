@@ -154,5 +154,18 @@ TEST_F(ItemTest, ItemAtReadsAContiguousRowInPlace)
     EXPECT_EQ(m(1, 1), 7.0);
 }
 
+TEST_F(ItemTest, ItemAtWritesAContiguousRowInPlace)
+{
+    // The writable item is the caller's memory: a write through it lands
+    // there, and the elements around it are untouched.
+    double memory[6] = { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0 };
+    aether::Item<double, 2, 2>& m = aether::itemAt<aether::Item<double, 2, 2>>(memory + 1);
+    EXPECT_EQ(m.data(), memory + 1);
+    m(1, 0) = 9.0;
+    EXPECT_EQ(memory[3], 9.0);
+    EXPECT_EQ(memory[0], 1.0);
+    EXPECT_EQ(memory[5], 6.0);
+}
+
 } // namespace
 } // namespace aether_tests

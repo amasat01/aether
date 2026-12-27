@@ -20,7 +20,7 @@ pub fn stmt(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
 
 /// The offset of the sample's own slice of a scratch plane: `static_cast<std::size_t>(<index>) *
 /// <size>`.
-fn slice_base(index: &str, size: usize) -> String {
+pub(super) fn slice_base(index: &str, size: usize) -> String {
     format!("static_cast<std::size_t>({index}) * {size}")
 }
 

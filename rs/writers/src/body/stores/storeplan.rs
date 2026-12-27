@@ -663,8 +663,11 @@ fn emit_run(f: &mut Frame, p: usize, run: &[Link]) -> Result<Out, Refusal> {
     let token = token_name.text.clone();
     let held = f.arg(base)?;
     let in_proxy = f.proxies.iter().any(|x| x.name == held);
+    // a carry that lives in memory (a mutable's, or the slice of a held carry) is written in place by its sole reader
+    let in_memory =
+        f.mutable_carries.contains(&base) || crate::body::linalg::is_held_carry(f, &held)?;
     let carry = safe::class_is(ctx, base, "LoopCarry").map_err(refused)?
-        && f.mutable_carries.contains(&base)
+        && in_memory
         && (f.stores.sole_reader(base, run[0].node, run) || in_proxy);
     let name = if carry || (in_proxy && f.stores.sole_reader(base, run[0].node, run)) {
         held.clone()

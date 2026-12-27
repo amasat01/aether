@@ -390,9 +390,7 @@ impl Writer {
     /// The value of a constant node (a constant, or a role constant such as the index of a cell read): its literal, as a real, a
     /// truth value or an integer of its dtype.
     fn constant(&self, ctx: RxCtxPtr, h: u32) -> Result<Value, Refusal> {
-        let value = safe::field_real(ctx, h, "literal")
-            .map_err(refused)?
-            .ok_or_else(|| nib("a constant of no value"))?;
+        let value = constant_number(ctx, h)?.ok_or_else(|| nib("a constant of no value"))?;
         let dtype = safe::ttype_of(ctx, h).map_err(refused)?.dtype;
         if is_whole(&dtype) {
             let whole = safe::field_int(ctx, h, "literal").map_err(refused)?;
@@ -450,7 +448,7 @@ impl Writer {
         let kids = safe::operands(ctx, node).map_err(refused)?;
         let (kind, from_kids) = match class.as_str() {
             "Const" => {
-                let literal = safe::field_real(ctx, node, "literal").map_err(refused)?;
+                let literal = constant_number(ctx, node)?;
                 let held = match literal {
                     Some(v) if v > 0.0 => 2,
                     Some(0.0) => 1,
@@ -3233,6 +3231,15 @@ impl Value {
             _ => self.clone(),
         }
     }
+}
+
+/// The literal of a constant node as a number: a truth value as 1 or 0, any other as the door reads it as a real; none when it
+/// has no literal.
+fn constant_number(ctx: RxCtxPtr, h: u32) -> Result<Option<f64>, Refusal> {
+    if let safe::Scalar::Flag(truth) = safe::field_scalar(ctx, h, "literal").map_err(refused)? {
+        return Ok(Some(if truth { 1.0 } else { 0.0 }));
+    }
+    safe::field_real(ctx, h, "literal").map_err(refused)
 }
 
 /// The text of a constant of element type `dtype`: reals and truth values only (an integer constant is `integer_literal`'s).

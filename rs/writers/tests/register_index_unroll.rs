@@ -159,6 +159,9 @@ fn register_row() -> Fixture {
     });
     // a store at a run-time index is costed for either width of the scalar
     f.unit.machine.select_weight.float32 = Some(1.5);
+    // a row of 24 is held in registers only in a build whose fold threshold reaches it; past the threshold the held plan
+    // places it in a plane
+    f.unit.build.form.rolled_fold_min = 32;
     f.unit.build.form.lean_width = Some(8);
     f
 }

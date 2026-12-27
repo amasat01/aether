@@ -46,10 +46,13 @@ pub fn leaf(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
             .iter()
             .any(|(kind, _, _)| *kind == Some(OpKind::ComponentAt));
     // a plane a library call or a team store reads is bound as its proxy too
-    let proxy = rank > 0
-        && !matches!(role.as_str(), "mutable" | "uniform" | "nsamples")
-        && super::linalg::leaf_is_proxy(f, p);
     let in_place = role != "mutable" || super::stores::rtstore::served_in_place(f, &name)?;
+    // a mutable plane past the fold threshold is read where it lies too, when every store into it comes after its reads
+    let wide_mutable = in_place && numel > f.unit.build.form.rolled_fold_min as usize;
+    let proxy = rank > 0
+        && !matches!(role.as_str(), "uniform" | "nsamples")
+        && (role != "mutable" || wide_mutable)
+        && super::linalg::leaf_is_proxy(f, p);
     let lazy = proxy
         || rank > 0
             && only_components
