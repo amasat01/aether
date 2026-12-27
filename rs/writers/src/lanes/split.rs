@@ -126,7 +126,8 @@ fn emit_split(f: &mut Frame, cuts: &mut Vec<CutLoop>, lp: u32) -> Result<(), Ref
     let ctx = f.ctx();
     let head = read_head(f, lp)?;
     let pos = head.pos;
-    f.record_carries(pos, head.names.clone());
+    let held = crate::body::loops::held_carries(f, &head.inits)?;
+    f.record_carries(pos, head.names.clone(), held);
     let init_texts = head
         .inits
         .iter()
@@ -296,13 +297,18 @@ fn live_values(
     Ok(Some(live_ins))
 }
 
-/// The step with the views of held slices it reads bound again at its start, and those views taken out of the live values: a
-/// view is a reference into the sample's own slice, bound from the sample index wherever the step runs, never copied.
+/// The step with the views it reads bound again at its start, and those views taken out of the live values: a view of the
+/// sample's slice of a held plane, or one bound in one line from nothing the head computes (a plane at the sample), is bound
+/// from the sample index wherever the step runs, never copied.
 fn rebound_views(pre: &Buffer, step: &Buffer, live_ins: &mut Vec<(String, Ty)>) -> Buffer {
+    let head = pre.declared_all();
     let views: Vec<(usize, String)> = pre
         .decls
         .iter()
-        .filter(|d| is_slice_view(d) && live_ins.iter().any(|l| l.0 == d.name.text))
+        .filter(|d| {
+            (is_slice_view(d) || is_view_of_nothing_computed(pre, &head, d))
+                && live_ins.iter().any(|l| l.0 == d.name.text)
+        })
         .map(|d| (d.line, d.name.text.clone()))
         .collect();
     live_ins.retain(|l| !views.iter().any(|view| view.1 == l.0));
@@ -313,6 +319,29 @@ fn rebound_views(pre: &Buffer, step: &Buffer, live_ins: &mut Vec<(String, Ty)>) 
 /// Whether a declaration of the head is a view of the sample's own slice of a plane, bound from the sample index alone.
 fn is_slice_view(d: &crate::body::frame::buffer::Decl) -> bool {
     d.name.kind == NameKind::LeafView && d.cty.ends_with('&')
+}
+
+/// Refuses a live value above the item limit that the step reads from the head by value: carrying it would copy it whole
+/// into the lane of every sample and back at every step. A value that reads nothing per sample is bound again instead.
+fn refuse_wide_live_ins(
+    f: &Frame,
+    live_ins: &[(String, Ty)],
+    sample_free: &SampleFree,
+) -> Result<(), Refusal> {
+    let limit = f.unit.build.form.rolled_fold_min as usize;
+    let wide = live_ins.iter().find(|(name, ty)| {
+        ty.shape.len() >= 2
+            && ty.shape.iter().product::<usize>() > limit
+            && !sample_free.names.contains(name)
+    });
+    match wide {
+        Some((name, ty)) => Err(nib(format!(
+            "kernel '{}': each step reads the value {name} of {} elements named ahead of the loop, which no lane carries: read it inside the step",
+            f.unit.name,
+            ty.shape.iter().product::<usize>()
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// The step with each factorisation it reads made again at its start from its operand, and those factorisations taken out of
@@ -529,6 +558,7 @@ fn assemble(
     let step = rebound_views(&pre, &cut.step, &mut live_ins);
     let step = rebound_factors(f, lp, carry_count, (&pre, step), &mut live_ins)?;
     let sample_free = sample_free_lines(f, lp, carry_count, &live_ins, &pre)?;
+    refuse_wide_live_ins(f, &live_ins, &sample_free)?;
     let op_count = count_ops(f, lp)?;
     Ok(Some(SampleSplit {
         guard,

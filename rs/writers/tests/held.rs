@@ -850,9 +850,13 @@ fn a_held_carry_over_three_trips_gives_the_product_of_each_sample() {
     assert_eq!(carried_run("hd1"), carried_wanted());
 }
 
-/// The loop of the stepping fixtures over a mutable `x` of `n`: `x = step(1 x)` and `t = t + 1` each step until `t >= 3`;
-/// returns the loop's value of `x`.
-fn steps_until_three(c: RxCtxPtr, n: i64, step: impl Fn(u32) -> u32) -> u32 {
+/// The loop of the stepping fixtures over a mutable `x` of `n`: `x = step(1 x, t)` and `t = t + 1` each step until `t >= 3`,
+/// its trips counted at run time by `count` when given; returns the loop's value of `x`.
+fn steps_until_three(
+    c: RxCtxPtr,
+    (n, count): (i64, Option<u32>),
+    step: impl Fn(u32, u32) -> u32,
+) -> u32 {
     let line = [n];
     let fields = "(('kind', 'prior_read'), ('role', 'mutable'), ('name', 'x'), ('quantity', None), ('wire_index', 1), ('sorted', False))";
     let x0 = shaped(c, "Leaf", "f64", &line, &[], fields);
@@ -883,7 +887,7 @@ fn steps_until_three(c: RxCtxPtr, n: i64, step: impl Fn(u32) -> u32) -> u32 {
         make(c, "Const", "f64", &[], "(('literal', 1.0),)"),
         make(c, "Const", "f64", &[], "(('literal', 3.0),)"),
     );
-    let next_x = step(typed(c, "mul", &[one, x], ""));
+    let next_x = step(typed(c, "mul", &[one, x], ""), t);
     let next_t = typed(c, "add", &[t, one], "");
     let ended = typed(c, "ge", &[next_t, end], "");
     let nexts = [next_x, next_t];
@@ -905,7 +909,7 @@ fn steps_until_three(c: RxCtxPtr, n: i64, step: impl Fn(u32) -> u32) -> u32 {
             &ended,
             nexts.as_ptr(),
             2,
-            std::ptr::null(),
+            count.as_ref().map_or(std::ptr::null(), |n| n as *const u32),
             0,
             std::ptr::null(),
             &mut lp,
@@ -926,7 +930,7 @@ fn stepping(n: i64, held_product: bool) -> Fixture {
         let factor = typed(c, "lu", &[a], "");
         typed(c, "lu_solve", &[factor, a], "")
     };
-    let value = steps_until_three(c, n, |scaled| typed(c, "mv", &[b, scaled], ""));
+    let value = steps_until_three(c, (n, None), |scaled, _| typed(c, "mv", &[b, scaled], ""));
     let mut slots = vec![
         wide(Role::PlaneIn, "A", 0, &sq),
         wide(Role::Mutable, "x", 1, &line),
@@ -1732,7 +1736,9 @@ fn solve_stepping(n: i64, per_sample: bool) -> Fixture {
         typed(c, "vec", &entries, &format!("({n}, {n})"))
     };
     let factor = typed(c, "lu", &[matrix], "");
-    let value = steps_until_three(c, n, |scaled| typed(c, "lu_solve", &[factor, scaled], ""));
+    let value = steps_until_three(c, (n, None), |scaled, _| {
+        typed(c, "lu_solve", &[factor, scaled], "")
+    });
     // the kernel finishes a sample whose scalar `e` passes one half, so the host writes it as a sample split
     let fields = "(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', 'e'), ('quantity', None), ('wire_index', 2), ('sorted', False))";
     let e = shaped(c, "Leaf", "f64", &[], &[], fields);
@@ -2147,4 +2153,820 @@ fn a_held_outer_product_of_a_computed_vector_gives_the_products_of_the_entries()
             .collect();
         assert_eq!(got[start..start + n * n * samples].to_vec(), want, "n {n}");
     }
+}
+
+/// A loop over `[0, trips)` at `depth` carrying the one value `name` of `shape` from `init` to `next(carry)`, leaving early when
+/// `exit(next)` holds; returns the loop's value of the carry.
+fn one_carry_loop(
+    c: RxCtxPtr,
+    (depth, trips, name, shape): (i64, i64, &str, &[i64]),
+    init: u32,
+    next: impl Fn(u32) -> u32,
+    exit: impl Fn(u32) -> Option<u32>,
+) -> u32 {
+    let index = make(
+        c,
+        "LoopIndex",
+        "i32",
+        &[],
+        &format!("(('depth', {depth}), ('name', 'j{depth}'), ('bounds', None))"),
+    );
+    let carry = shaped(
+        c,
+        "LoopCarry",
+        "f64",
+        shape,
+        &[],
+        &format!("(('depth', {depth}), ('slot', 0), ('name', '{name}'))"),
+    );
+    let next = next(carry);
+    let ended = exit(next);
+    let mut lp = u32::MAX;
+    // SAFETY: every array holds live handles of the context and is as long as its count; `lp` receives the loop.
+    let status = unsafe {
+        rx_new_loop(
+            c.raw(),
+            index,
+            &carry,
+            1,
+            &init,
+            &next,
+            0,
+            trips,
+            1,
+            std::ptr::null(),
+            0,
+            ended.as_ref().map_or(std::ptr::null(), |e| e as *const u32),
+            if ended.is_some() {
+                &next
+            } else {
+                std::ptr::null()
+            },
+            usize::from(ended.is_some()),
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            &mut lp,
+        )
+    };
+    assert_eq!(status, 0, "{}", safe::last_error(c));
+    shaped(c, "LoopValue", "f64", shape, &[lp], "(('literal', 0),)")
+}
+
+/// `X = S` after an outer loop of 3 trips whose body runs an inner loop `r = r + 1` from 0 that leaves early at
+/// `r >= e b`, then `S = S r` with the inner loop's value `r`: `S` an `n x n` matrix held in `hd0` and `hd1` and
+/// `b = sum(S)` when `held_carry`, else the scalar plane `s` and `b = S`. The inner loop reads the outer carry, so it stays
+/// nested; its suffix is a number past the walk's positions.
+fn nested_early_exit(n: i64, held_carry: bool) -> Fixture {
+    let (c, sq) = (kinds(), [n, n]);
+    let read = |name: &str, index: i64| {
+        let fields = format!("(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', '{name}'), ('quantity', None), ('wire_index', {index}), ('sorted', False))");
+        shaped(c, "Leaf", "f64", &[], &[], &fields)
+    };
+    let (one, zero) = (
+        make(c, "Const", "f64", &[], "(('literal', 1.0),)"),
+        make(c, "Const", "f64", &[], "(('literal', 0.0),)"),
+    );
+    let e = read("e", 0);
+    let shape: &[i64] = if held_carry { &sq } else { &[] };
+    let init = if held_carry {
+        held(c, square(c, "A", 1, n), "hd0", &sq)
+    } else {
+        read("s", 1)
+    };
+    let outer = one_carry_loop(
+        c,
+        (0, 3, "S", shape),
+        init,
+        |s| {
+            let r = one_carry_loop(
+                c,
+                (1, 64, "r", &[]),
+                zero,
+                |r| typed(c, "add", &[r, one], ""),
+                |r| {
+                    let bound = if held_carry {
+                        typed(c, "sum", &[s], "")
+                    } else {
+                        s
+                    };
+                    Some(typed(c, "ge", &[r, typed(c, "mul", &[e, bound], "")], ""))
+                },
+            );
+            let next = typed(c, "mul", &[s, r], "");
+            if held_carry {
+                held(c, next, "hd1", &sq)
+            } else {
+                next
+            }
+        },
+        |_| None,
+    );
+    let mut slots = vec![slot(Role::PlaneIn, "e", Dtype::F64, 0)];
+    if held_carry {
+        slots.extend([
+            wide(Role::PlaneIn, "A", 1, &sq),
+            wide(Role::Mutable, "X", 2, &sq),
+            slot(Role::Lookup, "hd0", Dtype::F64, 3),
+            slot(Role::Lookup, "hd1", Dtype::F64, 4),
+        ]);
+        fixture(c, vec![assign(c, "X", outer, &sq)], "Float64", slots)
+    } else {
+        slots.extend([
+            slot(Role::PlaneIn, "s", Dtype::F64, 1),
+            slot(Role::Mutable, "X", Dtype::F64, 2),
+        ]);
+        fixture(
+            c,
+            vec![make(c, "Assign", "f64", &[outer], "(('name', 'X'),)")],
+            "Float64",
+            slots,
+        )
+    }
+}
+
+/// The host's `X` per sample after `nested_early_exit`, over `samples` samples of `e` and of the initial value.
+fn nested_early_exit_run(held_carry: bool, e: &[f64], init: &[f64]) -> Vec<f64> {
+    let samples = e.len();
+    let mut planes = vec![("e", false, e.to_vec())];
+    if held_carry {
+        let size = init.len();
+        planes.extend([
+            ("A", false, init.to_vec()),
+            ("X", false, vec![0.0; size]),
+            ("hd0", true, vec![0.0; size]),
+            ("hd1", true, vec![0.0; size]),
+        ]);
+    } else {
+        planes.extend([
+            ("s", false, init.to_vec()),
+            ("X", false, vec![0.0; samples]),
+        ]);
+    }
+    let got = run(
+        "nested_early_exit",
+        &nested_early_exit(WIDE, held_carry),
+        &plane_driver(&planes, samples),
+    );
+    let start = samples + init.len();
+    got[start..start + init.len()].to_vec()
+}
+
+/// Oracle: the loops of `nested_early_exit` stepped here per sample (`init` sample-fastest, `S` of `per_sample` entries);
+/// every value is a small integer, so exact.
+fn nested_early_exit_wanted(held_carry: bool, e: &[f64], init: &[f64]) -> Vec<f64> {
+    let samples = e.len();
+    let per_sample = init.len() / samples;
+    let mut x = init.to_vec();
+    for (sample, &e) in e.iter().enumerate() {
+        let mut big_s: Vec<f64> = (0..per_sample)
+            .map(|k| init[k * samples + sample])
+            .collect();
+        for _ in 0..3 {
+            let bound = if held_carry {
+                big_s.iter().sum()
+            } else {
+                big_s[0]
+            };
+            let mut r = 0.0;
+            for _ in 0..64 {
+                r += 1.0;
+                if r >= e * bound {
+                    break;
+                }
+            }
+            big_s.iter_mut().for_each(|v| *v *= r);
+        }
+        for (k, v) in big_s.into_iter().enumerate() {
+            x[k * samples + sample] = v;
+        }
+    }
+    x
+}
+
+#[test]
+fn a_nested_loop_with_an_early_exit_runs_whether_or_not_its_outer_carry_is_held() {
+    let (e, scalar) = ([1.0, 0.5], [2.0, 6.0]);
+    assert_eq!(
+        nested_early_exit_run(false, &e, &scalar),
+        nested_early_exit_wanted(false, &e, &scalar)
+    );
+    // positive entries, so the inner loop leaves at 35 and 17 trips in the first outer trip and runs all 64 after
+    let matrix: Vec<f64> = small((WIDE * WIDE * 2) as usize, 3)
+        .iter()
+        .map(|v| v + 4.0)
+        .collect();
+    let e = [0.0078125, 0.00390625];
+    assert_eq!(
+        nested_early_exit_run(true, &e, &matrix),
+        nested_early_exit_wanted(true, &e, &matrix)
+    );
+}
+
+/// `steps="auto"`: each step `b = (A (t + 1)) A`, with `A (t + 1)` placed in `hd0` and `b` in `hd1`, then `x = b (1 x)`
+/// and `t = t + 1` until `t >= 3`, over the input plane `A` of `n x n` and a mutable `x` of `n`: the step reads the input
+/// leaf `A` inside the loop body. With `two_path`, the kernel the device writes a persistent entry for: its trips counted
+/// by the uniform `steps`, a sample finished at `x[0] > 0`, one step of its own and the fused-steps word.
+fn scaled_square_stepping(n: i64, two_path: bool) -> Fixture {
+    let (c, sq, line) = (kinds(), [n, n], [n]);
+    let a = square(c, "A", 0, n);
+    let one = make(c, "Const", "f64", &[], "(('literal', 1.0),)");
+    let steps = two_path.then(|| {
+        let fields = "(('kind', 'vocab_read'), ('role', 'uniform'), ('name', 'steps'), ('quantity', None), ('wire_index', 2), ('sorted', False))";
+        shaped(c, "Leaf", "i32", &[], &[], fields)
+    });
+    let value = steps_until_three(c, (n, steps), |scaled, t| {
+        let step = typed(c, "add", &[t, one], "");
+        let scaled_a = held(c, typed(c, "mul", &[a, step], ""), "hd0", &sq);
+        let product = held(c, typed(c, "mm", &[scaled_a, a], ""), "hd1", &sq);
+        typed(c, "mv", &[product, scaled], "")
+    });
+    let mut slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::Mutable, "x", 1, &line),
+        slot(Role::Lookup, "hd0", Dtype::F64, 2),
+        slot(Role::Lookup, "hd1", Dtype::F64, 3),
+    ];
+    let mut sinks = vec![assign(c, "x", value, &line)];
+    if two_path {
+        let zero = make(c, "Const", "f64", &[], "(('literal', 0.0),)");
+        let first = make(
+            c,
+            "Op",
+            "f64",
+            &[value],
+            "(('kind', 'component'), ('literal', 0))",
+        );
+        let past = make(
+            c,
+            "Op",
+            "bool",
+            &[first, zero],
+            "(('kind', 'gt'), ('literal', None))",
+        );
+        sinks.push(make(c, "Finish", "bool", &[past], "(('name', 'done'),)"));
+        slots.extend([
+            slot(Role::Uniform, "steps", Dtype::integer("i32"), 4),
+            slot(Role::Terminated, "done", Dtype::Bool, 5),
+            slot(Role::Lookup, "finished_count", Dtype::integer("uint64"), 6),
+            slot(Role::Lookup, "fused_steps", Dtype::integer("int32"), 7),
+        ]);
+    }
+    let mut f = fixture(c, sinks, "Float64", slots);
+    if two_path {
+        f.unit.walk.as_mut().unwrap().finish = Some("done".into());
+        f.unit.one_step = Some(aether_contract::types::OneStep {
+            sinks: f.unit.sinks.clone(),
+            walk: f.unit.walk.clone(),
+        });
+    }
+    f
+}
+
+#[test]
+fn a_step_reading_a_wide_input_binds_its_view_at_the_step_and_carries_none_of_it() {
+    for two_path in [false, true] {
+        let f = scaled_square_stepping(WIDE, two_path);
+        let wing = aether_writers::unit::wing::WingView::of::<Device>();
+        let (split, _) = aether_writers::sample_split(f.ctx, f.walk, &f.unit, wing, "")
+            .unwrap_or_else(|why| panic!("{}", why.reason))
+            .expect("the stepping kernel is split at its loop");
+        let wide: Vec<&String> = split
+            .live_ins
+            .iter()
+            .filter(|l| l.1.shape.len() == 2)
+            .map(|l| &l.0)
+            .collect();
+        assert!(wide.is_empty(), "two-path {two_path}: {wide:?}");
+        assert_eq!(
+            split.step.lines[0].trim(),
+            "const auto mtx_A_i = mtx_A[i];",
+            "two-path {two_path}"
+        );
+    }
+}
+
+#[test]
+fn the_persistent_entry_reads_a_wide_input_where_it_lies_and_copies_it_at_no_step() {
+    let [_, device] = texts(&scaled_square_stepping(WIDE, true));
+    let device = device.unwrap_or_else(|why| panic!("device: {}", why.reason));
+    let persist = &device[device.find("k_persist(").expect("a persistent entry")..];
+    let persist = &persist[..persist.find("k_range(").unwrap_or(persist.len())];
+    assert!(!persist.contains("Item<Real, 33, 33> hawk_pl"), "{persist}");
+    assert!(!persist.contains("Item<Real, 33, 33> mtx_A_i"), "{persist}");
+    assert!(
+        persist.contains("const auto mtx_A_i = mtx_A[i];"),
+        "{persist}"
+    );
+}
+
+#[test]
+fn a_step_reading_a_wide_input_where_it_lies_carries_no_copy_of_it_and_gives_the_values_of_each_sample(
+) {
+    let (n, samples) = (WIDE as usize, 2);
+    let (a, x0) = (small(n * n * samples, 3), small(n * samples, 5));
+    let planes = [
+        ("A", false, a.clone()),
+        ("x", false, x0.clone()),
+        ("hd0", true, vec![0.0; n * n * samples]),
+        ("hd1", true, vec![0.0; n * n * samples]),
+    ];
+    let f = scaled_square_stepping(WIDE, false);
+    // the host carries x and t per sample, never a row of A
+    let [host, _] = texts(&f);
+    let host = host.unwrap_or_else(|why| panic!("host: {}", why.reason));
+    assert!(!host.contains("hawk_r_mtx_A_i"), "{host}");
+    let got = run("wide_input_step", &f, &plane_driver(&planes, samples));
+    // Oracle: three steps of x = ((t + 1) A A) x, entry by entry over small integers, so every order of the sums gives these bits
+    let mut want = x0.clone();
+    for s in 0..samples {
+        let entry = |r: usize, c: usize| component(&a, (r, c, s), n, samples);
+        let square: Vec<f64> = (0..n * n)
+            .map(|k| (0..n).map(|j| entry(k / n, j) * entry(j, k % n)).sum())
+            .collect();
+        let mut x: Vec<f64> = (0..n).map(|r| x0[r * samples + s]).collect();
+        for t in 0..3 {
+            let scale = f64::from(t + 1);
+            x = (0..n)
+                .map(|r| (0..n).map(|c| scale * square[r * n + c] * x[c]).sum())
+                .collect();
+        }
+        for r in 0..n {
+            want[r * samples + s] = x[r];
+        }
+    }
+    let start = n * n * samples;
+    assert_eq!(got[start..start + n * samples].to_vec(), want);
+}
+
+#[test]
+fn a_sample_split_whose_step_reads_a_wide_mutable_plane_by_value_is_refused_naming_the_value() {
+    // a mutable plane keeps its own rule: read by element inside the loop, it is the head's copy, which the step would carry
+    let (c, sq, line) = (kinds(), [WIDE, WIDE], [WIDE]);
+    let m = square_of(c, "mutable", "M", 0, WIDE);
+    let value = steps_until_three(c, (WIDE, None), |scaled, t| {
+        let scaled_m = held(c, typed(c, "mul", &[m, t], ""), "hd0", &sq);
+        typed(c, "mv", &[scaled_m, scaled], "")
+    });
+    let slots = vec![
+        wide(Role::Mutable, "M", 0, &sq),
+        wide(Role::Mutable, "x", 1, &line),
+        slot(Role::Lookup, "hd0", Dtype::F64, 2),
+    ];
+    let f = fixture(c, vec![assign(c, "x", value, &line)], "Float64", slots);
+    // the sample split, which the finishing kernels of every wing are written from, refuses it rather than copy it per step
+    let wing = aether_writers::unit::wing::WingView::of::<Device>();
+    let Err(why) = aether_writers::sample_split(f.ctx, f.walk, &f.unit, wing, "") else {
+        panic!("the split carries a wide copy of M");
+    };
+    assert!(
+        why.reason.contains("kernel 'k': each step reads the value mut_M_i of 1089 elements named ahead of the loop"),
+        "{}",
+        why.reason
+    );
+}
+
+/// The sinks the held plan of the door makes of `sinks` (each held value placed in its plane by a `resident`), and the name
+/// and slice size of each plane it holds.
+fn door_plan(c: RxCtxPtr, sinks: &[u32]) -> (Vec<u32>, Vec<(String, usize)>) {
+    use raptor_door::decl::{rw_held_plan, rw_held_plane, RW_HELD_SAMPLE};
+    let mut made = vec![u32::MAX; 64];
+    let mut planes: Vec<rw_held_plane> = (0..16)
+        .map(|_| rw_held_plane {
+            name: [0; 16],
+            dtype: 0,
+            unit: 0,
+            size: 0,
+        })
+        .collect();
+    let (mut count, mut npl) = (0usize, 0usize);
+    // SAFETY: the sinks are live handles of the context; `made` and `planes` hold the counts given, the names a terminated empty list.
+    let status = unsafe {
+        rw_held_plan(
+            c.raw(),
+            sinks.as_ptr(),
+            sinks.len(),
+            RW_HELD_SAMPLE,
+            4,
+            c"".as_ptr(),
+            made.as_mut_ptr(),
+            made.len(),
+            &mut count,
+            planes.as_mut_ptr(),
+            planes.len(),
+            &mut npl,
+        )
+    };
+    assert_eq!(status, 0, "{}", safe::last_error(c));
+    made.truncate(count);
+    let planes = planes[..npl]
+        .iter()
+        .map(|p| {
+            // SAFETY: the door writes each name terminated within its record.
+            let name = unsafe { std::ffi::CStr::from_ptr(p.name.as_ptr()) };
+            (name.to_str().unwrap().to_string(), p.size as usize)
+        })
+        .collect();
+    (made, planes)
+}
+
+/// The signed permutation matrix of order 33 whose row `r` holds `scale` (negated on odd rows) in column `(m r + o) mod 33`,
+/// row-major; every product of such matrices has one term per entry, so any order of its sums is exact.
+fn signed_permutation(m: usize, o: usize, scale: f64) -> Vec<f64> {
+    let n = WIDE as usize;
+    let mut entries = vec![0.0; n * n];
+    for r in 0..n {
+        entries[r * n + (m * r + o) % n] = if r % 2 == 0 { scale } else { -scale };
+    }
+    entries
+}
+
+/// The product of two row-major matrices of order 33.
+fn product(x: &[f64], y: &[f64]) -> Vec<f64> {
+    let n = WIDE as usize;
+    (0..n * n)
+        .map(|k| (0..n).map(|j| x[k / n * n + j] * y[j * n + k % n]).sum())
+        .collect()
+}
+
+/// The sample-fastest plane of the row-major matrices of each sample.
+fn plane_from(samples: &[Vec<f64>]) -> Vec<f64> {
+    let size = samples[0].len();
+    (0..size * samples.len())
+        .map(|e| samples[e % samples.len()][e / samples.len()])
+        .collect()
+}
+
+/// The row-major matrix of sample `s` in a sample-fastest plane over `count` samples.
+fn sample_of(plane: &[f64], s: usize, count: usize) -> Vec<f64> {
+    (0..plane.len() / count)
+        .map(|e| plane[e * count + s])
+        .collect()
+}
+
+/// The 33 x 33 planes `a` and `b` (slots 0 and 1) and the selector `sel` (slot 2) of the door-plan rows.
+fn door_inputs(c: RxCtxPtr) -> (u32, u32, u32) {
+    let fields = "(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', 'sel'), ('quantity', None), ('wire_index', 2), ('sorted', False))";
+    (
+        square(c, "a", 0, WIDE),
+        square(c, "b", 1, WIDE),
+        shaped(c, "Leaf", "i32", &[], &[], fields),
+    )
+}
+
+/// A loop of 3 trips carrying two matrices of 33 x 33 from `inits`, each next value the product of the two carries, and its
+/// two values after the loop.
+fn two_carried_products(c: RxCtxPtr, inits: [u32; 2]) -> [u32; 2] {
+    let sq = [WIDE, WIDE];
+    let index = make(
+        c,
+        "LoopIndex",
+        "i32",
+        &[],
+        "(('depth', 0), ('name', 'j'), ('bounds', None))",
+    );
+    let carries: Vec<u32> = (0..2)
+        .map(|slot| {
+            shaped(
+                c,
+                "LoopCarry",
+                "f64",
+                &sq,
+                &[],
+                &format!("(('depth', 0), ('slot', {slot}), ('name', 'c{slot}'))"),
+            )
+        })
+        .collect();
+    let nexts = [
+        typed(c, "mm", &[carries[0], carries[1]], ""),
+        typed(c, "mm", &[carries[1], carries[0]], ""),
+    ];
+    let mut lp = u32::MAX;
+    // SAFETY: every array holds live handles of the context and is as long as its count; `lp` receives the loop.
+    let status = unsafe {
+        rx_new_loop(
+            c.raw(),
+            index,
+            carries.as_ptr(),
+            2,
+            inits.as_ptr(),
+            nexts.as_ptr(),
+            0,
+            3,
+            1,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            &mut lp,
+        )
+    };
+    assert_eq!(status, 0, "{}", safe::last_error(c));
+    [0, 1].map(|slot| {
+        shaped(
+            c,
+            "LoopValue",
+            "f64",
+            &sq,
+            &[lp],
+            &format!("(('literal', {slot}),)"),
+        )
+    })
+}
+
+/// Runs the host text of the door's plan of `sinks` over two samples of `a`, `b` and the selector `sel`, with an output plane per
+/// name of `outputs` (slots from 3, in order); returns the matrices of the outputs of each sample.
+fn run_door_plan(
+    test: &str,
+    c: RxCtxPtr,
+    sinks: &[u32],
+    outputs: &[&str],
+    inputs: ([Vec<f64>; 2], [Vec<f64>; 2], [i32; 2]),
+) -> [Vec<Vec<f64>>; 2] {
+    let (made, planes) = door_plan(c, sinks);
+    assert!(!planes.is_empty(), "the plan holds the products");
+    let sq = [WIDE, WIDE];
+    let mut slots = vec![
+        wide(Role::PlaneIn, "a", 0, &sq),
+        wide(Role::PlaneIn, "b", 1, &sq),
+        slot(Role::PlaneIn, "sel", Dtype::integer("int32"), 2),
+    ];
+    let mut index = 3;
+    for name in outputs {
+        slots.push(wide(Role::Mutable, name, index, &sq));
+        index += 1;
+    }
+    for (name, _) in &planes {
+        slots.push(slot(Role::Lookup, name, Dtype::F64, index));
+        index += 1;
+    }
+    let f = fixture(c, made, "Float64", slots);
+    let size = (WIDE * WIDE) as usize;
+    let (a, b, k) = inputs;
+    let mut values = vec![
+        ("a", false, plane_from(&a)),
+        ("b", false, plane_from(&b)),
+        ("sel", false, vec![0.0; 2]),
+    ];
+    values.extend(
+        outputs
+            .iter()
+            .map(|&name| (name, false, vec![0.0; 2 * size])),
+    );
+    values.extend(
+        planes
+            .iter()
+            .map(|(name, size)| (name.as_str(), true, vec![0.0; 2 * size])),
+    );
+    // the selector plane holds 32-bit integers
+    let driver = plane_driver(&values, 2).replace(
+        "    static double sel[2] = {0.0, 0.0};\n",
+        &format!("    static std::int32_t selWords[4] = {{{}, {}, 0, 0}};\n    double* sel = reinterpret_cast<double*>(selWords);\n", k[0], k[1]),
+    );
+    assert!(driver.contains("selWords"), "{driver}");
+    let got = run(test, &f, &driver);
+    let start = 2 + 2 * 2 * size;
+    let output = |j: usize| &got[start + j * 2 * size..start + (j + 1) * 2 * size];
+    [0, 1].map(|s| {
+        (0..outputs.len())
+            .map(|j| sample_of(output(j), s, 2))
+            .collect()
+    })
+}
+
+/// Two samples of `a` and `b`, signed permutations of different columns and scales, and the selector at 0 then 1.
+fn door_data() -> ([Vec<f64>; 2], [Vec<f64>; 2], [i32; 2]) {
+    (
+        [signed_permutation(2, 1, 2.0), signed_permutation(4, 7, 1.0)],
+        [signed_permutation(5, 3, 1.0), signed_permutation(7, 2, 3.0)],
+        [0, 1],
+    )
+}
+
+/// Oracle: three trips of `(c0, c1) = (c0 c1, c1 c0)` from `inits`, stepped here.
+fn carried_products_wanted(mut c0: Vec<f64>, mut c1: Vec<f64>) -> (Vec<f64>, Vec<f64>) {
+    for _ in 0..3 {
+        (c0, c1) = (product(&c0, &c1), product(&c1, &c0));
+    }
+    (c0, c1)
+}
+
+/// The dispatch of the selector `key` over the matrices `arms`: the first at 0, the second at 1.
+fn dispatch_of(c: RxCtxPtr, key: u32, arms: [u32; 2]) -> u32 {
+    shaped(
+        c,
+        "Dispatch",
+        "f64",
+        &[WIDE, WIDE],
+        &[key, arms[0], arms[1]],
+        "()",
+    )
+}
+
+#[test]
+fn a_held_carry_keeps_its_plane_until_its_loop_value_is_read_last_and_gives_the_values_of_each_sample(
+) {
+    // Y0 = Q with H = LV0 a, G = H H, Q = G H made after the loop, then Y1 = LV1 read from the second carry's plane
+    let c = kinds();
+    let (a, b, _) = door_inputs(c);
+    let sq = [WIDE, WIDE];
+    let [first, second] = two_carried_products(c, [a, b]);
+    let h = typed(c, "mm", &[first, a], "");
+    let g = typed(c, "mm", &[h, h], "");
+    let q = typed(c, "mm", &[g, h], "");
+    let sinks = [assign(c, "y0", q, &sq), assign(c, "y1", second, &sq)];
+    let data = door_data();
+    let got = run_door_plan("carry_read_last", c, &sinks, &["y0", "y1"], data.clone());
+    for (s, got) in got.iter().enumerate() {
+        let (lv0, lv1) = carried_products_wanted(data.0[s].clone(), data.1[s].clone());
+        let h = product(&lv0, &data.0[s]);
+        let q = product(&product(&h, &h), &h);
+        assert_eq!(got[0], q, "Y0, sample {s}");
+        assert_eq!(got[1], lv1, "Y1, sample {s}");
+    }
+}
+
+#[test]
+fn a_held_carry_keeps_its_plane_from_its_initial_value_and_through_that_value_s_plane_and_gives_the_values_of_each_sample(
+) {
+    // the carries start from a and Q = Z Z with Z = a b; R = LV0 LV0 is made after the loop, then Y1 = LV1
+    let c = kinds();
+    let (a, b, _) = door_inputs(c);
+    let sq = [WIDE, WIDE];
+    let z = typed(c, "mm", &[a, b], "");
+    let q = typed(c, "mm", &[z, z], "");
+    let [first, second] = two_carried_products(c, [a, q]);
+    let r = typed(c, "mm", &[first, first], "");
+    let sinks = [assign(c, "r", r, &sq), assign(c, "y1", second, &sq)];
+    let data = door_data();
+    let got = run_door_plan("carry_from_init", c, &sinks, &["r", "y1"], data.clone());
+    for (s, got) in got.iter().enumerate() {
+        let z = product(&data.0[s], &data.1[s]);
+        let (lv0, lv1) = carried_products_wanted(data.0[s].clone(), product(&z, &z));
+        assert_eq!(got[0], product(&lv0, &lv0), "R, sample {s}");
+        assert_eq!(got[1], lv1, "Y1, sample {s}");
+    }
+}
+
+#[test]
+fn dispatches_of_one_selector_keep_their_planes_apart_and_give_the_values_of_each_sample() {
+    // D1 = dispatch(k, A, B) and D2 = dispatch(k, B, A); Z = D1 D1, Y = D2 D2
+    let c = kinds();
+    let (a, b, key) = door_inputs(c);
+    let sq = [WIDE, WIDE];
+    let (d1, d2) = (dispatch_of(c, key, [a, b]), dispatch_of(c, key, [b, a]));
+    let (z, y) = (typed(c, "mm", &[d1, d1], ""), typed(c, "mm", &[d2, d2], ""));
+    let sinks = [assign(c, "z", z, &sq), assign(c, "y", y, &sq)];
+    let data = door_data();
+    let got = run_door_plan("dispatch_group", c, &sinks, &["z", "y"], data.clone());
+    for (s, got) in got.iter().enumerate() {
+        let (first, other) = if data.2[s] == 0 {
+            (&data.0[s], &data.1[s])
+        } else {
+            (&data.1[s], &data.0[s])
+        };
+        assert_eq!(got[0], product(first, first), "Z, sample {s}");
+        assert_eq!(got[1], product(other, other), "Y, sample {s}");
+    }
+}
+
+#[test]
+fn a_value_an_arm_reads_keeps_its_plane_until_the_dispatch_and_gives_the_values_of_each_sample() {
+    // X = A B (stored), H = X A the first arm, W = B A the second (stored), Y = dispatch(k, H, W)
+    let c = kinds();
+    let (a, b, key) = door_inputs(c);
+    let sq = [WIDE, WIDE];
+    let x = typed(c, "mm", &[a, b], "");
+    let h = typed(c, "mm", &[x, a], "");
+    let w = typed(c, "mm", &[b, a], "");
+    let d = dispatch_of(c, key, [h, w]);
+    let sinks = [
+        assign(c, "x", x, &sq),
+        assign(c, "d", d, &sq),
+        assign(c, "w", w, &sq),
+    ];
+    let data = door_data();
+    let got = run_door_plan("arm_operand", c, &sinks, &["x", "d", "w"], data.clone());
+    for (s, got) in got.iter().enumerate() {
+        let (a, b) = (&data.0[s], &data.1[s]);
+        let (x, w) = (product(a, b), product(b, a));
+        let y = if data.2[s] == 0 {
+            product(&x, a)
+        } else {
+            w.clone()
+        };
+        assert_eq!(got[0], x, "X, sample {s}");
+        assert_eq!(got[1], y, "Y, sample {s}");
+        assert_eq!(got[2], w, "W, sample {s}");
+    }
+}
+
+/// `y = b + (A x) (-1)` over the input plane `A` of `n x n` and the vectors `b` and `x` of `n`: the matrix-vector product read
+/// inside an expression the thread keeps as an item.
+fn product_in_an_item(n: i64) -> Fixture {
+    let (c, sq, line) = (kinds(), [n, n], [n]);
+    let a = square(c, "A", 0, n);
+    let (b, x) = (plane_of(c, "b", 1, &line), plane_of(c, "x", 2, &line));
+    let minus = make(c, "Const", "f64", &[], "(('literal', -1.0),)");
+    let y = typed(
+        c,
+        "add",
+        &[
+            b,
+            typed(c, "mul", &[typed(c, "mv", &[a, x], ""), minus], ""),
+        ],
+        "",
+    );
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::PlaneIn, "b", 1, &line),
+        wide(Role::PlaneIn, "x", 2, &line),
+        wide(Role::Mutable, "y", 3, &line),
+    ];
+    fixture(c, vec![assign(c, "y", y, &line)], "Float64", slots)
+}
+
+/// `C = A B` over the input planes `A` of `2 x 3` and `B` of `3 x 2`, both past the threshold, stored whole: `C`, of `2 x 2`, is
+/// at it, so the thread keeps the product as an item.
+fn small_product() -> Fixture {
+    let c = kinds();
+    let (a, b) = (plane_of(c, "A", 0, &[2, 3]), plane_of(c, "B", 1, &[3, 2]));
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &[2, 3]),
+        wide(Role::PlaneIn, "B", 1, &[3, 2]),
+        wide(Role::Mutable, "C", 2, &[2, 2]),
+    ];
+    fixture(
+        c,
+        vec![assign(c, "C", typed(c, "mm", &[a, b], ""), &[2, 2])],
+        "Float64",
+        slots,
+    )
+}
+
+#[test]
+fn a_wide_input_an_operator_expression_reads_is_taken_as_the_sample_s_item_and_gives_the_values_of_each_sample(
+) {
+    // y = b - A x with A of 3 x 3 (past the threshold, a fold the operator spells) in an expression the thread keeps as an item
+    let (n, samples) = (3usize, 2);
+    let (a, b, x) = (
+        small(n * n * samples, 3),
+        small(n * samples, 5),
+        small(n * samples, 2),
+    );
+    let planes = [
+        ("A", false, a.clone()),
+        ("b", false, b.clone()),
+        ("x", false, x.clone()),
+        ("y", false, vec![0.0; n * samples]),
+    ];
+    let got = run(
+        "item_product",
+        &product_in_an_item(n as i64),
+        &plane_driver(&planes, samples),
+    );
+    // Oracle: b - A x per sample, over small integers, so exact in any order
+    let mut want = vec![0.0; n * samples];
+    for s in 0..samples {
+        for r in 0..n {
+            let ax: f64 = (0..n)
+                .map(|c| component(&a, (r, c, s), n, samples) * x[c * samples + s])
+                .sum();
+            want[r * samples + s] = b[r * samples + s] - ax;
+        }
+    }
+    let start = (n * n + 2 * n) * samples;
+    assert_eq!(got[start..].to_vec(), want);
+}
+
+#[test]
+fn wide_inputs_a_product_spelled_as_an_operator_reads_are_taken_as_the_sample_s_items_and_give_the_values_of_each_sample(
+) {
+    let samples = 2;
+    let (a, b) = (small(6 * samples, 3), small(6 * samples, 5));
+    let planes = [
+        ("A", false, a.clone()),
+        ("B", false, b.clone()),
+        ("C", false, vec![0.0; 4 * samples]),
+    ];
+    let got = run(
+        "operator_product",
+        &small_product(),
+        &plane_driver(&planes, samples),
+    );
+    // Oracle: the product per sample over small integers, exact in any order (entry (r, c) of sample s at (r cols + c) samples + s)
+    let mut want = vec![0.0; 4 * samples];
+    for s in 0..samples {
+        for k in 0..4 {
+            let (r, c) = (k / 2, k % 2);
+            want[k * samples + s] = (0..3)
+                .map(|j| a[(r * 3 + j) * samples + s] * b[(j * 2 + c) * samples + s])
+                .sum();
+        }
+    }
+    assert_eq!(got[12 * samples..].to_vec(), want);
 }

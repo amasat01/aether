@@ -147,12 +147,21 @@ pub struct Positions {
 /// its statement is emitted (a value read of the loop looks them up after).
 #[derive(Default)]
 pub struct LoopNames {
-    /// The C++ names of each loop's carried locals, by loop position.
-    carries: Vec<(usize, Vec<String>)>,
+    /// The carried locals of each emitted loop.
+    carries: Vec<Carried>,
     /// The per-sample iteration counter name of a loop, by loop position.
     counters: Vec<(usize, String)>,
     /// The tape array of a forward loop's carried slot, by (loop position, slot).
     tapes: Vec<((usize, usize), String)>,
+}
+
+/// The carried locals of one emitted loop: their C++ names, each with whether the held plan keeps it in a plane (answered
+/// where the loop is emitted, from its initial value).
+pub struct Carried {
+    /// The loop's suffix.
+    pub pos: usize,
+    /// Each carried local's name and whether it is held.
+    pub locals: Vec<(String, bool)>,
 }
 
 /// The table of a walk, built once by `Table::build`: the context and walk it reads, the rows with
@@ -210,13 +219,14 @@ impl Table {
     pub fn index_loop(&mut self, h: u32, pos: usize) {
         self.loop_pos.push((h, pos))
     }
-    /// The carried locals' names of each emitted loop, by loop position.
-    pub fn carry_names(&self) -> &[(usize, Vec<String>)] {
+    /// The carried locals of each emitted loop.
+    pub fn carry_names(&self) -> &[Carried] {
         &self.names.carries
     }
-    /// Records the carried locals' names of the loop at `pos`.
-    pub fn record_carries(&mut self, pos: usize, names: Vec<String>) {
-        self.names.carries.push((pos, names))
+    /// Records the carried locals of the loop with the suffix `pos`: their names and whether each is held.
+    pub fn record_carries(&mut self, pos: usize, names: Vec<String>, held: Vec<bool>) {
+        let locals = names.into_iter().zip(held).collect();
+        self.names.carries.push(Carried { pos, locals })
     }
     /// The iteration counter name of each loop that has one, by loop position.
     pub fn count_names(&self) -> &[(usize, String)] {

@@ -54,12 +54,12 @@ pub fn value(f: &Frame, p: usize) -> Result<Out, Refusal> {
     let names = f
         .carry_names()
         .iter()
-        .find(|c| c.0 == pos)
+        .find(|c| c.pos == pos)
         .ok_or_else(|| nib("a loop value read before its loop"))?;
     let name = names
-        .1
+        .locals
         .get(slot)
-        .cloned()
+        .map(|l| l.0.clone())
         .ok_or_else(|| fault("a loop value of a missing carry"))?;
     f.add_read(&name);
     Ok(Out::Value(name, None))
@@ -539,7 +539,8 @@ fn declare_locals(
     planed: Vec<bool>,
 ) -> Result<LoopLocals, Refusal> {
     let (pos, lp) = (head.pos, head.lp);
-    f.record_carries(pos, head.names.clone());
+    let held = held_carries(f, &head.inits)?;
+    f.record_carries(pos, head.names.clone(), held);
     for j in (0..head.carries.len()).filter(|&j| !planed[j]) {
         let init = f.arg(head.inits[j])?;
         f.declare_var(
@@ -817,6 +818,11 @@ fn emit_results(f: &mut Frame, head: &LoopHead, locals: &LoopLocals) -> Result<(
         f.emit(format!("if ({}) break;", f.names.exit_flag(pos).text))
     }
     Ok(())
+}
+
+/// Whether the held plan keeps each carry of a loop whose initial values are `inits` in a plane.
+pub(crate) fn held_carries(f: &Frame, inits: &[u32]) -> Result<Vec<bool>, Refusal> {
+    inits.iter().map(|&init| is_held(f, init)).collect()
 }
 
 /// Whether a loop's init (by handle) is placed in a held plane: the held plan keeps the carry there across trips.

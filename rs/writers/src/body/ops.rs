@@ -62,11 +62,30 @@ pub fn op(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     if let Some(out) = whole_value(f, p, kind, &args)? {
         return Ok(out);
     }
+    let args = item_operands(f, p, kind, args);
     let ranks: Vec<usize> = f.opp(p).iter().map(|&q| f.node(q).rank()).collect();
     match scalar_text(f, p, kind, &args, &ranks)? {
         Some(text) => Ok(Out::Value(text, None)),
         None => tensor_value(f, p, kind, &args, &ranks),
     }
+}
+
+/// The operands of an operator expression as it takes them: a wide input, which every other reader reads where it lies through
+/// its proxy, is read here as the sample's item; a component read takes the proxy as it is.
+fn item_operands(f: &Frame, p: usize, kind: OpKind, args: Vec<String>) -> Vec<String> {
+    if matches!(kind, OpKind::Component | OpKind::ComponentAt) {
+        return args;
+    }
+    args.into_iter()
+        .zip(f.opp(p))
+        .map(|(text, &q)| {
+            if linalg::is_wide_input(f, q) {
+                format!("{text}.get()")
+            } else {
+                text
+            }
+        })
+        .collect()
 }
 
 /// A product or a vector reduction past the fold threshold, spelled as its `aether::rt` twin; none
@@ -853,7 +872,7 @@ fn reads_by_element(f: &Frame, q: usize) -> bool {
 
 /// Whether the thread keeps the value at `q` as an item of its own: a vector of any length, which the held plan leaves to the
 /// thread, or a value of at most `rolled_fold_min` elements.
-fn is_thread_item(f: &Frame, q: usize) -> bool {
+pub(super) fn is_thread_item(f: &Frame, q: usize) -> bool {
     f.node(q).rank() == 1 || f.node(q).numel() <= f.unit.build.form.rolled_fold_min as usize
 }
 

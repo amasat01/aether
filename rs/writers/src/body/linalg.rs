@@ -84,6 +84,9 @@ const STORE_CLASSES: [&str; 4] = ["TeamStore", "TeamCopy", "ScatterLog", "LogSto
 /// taking it as the matrix (factorisation) or the right-hand side (solve), a team store, or a
 /// component read, and at least one is a call.
 pub fn leaf_is_proxy(f: &Frame, p: usize) -> bool {
+    if is_wide_input(f, p) {
+        return true;
+    }
     let (mut proxied, mut all_read) = (false, true);
     let readers = super::values::reader_kinds(f, p).unwrap_or_default();
     all_read &= !readers.is_empty();
@@ -105,6 +108,15 @@ pub fn leaf_is_proxy(f: &Frame, p: usize) -> bool {
         all_read &= library_use || (kind == Some(OpKind::Component) && slot == 0);
     }
     proxied && all_read
+}
+
+/// Whether the leaf at `p` is an input or lookup plane above the item limit: the sample's row read where it lies, whoever
+/// reads it, as the plane does not change while the sample runs.
+pub(super) fn is_wide_input(f: &Frame, p: usize) -> bool {
+    f.node(p).class == Class::Leaf
+        && !super::ops::is_thread_item(f, p)
+        && text_field(f.ctx(), f.node(p).h, "role")
+            .is_ok_and(|role| matches!(role.as_str(), "plane_in" | "lookup"))
 }
 
 /// The plane target a library result is written into directly: the own-column store of the only
@@ -201,16 +213,13 @@ pub(super) fn lies_in_plane(f: &Frame, name: &str) -> Result<bool, Refusal> {
     Ok(is_fresh(f, name) || is_held_carry(f, name)?)
 }
 
-/// Whether `name` is a carry of a loop of the walk that the held plan keeps in a plane: the view of its slice, an item.
+/// Whether `name` is a carry of a loop of the walk that the held plan keeps in a plane (the view of its slice, an item), as
+/// the loop that carries it recorded when it was emitted.
 pub(super) fn is_held_carry(f: &Frame, name: &str) -> Result<bool, Refusal> {
-    for (pos, names) in f.carry_names().to_vec() {
-        let Some(j) = names.iter().position(|n| n == name) else {
-            continue;
-        };
-        let init = safe::operands(f.ctx(), f.node(pos).h).map_err(crate::ir::refused)?[j];
-        return super::loops::is_held(f, init);
-    }
-    Ok(false)
+    Ok(f.carry_names()
+        .iter()
+        .flat_map(|c| &c.locals)
+        .any(|(n, held)| n == name && *held))
 }
 
 /// Whether the node at `q` is the leaf of a held plane: the lookup plane the held plan reads by `table_read`.

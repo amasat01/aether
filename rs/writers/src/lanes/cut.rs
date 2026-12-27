@@ -358,7 +358,8 @@ fn emit_cut(f: &mut Frame, cuts: &mut Vec<CutLoop>, lp: u32) -> Result<(), Refus
             names[j] = f.peek_arg(head.inits[j])?
         }
     }
-    f.record_carries(pos, names.clone());
+    let held = crate::body::loops::held_carries(f, &head.inits)?;
+    f.record_carries(pos, names.clone(), held);
     let init_texts = head
         .inits
         .iter()
