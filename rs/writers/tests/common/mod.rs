@@ -54,7 +54,19 @@ pub fn shaped(
     ops: &[u32],
     fields: &str,
 ) -> u32 {
+    tagged(c, (class, dtype, None), shape, ops, fields)
+}
+
+/// A node of the class, dtype and tag (a factorisation's kind of value, or none) and of the shape over the operands.
+pub fn tagged(
+    c: RxCtxPtr,
+    (class, dtype, tag): (&str, &str, Option<&str>),
+    shape: &[i64],
+    ops: &[u32],
+    fields: &str,
+) -> u32 {
     let (class, dtype) = (CString::new(class).unwrap(), CString::new(dtype).unwrap());
+    let tag = tag.map(|t| CString::new(t).unwrap());
     let mut out = u32::MAX;
     // SAFETY: `c` is a live context and every pointer is valid for the length given beside it.
     let status = unsafe {
@@ -64,7 +76,7 @@ pub fn shaped(
             dtype.as_ptr(),
             shape.as_ptr(),
             shape.len(),
-            std::ptr::null(),
+            tag.as_ref().map_or(std::ptr::null(), |t| t.as_ptr()),
             ops.as_ptr(),
             ops.len(),
             fields.as_ptr().cast(),

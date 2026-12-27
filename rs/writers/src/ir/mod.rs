@@ -8,6 +8,68 @@ use aether_contract::names::{self, written_role, CompanionPart};
 use aether_contract::refuse::{fault, from_status, Refusal};
 use raptor_door::safe::{self, DoorError, Part, RxCtxPtr};
 
+/// The texts the core lists under `name` (one text for a fact that is a single value), read through the door.
+///
+/// # Errors
+/// The door's refusal when the core lists nothing under `name`.
+pub fn core_names(ctx: RxCtxPtr, name: &str) -> Result<Vec<String>, Refusal> {
+    use raptor_door::decl::{rx_const_names, RX_OK, RX_TRUNC};
+    let text = std::ffi::CString::new(name)
+        .map_err(|_| fault(format!("the name {name:?} holds a NUL")))?;
+    let (mut len, mut count) = (0usize, 0usize);
+    // SAFETY: the context is live, the name outlives the call, no buffer is given and `len` and `count` take one write each.
+    let status = unsafe {
+        rx_const_names(
+            ctx.raw(),
+            text.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            &mut len,
+            &mut count,
+        )
+    };
+    if status != RX_TRUNC && status != RX_OK {
+        return Err(refused(safe::failed(ctx, status)));
+    }
+    let mut buf = vec![0u8; len + 1];
+    // SAFETY: as above, `buf` is valid for `len + 1` bytes.
+    let status = unsafe {
+        rx_const_names(
+            ctx.raw(),
+            text.as_ptr(),
+            buf.as_mut_ptr().cast(),
+            len + 1,
+            &mut len,
+            &mut count,
+        )
+    };
+    if status != RX_OK {
+        return Err(refused(safe::failed(ctx, status)));
+    }
+    buf.truncate(len);
+    let texts =
+        String::from_utf8(buf).map_err(|_| fault(format!("the core's {name} is not UTF-8")))?;
+    Ok(texts.split_terminator('\0').map(String::from).collect())
+}
+
+/// The elements of the largest matrix that stays in the thread, the core's `held.THREAD_ELEMENTS_MAX`: the held plan places every
+/// matrix of more elements, and the writer holds nothing of more on a thread's stack.
+///
+/// # Errors
+/// The door's refusal, or a fact that is not one count.
+pub fn thread_elements_max(ctx: RxCtxPtr) -> Result<usize, Refusal> {
+    let name = "held.THREAD_ELEMENTS_MAX";
+    match core_names(ctx, name)?.as_slice() {
+        [count] => count
+            .parse()
+            .map_err(|_| fault(format!("the core's {name} is {count:?}, not a count"))),
+        other => Err(fault(format!(
+            "the core's {name} is {} texts, not one count",
+            other.len()
+        ))),
+    }
+}
+
 /// The refusal a door error stands for: a construct the core refuses is not written, a bad argument is a bad request,
 /// anything else is a fault. The reason is the door's.
 #[must_use]

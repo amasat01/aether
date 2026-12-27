@@ -90,6 +90,23 @@ else()
   endif()
 endif()
 
+# test_Linalg.cpp and test_LinalgHeld.cpp instantiate the library's
+# factorisations at the same types as test_ExprRt.cpp and test_LinalgTeam.cpp,
+# which are built with contraction off, and the linker keeps one copy of each
+# instantiation for the whole binary: a contracted copy from one of them would
+# replace the uncontracted one the others compare bit for bit (the Cholesky
+# factor of order 5 of ExprRt.LinalgProxiesMatchPointers moved without this).
+# test_LinalgHeld.cpp also compares held storage with the arrays bit for bit.
+if (AETHER_CPP_MODE)
+  foreach(shared test_Linalg.cpp test_LinalgHeld.cpp)
+    if (EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${shared})
+      set_source_files_properties(${shared} PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+    endif()
+  endforeach()
+  # the linalg suite with contraction on is its own binary, aether_linalg_contracted, defined below
+  set_source_files_properties(linalg_contracted.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=fast")
+endif()
+
 # test_Bundle.{cpp,cu} compares the bundle/DeviceBundle path against the
 # scalar path for bit-identity, same trap as test_PacketExpr above — the
 # quat-sandwich chain (QuatMul/QuatConj Hamilton products, sums-of-products)
@@ -233,6 +250,11 @@ message(STATUS "> packet-math kernel TUs: " "${AETHER_PM_SOURCES}")
 add_executable(aether_tests ${TEST_FILES})
 target_link_libraries(aether_tests aether GTest::gtest_main)
 target_include_directories(aether_tests PRIVATE ../)
+if (AETHER_CPP_MODE)
+  add_executable(aether_linalg_contracted linalg_contracted.cpp)
+  target_link_libraries(aether_linalg_contracted aether GTest::gtest_main)
+  target_include_directories(aether_linalg_contracted PRIVATE ../)
+endif()
 # The packet-math faithful-rounding gate's committed hard-case set (read at
 # run time by test_PacketMath_common.h).
 target_compile_definitions(aether_tests PRIVATE AETHER_PM_HOOK_BUILT=${AETHER_PM_HOOK_BUILT})

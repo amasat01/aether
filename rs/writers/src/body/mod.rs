@@ -218,6 +218,9 @@ pub struct Frame<'e> {
     pub pointer_outputs: Vec<String>,
     /// Whether the walk is a function's: its one sink is the returned value, written as `return <value>;`.
     pub returns: bool,
+    /// The elements of the largest matrix the thread keeps as an item of its own (the core's `held.THREAD_ELEMENTS_MAX`); a
+    /// larger one is held. Rolling reads its own number, `rolled_fold_min`.
+    pub thread_elements_max: usize,
     /// The wing the unit is written for, as the core reads it.
     wing: WingView,
     /// The banded `sincos` pairs bound so far, by the position of the shared operand: the names of the sine and the cosine.

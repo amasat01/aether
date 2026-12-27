@@ -11,7 +11,7 @@
  * The factorisation reads `S = (A + A^T) / 2`, so a non-symmetric `A` gives
  * the factor of its symmetric part, bit for bit what `cholesky` returns for
  * that symmetric part. A column whose pivot is not positive (`!(d > 0)`, so a
- * NaN fails too) stops the factorisation: `info` is that column, 1-based as
+ * NaN fails too) stops the factorisation: `info(f)` is that column, 1-based as
  * LAPACK `potrf` numbers it, the columns before it are complete and the rest
  * of `l` is zero. `choleskyFrom` wraps a factor the caller built.
  */
@@ -27,11 +27,17 @@
 namespace aether {
 namespace linalg {
 
-/** @brief Result of `cholesky`: the lower factor (upper part zero) and its status. */
-template<class T, std::size_t N>
+/**
+ * @brief Result of `cholesky`: the lower factor (upper part zero) and its status, in the storage `L` and `I`: arrays by
+ *        default (the factor in the thread), or a sample's held slices (an item, or the proxy of a view at the sample) that
+ *        the routines read and write in place.
+ */
+template<class T, std::size_t N, class L = T[N * N], class I = std::int32_t[1]>
 struct Cholesky {
-    T l[N * N];         ///< Lower factor, row-major; partial when `info > 0`.
-    std::int32_t info;  ///< 0 on success; `k > 0` when column `k` (1-based) was not positive.
+    /** @brief The elements of the INT32 part `ints`. */
+    static constexpr std::size_t ints_count = 1;
+    L l;     ///< Lower factor, row-major; partial when `info(f) > 0`.
+    I ints;  ///< `info(f)`: 0 on success; `k > 0` when column `k` (1-based) was not positive.
 };
 
 /**
@@ -42,35 +48,41 @@ struct Cholesky {
  * @param f   The factorisation, overwritten.
  * @param a   `N x N`, row-major.
  */
-template<std::size_t N, class T, class A>
+template<std::size_t N, class T, class FL, class FI, class A>
     requires(detail::operand<A> && std::is_same_v<T, detail::value_t<A>>)
-AETHER_DEVICEHOST() void cholesky(Cholesky<T, N>& f, const A& a)
+AETHER_DEVICEHOST() void cholesky(Cholesky<T, N, FL, FI>& f, const A& a)
 {
     static_assert(detail::supported_v<T, N>, "aether::linalg: T must be float or double and 1 <= N <= 32");
-    f.info = 0;
-    detail::zeroFill(f.l, N * N);
+    detail::infoAt(f) = 0;
+    AETHER_NO_UNROLL()
+    for (std::size_t i = 0; i < N; ++i) {
+        AETHER_NO_UNROLL()
+        for (std::size_t j = 0; j < N; ++j) {
+            detail::elemAt<N>(f.l, i, j) = T(0);
+        }
+    }
     AETHER_NO_UNROLL()
     for (std::size_t j = 0; j < N; ++j) {
-        if (f.info == 0) {
+        if (info(f) == 0) {
             T d = detail::symAt<N>(a, j, j);
             AETHER_NO_UNROLL()
             for (std::size_t k = 0; k < j; ++k) {
-                d -= f.l[j * N + k] * f.l[j * N + k];
+                d -= detail::elemAt<N>(f.l, j, k) * detail::elemAt<N>(f.l, j, k);
             }
             if (d > T(0)) {
                 const T ljj = math::sqrt(d);
-                f.l[j * N + j] = ljj;
+                detail::elemAt<N>(f.l, j, j) = ljj;
                 AETHER_NO_UNROLL()
                 for (std::size_t i = j + 1; i < N; ++i) {
                     T s = detail::symAt<N>(a, i, j);
                     AETHER_NO_UNROLL()
                     for (std::size_t k = 0; k < j; ++k) {
-                        s -= f.l[i * N + k] * f.l[j * N + k];
+                        s -= detail::elemAt<N>(f.l, i, k) * detail::elemAt<N>(f.l, j, k);
                     }
-                    f.l[i * N + j] = s / ljj;
+                    detail::elemAt<N>(f.l, i, j) = s / ljj;
                 }
             } else {
-                f.info = static_cast<std::int32_t>(j + 1);
+                detail::infoAt(f) = static_cast<std::int32_t>(j + 1);
             }
         }
     }
@@ -93,10 +105,10 @@ AETHER_DEVICEHOST() Cholesky<detail::value_t<A>, N> cholesky(const A& a)
 
 /**
  * @brief The factorisation of a lower triangular `l` taken as the factor itself
- *        (`S = L L^T`), into `f`: `f.l` is the lower triangle of `l`, the part above
+ *        (`S = L L^T`), into `f`: its factor is the lower triangle of `l`, the part above
  *        the diagonal is never read.
  *
- * The status is read from the diagonal alone: `info` is the first column (1-based)
+ * The status is read from the diagonal alone: `info(f)` is the first column (1-based)
  * whose entry is not positive and finite (`!(d > 0)`, so zero, negative and NaN
  * fail, and so does infinity). A failed factor is all zeros, so every solve against
  * it returns zeros. The entries below the diagonal are not checked.
@@ -105,44 +117,44 @@ AETHER_DEVICEHOST() Cholesky<detail::value_t<A>, N> cholesky(const A& a)
  * @param f   The factorisation, overwritten.
  * @param l   `N x N`, row-major.
  */
-template<std::size_t N, class T, class A>
+template<std::size_t N, class T, class FL, class FI, class A>
     requires(detail::operand<A> && std::is_same_v<T, detail::value_t<A>>)
-AETHER_DEVICEHOST() void choleskyFrom(Cholesky<T, N>& f, const A& l)
+AETHER_DEVICEHOST() void choleskyFrom(Cholesky<T, N, FL, FI>& f, const A& l)
 {
     static_assert(detail::supported_v<T, N>, "aether::linalg: T must be float or double and 1 <= N <= 32");
-    f.info = 0;
+    detail::infoAt(f) = 0;
     AETHER_NO_UNROLL()
     for (std::size_t j = 0; j < N; ++j) {
         const T d = detail::elemAt<N>(l, j, j);
-        if (f.info == 0 && !(d > T(0) && math::isfinite(d))) {
-            f.info = static_cast<std::int32_t>(j + 1);
+        if (info(f) == 0 && !(d > T(0) && math::isfinite(d))) {
+            detail::infoAt(f) = static_cast<std::int32_t>(j + 1);
         }
     }
     AETHER_NO_UNROLL()
     for (std::size_t i = 0; i < N; ++i) {
         AETHER_NO_UNROLL()
         for (std::size_t j = 0; j < N; ++j) {
-            f.l[i * N + j] = (f.info == 0 && j <= i) ? detail::elemAt<N>(l, i, j) : T(0);
+            detail::elemAt<N>(f.l, i, j) = (info(f) == 0 && j <= i) ? detail::elemAt<N>(l, i, j) : T(0);
         }
     }
 }
 
 /**
- * @brief The factor as a user-visible matrix: `f.l`, or all zeros when the
+ * @brief The factor as a user-visible matrix: the lower factor of `f`, or all zeros when the
  *        factorisation failed.
  *
  * @param f    Factorisation.
  * @param out  `N x N`, row-major.
  */
-template<class T, std::size_t N, class X>
+template<class T, std::size_t N, class FL, class FI, class X>
     requires detail::operand<X>
-AETHER_DEVICEHOST() void choleskyFactor(const Cholesky<T, N>& f, X&& out)
+AETHER_DEVICEHOST() void choleskyFactor(const Cholesky<T, N, FL, FI>& f, X&& out)
 {
     AETHER_NO_UNROLL()
     for (std::size_t i = 0; i < N; ++i) {
         AETHER_NO_UNROLL()
         for (std::size_t j = 0; j < N; ++j) {
-            detail::elemAt<N>(out, i, j) = (f.info == 0) ? f.l[i * N + j] : T(0);
+            detail::elemAt<N>(out, i, j) = (info(f) == 0) ? detail::elemAt<N>(f.l, i, j) : T(0);
         }
     }
 }
@@ -156,11 +168,11 @@ AETHER_DEVICEHOST() void choleskyFactor(const Cholesky<T, N>& f, X&& out)
  * @param b   `N x K`, row-major.
  * @param x   `N x K`, row-major. May be `b` (in-place).
  */
-template<std::size_t K = 1, class T, std::size_t N, class B, class X>
+template<std::size_t K = 1, class T, std::size_t N, class FL, class FI, class B, class X>
     requires(detail::operand<B> && detail::operand<X>)
-AETHER_DEVICEHOST() void choSolve(const Cholesky<T, N>& f, const B& b, X&& x)
+AETHER_DEVICEHOST() void choSolve(const Cholesky<T, N, FL, FI>& f, const B& b, X&& x)
 {
-    if (f.info == 0) {
+    if (info(f) == 0) {
         detail::triColumns<N, K, true, true>(f.l, b, x);
     } else {
         AETHER_NO_UNROLL()

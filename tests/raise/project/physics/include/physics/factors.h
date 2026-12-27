@@ -143,13 +143,13 @@ void factorStatus(const View<const double, extents<N, N, dyn>> a,
     auto lu                 = aether::linalg::lu<N>(matrix);
     auto chol               = aether::linalg::cholesky<N>(matrix);
     auto eig                = aether::linalg::eigh<N>(matrix);
-    Int32 luStatus          = lu.info;
+    Int32 luStatus          = aether::linalg::info(lu);
     luFailed[i]             = (luStatus > 0) ? Real(1.0) : Real(0.0);
-    luSecond[i]             = (lu.info == 2) ? Real(1.0) : Real(0.0);
-    cholFailed[i]           = (chol.info > 0) ? Real(1.0) : Real(0.0);
-    cholSecond[i]           = (chol.info == 2) ? Real(1.0) : Real(0.0);
-    eighSet[i]              = (eig.info > 0) ? Real(1.0) : Real(0.0);
-    eighClose[i]            = (eig.info == 2) ? Real(1.0) : Real(0.0);
+    luSecond[i]             = (aether::linalg::info(lu) == 2) ? Real(1.0) : Real(0.0);
+    cholFailed[i]           = (aether::linalg::info(chol) > 0) ? Real(1.0) : Real(0.0);
+    cholSecond[i]           = (aether::linalg::info(chol) == 2) ? Real(1.0) : Real(0.0);
+    eighSet[i]              = (aether::linalg::info(eig) > 0) ? Real(1.0) : Real(0.0);
+    eighClose[i]            = (aether::linalg::info(eig) == 2) ? Real(1.0) : Real(0.0);
 }
 
 /// The eigenvalues and the three eigenvector columns of a symmetric 3 x 3

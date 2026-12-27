@@ -25,23 +25,23 @@ namespace linalg {
 namespace detail {
 
 /** @brief One column of `triLower`, in place: `L y = x` by forward substitution. */
-template<std::size_t N, class T>
-AETHER_DEVICEHOST() void triLowerColumn(const T* l, T* x)
+template<std::size_t N, class L, class T>
+AETHER_DEVICEHOST() void triLowerColumn(const L& l, T* x)
 {
     AETHER_NO_UNROLL()
     for (std::size_t i = 0; i < N; ++i) {
         T s = x[i];
         AETHER_NO_UNROLL()
         for (std::size_t j = 0; j < i; ++j) {
-            s -= l[i * N + j] * x[j];
+            s -= elemAt<N>(l, i, j) * x[j];
         }
-        x[i] = s / l[i * N + i];
+        x[i] = s / elemAt<N>(l, i, i);
     }
 }
 
 /** @brief One column of `triUpperT`, in place: `L^T y = x` by back substitution. */
-template<std::size_t N, class T>
-AETHER_DEVICEHOST() void triUpperTColumn(const T* l, T* x)
+template<std::size_t N, class L, class T>
+AETHER_DEVICEHOST() void triUpperTColumn(const L& l, T* x)
 {
     AETHER_NO_UNROLL()
     for (std::size_t r = 0; r < N; ++r) {
@@ -49,16 +49,17 @@ AETHER_DEVICEHOST() void triUpperTColumn(const T* l, T* x)
         T s = x[i];
         AETHER_NO_UNROLL()
         for (std::size_t j = i + 1; j < N; ++j) {
-            s -= l[j * N + i] * x[j];
+            s -= elemAt<N>(l, j, i) * x[j];
         }
-        x[i] = s / l[i * N + i];
+        x[i] = s / elemAt<N>(l, i, i);
     }
 }
 
 /** @brief Run `Lower`-then-`UpperT` column solvers over the `K` columns of `b`, writing `x` (`b` may be `x`). */
-template<std::size_t N, std::size_t K, bool Lower, bool UpperT, class T, class B, class X>
-AETHER_DEVICEHOST() void triColumns(const T* l, const B& b, X&& x)
+template<std::size_t N, std::size_t K, bool Lower, bool UpperT, class L, class B, class X>
+AETHER_DEVICEHOST() void triColumns(const L& l, const B& b, X&& x)
 {
+    using T = value_t<L>;
     AETHER_NO_UNROLL()
     for (std::size_t c = 0; c < K; ++c) {
         T col[N];
@@ -86,15 +87,15 @@ AETHER_DEVICEHOST() void triColumns(const T* l, const B& b, X&& x)
  *
  * @tparam N  Dimension of `L`.
  * @tparam K  Number of right-hand sides (columns of `B` and `X`).
- * @param l   Lower-triangular `N x N`, row-major (strict upper part unread).
+ * @param l   Lower-triangular `N x N`, row-major (pointer or per-sample operand; strict upper part unread).
  * @param b   Right-hand side, `N x K` row-major (pointer or per-sample operand).
  * @param x   Solution, `N x K` row-major. May be `b` (in-place).
  */
-template<std::size_t N, std::size_t K = 1, class T, class B, class X>
-    requires(detail::operand<B> && detail::operand<X>)
-AETHER_DEVICEHOST() void triLower(const T* l, const B& b, X&& x)
+template<std::size_t N, std::size_t K = 1, class L, class B, class X>
+    requires(detail::operand<L> && detail::operand<B> && detail::operand<X>)
+AETHER_DEVICEHOST() void triLower(const L& l, const B& b, X&& x)
 {
-    static_assert(detail::supported_v<T, N>, "aether::linalg: T must be float or double and 1 <= N <= 32");
+    static_assert(detail::supported_v<detail::value_t<L>, N>, "aether::linalg: T must be float or double and 1 <= N <= 32");
     detail::triColumns<N, K, true, false>(l, b, x);
 }
 
@@ -103,15 +104,15 @@ AETHER_DEVICEHOST() void triLower(const T* l, const B& b, X&& x)
  *
  * @tparam N  Dimension of `L`.
  * @tparam K  Number of right-hand sides.
- * @param l   Lower-triangular `N x N`, row-major (strict upper part unread).
+ * @param l   Lower-triangular `N x N`, row-major (pointer or per-sample operand; strict upper part unread).
  * @param b   Right-hand side, `N x K` row-major (pointer or per-sample operand).
  * @param x   Solution, `N x K` row-major. May be `b` (in-place).
  */
-template<std::size_t N, std::size_t K = 1, class T, class B, class X>
-    requires(detail::operand<B> && detail::operand<X>)
-AETHER_DEVICEHOST() void triUpperT(const T* l, const B& b, X&& x)
+template<std::size_t N, std::size_t K = 1, class L, class B, class X>
+    requires(detail::operand<L> && detail::operand<B> && detail::operand<X>)
+AETHER_DEVICEHOST() void triUpperT(const L& l, const B& b, X&& x)
 {
-    static_assert(detail::supported_v<T, N>, "aether::linalg: T must be float or double and 1 <= N <= 32");
+    static_assert(detail::supported_v<detail::value_t<L>, N>, "aether::linalg: T must be float or double and 1 <= N <= 32");
     detail::triColumns<N, K, false, true>(l, b, x);
 }
 

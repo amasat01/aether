@@ -313,12 +313,15 @@ fn rebound_views(pre: &Buffer, step: &Buffer, live_ins: &mut Vec<(String, Ty)>) 
         .collect();
     live_ins.retain(|l| !views.iter().any(|view| view.1 == l.0));
     let mut at: Vec<usize> = views.iter().map(|view| view.0).collect();
-    // a sample's proxy is taken from a view of the whole plane, declared just before it in the head: that line is bound
-    // again too
+    // a sample's proxy is taken from a view of the whole plane, declared just before it in the head, and a view of a table
+    // reads the table the head declares: those lines are bound again too
     for &(line, _) in &views {
         for name in head_names_in(pre, &head, line) {
             let view = pre.decls.iter().find(|d| d.name.text == name);
-            if let Some(view) = view.filter(|d| is_slice_view(d) && !at.contains(&d.line)) {
+            let read = |d: &&crate::body::frame::buffer::Decl| {
+                (is_slice_view(d) || d.name.kind == NameKind::Table) && !at.contains(&d.line)
+            };
+            if let Some(view) = view.filter(read) {
                 at.push(view.line);
             }
         }
@@ -340,7 +343,7 @@ fn refuse_wide_live_ins(
     live_ins: &[(String, Ty)],
     sample_free: &SampleFree,
 ) -> Result<(), Refusal> {
-    let limit = f.unit.build.form.rolled_fold_min as usize;
+    let limit = f.thread_elements_max;
     let wide = live_ins.iter().find(|(name, ty)| {
         ty.shape.len() >= 2
             && ty.shape.iter().product::<usize>() > limit
@@ -358,7 +361,7 @@ fn refuse_wide_live_ins(
 
 /// The step with each factorisation it reads made again at its start from its operand, and those factorisations taken out of
 /// the live values: a factorisation is its work struct in the thread, never copied into a lane. Its operand is reached in the
-/// step as a view bound again, a live value, or a value carried as one when it is at most `rolled_fold_min`
+/// step as a view bound again, a live value, or a value carried as one when it is at most `thread_elements_max`
 /// elements; any other operand is refused, as carrying it would copy it into the lane.
 fn rebound_factors(
     f: &Frame,
@@ -403,8 +406,7 @@ fn rebound_factors(
             let small = operands.iter().find_map(|&o| {
                 let ty = crate::body::ty_of(f.ctx(), o).ok()?;
                 (f.arg(o).ok()? == *text
-                    && ty.shape.iter().product::<usize>()
-                        <= f.unit.build.form.rolled_fold_min as usize)
+                    && ty.shape.iter().product::<usize>() <= f.thread_elements_max)
                     .then_some(ty)
             });
             match small {
@@ -457,7 +459,7 @@ fn bound_from_inputs(
 }
 
 /// Whether a declaration of the head is a view bound in one line from nothing the head computes: a plane at the sample, the
-/// sample's slice of a held plane, or a table of constants.
+/// sample's slice of a held plane, or a table of constants (which the head declares, and which is bound again with it).
 fn is_view_of_nothing_computed(
     pre: &Buffer,
     head: &BTreeSet<String>,
@@ -468,7 +470,14 @@ fn is_view_of_nothing_computed(
         && d.constant
         && pre.reads[d.line]
             .iter()
-            .all(|name| *name == d.name.text || !head.contains(name))
+            .all(|name| *name == d.name.text || !head.contains(name) || is_table(pre, name))
+}
+
+/// Whether the head declares `name` as a table of constants.
+fn is_table(pre: &Buffer, name: &str) -> bool {
+    pre.decls
+        .iter()
+        .any(|d| d.name.text == name && d.name.kind == NameKind::Table)
 }
 
 /// The step with the head's lines at `at` (in the head's order) written again at its start, with what they read and declare.

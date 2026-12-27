@@ -192,7 +192,7 @@ void checkLuReconstructs(std::uint64_t seed)
     const std::vector<T> at = cast<T>(a);
     const Mat ar = widen(at.data(), N * N);
     const al::Lu<T, N> f = al::lu<N>(at.data());
-    ASSERT_EQ(f.info, 0);
+    ASSERT_EQ(al::info(f), 0);
     Mat l(N * N, 0.0), u(N * N, 0.0), pa = ar;
     for (std::size_t i = 0; i < N; ++i)
         for (std::size_t j = 0; j < N; ++j) {
@@ -204,7 +204,7 @@ void checkLuReconstructs(std::uint64_t seed)
                 l[i * N + j] = 1.0;
         }
     for (std::size_t k = 0; k < N; ++k) {
-        const std::size_t p = static_cast<std::size_t>(f.piv[k]);
+        const std::size_t p = static_cast<std::size_t>(f.ints[k]);
         ASSERT_GE(p, k);
         ASSERT_LT(p, N);
         for (std::size_t j = 0; j < N; ++j)
@@ -226,7 +226,7 @@ void checkLuSolve(std::uint64_t seed)
     for (T& v : b)
         v = static_cast<T>(rng.next());
     const al::Lu<T, N> f = al::lu<N>(a.data());
-    ASSERT_EQ(f.info, 0);
+    ASSERT_EQ(al::info(f), 0);
     al::luSolve<K>(f, b.data(), x.data());
     expectSolves<T>(widen(a.data(), N * N), widen(x.data(), N * K), widen(b.data(), N * K), N, K);
     al::luSolveT<K>(f, b.data(), xt.data());
@@ -242,7 +242,7 @@ void checkCholesky(std::uint64_t seed)
     Stream rng(seed);
     const std::vector<T> s = cast<T>(randomSpd(N, rng));
     const al::Cholesky<T, N> f = al::cholesky<N>(s.data());
-    ASSERT_EQ(f.info, 0);
+    ASSERT_EQ(al::info(f), 0);
     const Mat l = widen(f.l, N * N);
     for (std::size_t i = 0; i < N; ++i)
         for (std::size_t j = i + 1; j < N; ++j)
@@ -261,7 +261,7 @@ void checkChoSolve(std::uint64_t seed)
     for (T& v : b)
         v = static_cast<T>(rng.next());
     const al::Cholesky<T, N> f = al::cholesky<N>(s.data());
-    ASSERT_EQ(f.info, 0);
+    ASSERT_EQ(al::info(f), 0);
     al::choSolve<K>(f, b.data(), x.data());
     expectSolves<T>(widen(s.data(), N * N), widen(x.data(), N * K), widen(b.data(), N * K), N, K);
 }
@@ -272,9 +272,9 @@ void checkEigh(const Mat& s, const Mat& expectedW, bool allowClose)
     const std::vector<T> st = cast<T>(s);
     const Mat sr = widen(st.data(), N * N);
     const al::Eigh<T, N> r = al::eigh<N>(st.data());
-    EXPECT_EQ(r.info & 1, 0) << "not converged, n=" << N;
+    EXPECT_EQ(al::info(r) & 1, 0) << "not converged, n=" << N;
     if (!allowClose) {
-        EXPECT_EQ(r.info & 2, 0) << "n=" << N;
+        EXPECT_EQ(al::info(r) & 2, 0) << "n=" << N;
     }
     const Mat v = widen(r.v, N * N);
     double fro = 0;
@@ -382,9 +382,9 @@ TEST(LinalgLu, SolveResidualVectorAndMatrixRhs)
 TEST(LinalgLu, MatchesLapackGetrf)
 {
     const al::Lu<double, 4> f = al::lu<4>(gold::kA4);
-    EXPECT_EQ(f.info, 0);
+    EXPECT_EQ(al::info(f), 0);
     for (std::size_t i = 0; i < 4; ++i)
-        EXPECT_EQ(f.piv[i], gold::kPiv4[i]) << "pivot " << i;
+        EXPECT_EQ(f.ints[i], gold::kPiv4[i]) << "pivot " << i;
     for (std::size_t i = 0; i < 16; ++i)
         EXPECT_NEAR(f.a[i], gold::kLu4[i], 64 * eps<double>() * 8.0) << "packed LU entry " << i;
 }
@@ -415,10 +415,10 @@ TEST(LinalgLu, PivotTiesGoToTheLowestRow)
 {
     const double a[4] = { 2, 1, -2, 1 };
     const al::Lu<double, 2> f = al::lu<2>(a);
-    EXPECT_EQ(f.piv[0], 0);
-    EXPECT_EQ(f.info, 0);
+    EXPECT_EQ(f.ints[0], 0);
+    EXPECT_EQ(al::info(f), 0);
     const double b[4] = { 1, 1, 3, 1 };
-    EXPECT_EQ(al::lu<2>(b).piv[0], 1) << "the larger magnitude wins";
+    EXPECT_EQ(al::lu<2>(b).ints[0], 1) << "the larger magnitude wins";
 }
 
 namespace {
@@ -427,7 +427,7 @@ template<std::size_t N>
 void expectSingularPolicy(const double* a, int lapackInfo)
 {
     const al::Lu<double, N> f = al::lu<N>(a);
-    EXPECT_EQ(f.info, lapackInfo);
+    EXPECT_EQ(al::info(f), lapackInfo);
     double b[N], x[N], inv[N * N];
     for (std::size_t i = 0; i < N; ++i) {
         b[i] = static_cast<double>(i + 1);
@@ -461,7 +461,7 @@ TEST(LinalgLu, SingularInfoMatchesLapackAndEverythingIsZero)
 TEST(LinalgLu, FailedFactorKeepsThePartialFactorisation)
 {
     const al::Lu<double, 3> f = al::lu<3>(gold::kSingD);
-    EXPECT_EQ(f.info, 2);
+    EXPECT_EQ(al::info(f), 2);
     EXPECT_EQ(f.a[0], 1.0);
     EXPECT_EQ(f.a[8], 1.0) << "elimination carries on past the zero pivot";
 }
@@ -472,7 +472,7 @@ TEST(LinalgLu, SizeOneIsAScalarDivision)
     double x[1];
     EXPECT_EQ(al::solve<1>(a, b, x), 0);
     EXPECT_EQ(x[0], 0.5);
-    EXPECT_EQ(al::lu<1>(a).piv[0], 0);
+    EXPECT_EQ(al::lu<1>(a).ints[0], 0);
 }
 
 // ---------------------------------------------------------------- Cholesky
@@ -492,7 +492,7 @@ TEST(LinalgCholesky, ReconstructsTheMatrix)
 TEST(LinalgCholesky, MatchesLapackPotrf)
 {
     const al::Cholesky<double, 3> f = al::cholesky<3>(gold::kS3);
-    EXPECT_EQ(f.info, 0);
+    EXPECT_EQ(al::info(f), 0);
     for (std::size_t i = 0; i < 9; ++i)
         EXPECT_NEAR(f.l[i], gold::kChol3[i], 16 * eps<double>() * 8.0) << i;
     double l[9];
@@ -528,7 +528,7 @@ TEST(LinalgCholesky, ReadsTheSymmetricPartOfTheInput)
             sym[i * N + j] = 0.5 * a[i * N + j] + 0.5 * a[j * N + i];
     const al::Cholesky<double, N> f = al::cholesky<N>(a.data());
     const al::Cholesky<double, N> g = al::cholesky<N>(sym.data());
-    EXPECT_EQ(f.info, 0);
+    EXPECT_EQ(al::info(f), 0);
     EXPECT_EQ(std::memcmp(f.l, g.l, sizeof f.l), 0) << "cholesky(A) is bitwise cholesky(sym(A))";
 }
 
@@ -538,7 +538,7 @@ template<std::size_t N>
 void expectNotPositiveDefinite(const double* a, int lapackInfo)
 {
     const al::Cholesky<double, N> f = al::cholesky<N>(a);
-    EXPECT_EQ(f.info, lapackInfo);
+    EXPECT_EQ(al::info(f), lapackInfo);
     double l[N * N], b[N], x[N];
     al::choleskyFactor(f, l);
     EXPECT_TRUE(allPlusZero(l, N * N)) << "the projected factor is zero-filled";
@@ -568,7 +568,7 @@ TEST(LinalgCholesky, NotPositiveDefiniteInfoMatchesLapack)
 TEST(LinalgCholesky, FailedFactorKeepsTheCompletedColumns)
 {
     const al::Cholesky<double, 3> f = al::cholesky<3>(gold::kNpdC);
-    EXPECT_EQ(f.info, 2);
+    EXPECT_EQ(al::info(f), 2);
     EXPECT_EQ(f.l[0], 2.0);
     EXPECT_EQ(f.l[3], 1.0);
 }
@@ -577,7 +577,7 @@ TEST(LinalgCholesky, SizeOneIsASquareRoot)
 {
     const double a[1] = { 9.0 };
     const al::Cholesky<double, 1> f = al::cholesky<1>(a);
-    EXPECT_EQ(f.info, 0);
+    EXPECT_EQ(al::info(f), 0);
     EXPECT_EQ(f.l[0], 3.0);
     double x[1];
     const double b[1] = { 18.0 };
@@ -598,7 +598,7 @@ TEST(LinalgCholesky, FromAFactorIsTheFactorItWasMadeOf)
             l[i * N + j] = std::numeric_limits<double>::quiet_NaN();    // above the diagonal: never read
     al::Cholesky<double, N> g;
     al::choleskyFrom(g, l);
-    EXPECT_EQ(g.info, 0);
+    EXPECT_EQ(al::info(g), 0);
     EXPECT_EQ(std::memcmp(f.l, g.l, sizeof f.l), 0);
     double b0[N], x[N], y[N];
     for (std::size_t i = 0; i < N; ++i)
@@ -619,7 +619,7 @@ TEST(LinalgCholesky, FromAnUnusableDiagonalFailsAtItsFirstBadColumn)
         l[3 * N + 3] = -1.0;                   // a later bad column does not change the first
         al::Cholesky<double, N> f;
         al::choleskyFrom(f, l);
-        EXPECT_EQ(f.info, 3);
+        EXPECT_EQ(al::info(f), 3);
         EXPECT_TRUE(allPlusZero(f.l, N * N)) << "a failed factor is all zeros";
         const double b0[N] = { 1.0, 1.0, 1.0, 1.0 };
         double x[N] = { -7.0, -7.0, -7.0, -7.0 };
@@ -704,13 +704,13 @@ TEST(LinalgEigh, InvariantsOnRandomSymmetricMatrices)
 TEST(LinalgEigh, MatchesLapackEigh)
 {
     const al::Eigh<double, 4> r4 = al::eigh<4>(gold::kE4);
-    EXPECT_EQ(r4.info, 0);
+    EXPECT_EQ(al::info(r4), 0);
     for (std::size_t i = 0; i < 4; ++i)
         EXPECT_NEAR(r4.w[i], gold::kE4W[i], 64 * eps<double>()) << i;
     for (std::size_t i = 0; i < 16; ++i)
         EXPECT_NEAR(r4.v[i], gold::kE4V[i], 64 * eps<double>()) << i;
     const al::Eigh<double, 3> r3 = al::eigh<3>(gold::kE3);
-    EXPECT_EQ(r3.info, 0);
+    EXPECT_EQ(al::info(r3), 0);
     for (std::size_t i = 0; i < 3; ++i)
         EXPECT_NEAR(r3.w[i], gold::kE3W[i], 64 * eps<double>()) << i;
     for (std::size_t i = 0; i < 9; ++i)
@@ -741,7 +741,7 @@ void checkEighValuesBitIdentical(Mat s)
     al::EighValues<T, N> values;
     al::eighValues<N>(values, st.data());
     EXPECT_EQ(std::memcmp(full.w, values.w, sizeof values.w), 0) << "n=" << N;
-    EXPECT_EQ(full.info, values.info) << "n=" << N;
+    EXPECT_EQ(al::info(full), al::info(values)) << "n=" << N;
 }
 
 TEST(LinalgEigh, ValuesOnlyIsBitIdenticalToTheFullDecomposition)
@@ -768,18 +768,18 @@ TEST(LinalgEigh, CloseEigenvaluesSetInfoBitTwo)
 {
     const double eye[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
     const al::Eigh<double, 3> r = al::eigh<3>(eye);
-    EXPECT_EQ(r.info, 2);
+    EXPECT_EQ(al::info(r), 2);
     for (std::size_t i = 0; i < 3; ++i)
         EXPECT_EQ(r.w[i], 1.0);
     const double apart[4] = { 1, 0, 0, 3 };
-    EXPECT_EQ(al::eigh<2>(apart).info, 0);
+    EXPECT_EQ(al::info(al::eigh<2>(apart)), 0);
 }
 
 TEST(LinalgEigh, NaNInputSetsInfoBitOne)
 {
     const double nan = std::numeric_limits<double>::quiet_NaN();
     const double a[9] = { 2, 1, 0, 1, nan, 1, 0, 1, 2 };
-    EXPECT_NE(al::eigh<3>(a).info & 1, 0);
+    EXPECT_NE(al::info(al::eigh<3>(a)) & 1, 0);
 }
 
 TEST(LinalgEigh, ReadsTheSymmetricPartOfTheInput)
@@ -793,7 +793,7 @@ TEST(LinalgEigh, ReadsTheSymmetricPartOfTheInput)
             sym[i * N + j] = 0.5 * a[i * N + j] + 0.5 * a[j * N + i];
     const al::Eigh<double, N> f = al::eigh<N>(a.data());
     const al::Eigh<double, N> g = al::eigh<N>(sym.data());
-    EXPECT_EQ(f.info, g.info);
+    EXPECT_EQ(al::info(f), al::info(g));
     EXPECT_EQ(std::memcmp(f.w, g.w, sizeof f.w), 0);
     EXPECT_EQ(std::memcmp(f.v, g.v, sizeof f.v), 0) << "eigh(A) is bitwise eigh(sym(A))";
 }
@@ -804,7 +804,7 @@ TEST(LinalgEigh, SizeOneIsTheScalar)
     const al::Eigh<double, 1> r = al::eigh<1>(a);
     EXPECT_EQ(r.w[0], -3.5);
     EXPECT_EQ(r.v[0], 1.0);
-    EXPECT_EQ(r.info, 0);
+    EXPECT_EQ(al::info(r), 0);
 }
 
 } // namespace linalg

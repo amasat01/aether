@@ -6,7 +6,8 @@
 /**
  * @file Common.h
  * @brief Shared constants and helpers of `aether::linalg`: the size limit,
- *        the working epsilon, the symmetrising read and the operand access.
+ *        the working epsilon, the symmetrising read, the operand access and
+ *        the status of a factorisation.
  *
  * An operand is a raw row-major pointer or a per-sample operand: a proxy
  * `view[i]` of a plane, or an `Item`. A proxy is read and written element by
@@ -15,6 +16,7 @@
  */
 
 #include <cstddef>
+#include <cstdint>
 #include <type_traits>
 
 #include "aether/expr/Rt.h"
@@ -91,6 +93,21 @@ AETHER_DEVICEHOST() AETHER_FORCEINLINE() value_t<A> symAt(const A& a, std::size_
     return T(0.5) * elemAt<N>(a, i, j) + T(0.5) * elemAt<N>(a, j, i);
 }
 
+/** @brief `F` is a factorisation of the library: its INT32 part `ints` holds `F::ints_count` elements, the status last. */
+template<class F>
+concept factorisation = requires(const F& f) {
+    std::remove_cvref_t<F>::ints_count;
+    f.ints;
+};
+
+/** @brief The status of `f`, the last element of its INT32 part, as the routines write it. */
+template<class F>
+    requires factorisation<F>
+AETHER_DEVICEHOST() AETHER_FORCEINLINE() decltype(auto) infoAt(F& f)
+{
+    return elemAt<1>(f.ints, std::remove_cvref_t<F>::ints_count - 1, 0);
+}
+
 /** @brief `x[0 .. n) = 0`. */
 template<class T>
 AETHER_DEVICEHOST() AETHER_FORCEINLINE() void zeroFill(T* x, std::size_t n)
@@ -102,5 +119,14 @@ AETHER_DEVICEHOST() AETHER_FORCEINLINE() void zeroFill(T* x, std::size_t n)
 }
 
 } // namespace detail
+
+/** @brief The status of the factorisation `f`: 0 on success; what else it means is stated by each factorisation's result. */
+template<class F>
+    requires detail::factorisation<F>
+AETHER_DEVICEHOST() AETHER_FORCEINLINE() std::int32_t info(const F& f)
+{
+    return detail::infoAt(f);
+}
+
 } // namespace linalg
 } // namespace aether

@@ -59,7 +59,8 @@ fn triangular_name(kind: OpKind) -> Option<&'static str> {
     })
 }
 
-/// The element type the library is instantiated with.
+/// The element type the library is instantiated with: only real numbers, as linear algebra is over floats alone. The element
+/// type of any other elementwise value is `spell::element_type`.
 pub(super) fn element(dtype: &str) -> Result<&'static str, Refusal> {
     match dtype {
         "f64" | "f32" => Ok("Real"),
@@ -166,7 +167,7 @@ pub(super) fn item_type(f: &Frame, p: usize) -> Result<String, Refusal> {
     let ty = &f.node(p).ty;
     Ok(format!(
         "aether::Item<{}, {}>",
-        element(&ty.dtype)?,
+        crate::spell::element_type(&ty.dtype)?,
         extents(&ty.shape)
     ))
 }
@@ -259,21 +260,34 @@ pub(super) fn held_leaf(f: &Frame, p: usize) -> Result<Option<usize>, Refusal> {
 pub(super) fn slice_size(f: &Frame, name: &str) -> Result<usize, Refusal> {
     let mut size = 0;
     for p in 0..f.nodes().count() {
-        if let Some(leaf) = held_plane_of(f, p)? {
+        if held_plane_of(f, p)?.is_none() {
+            continue;
+        }
+        // a factorisation lays its parts in each of its planes; any other value fills the one plane it names
+        let value = f.opp(p)[0];
+        let sizes = match f.node(value).kind {
+            Some(kind) if is_factorisation(kind) => {
+                let n = f.node(f.opp(value)[0]).ty.shape[0];
+                let (_, structure, row) = factor_form(f, value, kind)?;
+                super::layout::factor_plane_sizes(f.ctx(), (row, structure), n)?
+            }
+            _ => vec![f.node(p).numel()],
+        };
+        for (&leaf, &taken) in f.opp(p)[1..].iter().zip(&sizes) {
             if text_field(f.ctx(), f.node(leaf).h, "name")? == name {
-                size = size.max(f.node(p).numel());
+                size = size.max(taken);
             }
         }
     }
     Ok(size)
 }
 
-/// Refuses an item of its own for a value of rank 2 or more past the fold threshold: the held plan places every such value in
+/// Refuses an item of its own for a value of rank 2 or more past the thread's limit: the held plan places every such value in
 /// a plane, reads it where it lies or writes it straight, so an item left for the stack is a value the plan missed. A vector
 /// is placement's or the thread's, an item of its own where placement left it.
 fn refuse_unplanned(f: &Frame, p: usize) -> Result<(), Refusal> {
     let numel = f.node(p).numel();
-    if f.node(p).rank() < 2 || numel <= f.unit.build.form.rolled_fold_min as usize {
+    if f.node(p).rank() < 2 || numel <= f.thread_elements_max {
         return Ok(());
     }
     let what = match f.node(p).kind {
@@ -312,7 +326,7 @@ fn held_item_of(f: &Frame, text: &str) -> Option<String> {
     found.map(|d| d.name.text.clone())
 }
 
-/// A value as the per-sample operand a library call reads by element. A plane leaf is its proxy
+/// A value as the per-sample operand a library call or a fold reads by element. A plane leaf is its proxy
 /// (the leaf's own local
 /// when bound as one, else `plane[i]`), a named item itself, any other value an item held once and
 /// declared ahead.
@@ -371,6 +385,12 @@ pub(super) fn operand(f: &mut Frame, source: usize, arg: &str) -> Result<String,
     held_item(f, source, arg)
 }
 
+/// `operand` for a library call, which reads real numbers alone: any other element type is refused by name.
+pub(super) fn library_operand(f: &mut Frame, source: usize, arg: &str) -> Result<String, Refusal> {
+    element(&f.node(source).ty.dtype)?;
+    operand(f, source, arg)
+}
+
 /// The name of a value materialised once as a const item, declared ahead of the line on first use
 /// (`arg` is its expression).
 pub(super) fn held_item(f: &mut Frame, source: usize, arg: &str) -> Result<String, Refusal> {
@@ -389,7 +409,7 @@ pub(super) fn held_item(f: &mut Frame, source: usize, arg: &str) -> Result<Strin
     let held = f.names.held_item();
     let cty = format!(
         "aether::Item<{}, {}>",
-        element(&f.node(source).ty.dtype)?,
+        crate::spell::element_type(&f.node(source).ty.dtype)?,
         extents(&f.node(source).ty.shape)
     );
     let text = held.text.clone();
@@ -423,37 +443,75 @@ pub(crate) fn is_factorisation(kind: OpKind) -> bool {
     )
 }
 
-/// A factorisation: declares the struct (`hawk_lf<k>`) and fills it in place from the matrix
-/// operand; the value is its name.
-/// Eigenvalues alone use the cheaper struct when no `eigh_v` reads this factor.
+/// A factorisation: declares the struct (`hawk_lf<k>`), its parts in the held planes when the held plan holds it, and fills it
+/// in place from the matrix operand (an eigendecomposition held also takes its held work part); the value is its name.
 fn factorisation(f: &mut Frame, p: usize, kind: OpKind) -> Result<Out, Refusal> {
     let n = f.node(f.opp(p)[0]).ty.shape[0];
-    let factor = f.names.factor();
-    let name = factor.text.clone();
-    let vectors = f
-        .nodes()
-        .enumerate()
-        .any(|(q, m)| m.kind == Some(OpKind::EighV) && f.opp(q).first() == Some(&p));
-    let (function, structure) = match (kind, vectors) {
-        (OpKind::Lu, _) => ("lu", "Lu"),
-        (OpKind::Chol, _) => ("cholesky", "Cholesky"),
-        (OpKind::CholFrom, _) => ("choleskyFrom", "Cholesky"),
-        (OpKind::Eigh, false) => ("eighValues", "EighValues"),
-        (OpKind::Eigh, true) => ("eigh", "Eigh"),
-        _ => return Err(nib(format!("op {kind} of rank > 0"))),
-    };
+    let (function, structure, row) = factor_form(f, p, kind)?;
     let elem = element(&f.node(p).ty.dtype)?;
     f.need(Need::Linalg);
-    f.declare_var(
-        factor,
-        format!("aether::linalg::{structure}<{elem}, {n}>"),
-        None,
-    );
+    let (name, work) = match held_factor_leaves(f, p)? {
+        Some(leaves) => super::layout::held_factor_bind(f, (row, structure, n, elem), &leaves)?,
+        None => {
+            let factor = f.names.factor();
+            let name = factor.text.clone();
+            f.declare_var(
+                factor,
+                format!("aether::linalg::{structure}<{elem}, {n}>"),
+                None,
+            );
+            (name, None)
+        }
+    };
     let matrix = f.opp(p)[0];
-    let held = operand(f, matrix, &f.text(matrix).clone())?;
-    f.emit(format!("{};", call(function, &[n], &[&name, &held])));
+    let held = library_operand(f, matrix, &f.text(matrix).clone())?;
+    let mut args = vec![name.clone(), held];
+    args.extend(work);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    f.emit(format!("{};", call(function, &[n], &args)));
     f.set_text(p, name);
     Ok(Out::Bound)
+}
+
+/// The library call and struct of the factorisation at `p`: eigenvalues alone take the cheaper struct when no `eigh_v` reads
+/// the factor.
+/// The library call and struct of the factorisation at `p`, and the kind of its rows in the core's table of held parts.
+fn factor_form(
+    f: &Frame,
+    p: usize,
+    kind: OpKind,
+) -> Result<(&'static str, &'static str, &'static str), Refusal> {
+    // the vectors are read from the factor, or from the `resident` op that holds it
+    let mut factor = vec![p];
+    factor.extend(
+        f.users(p)
+            .iter()
+            .filter(|&&(_, slot)| slot == 0)
+            .map(|&(u, _)| u),
+    );
+    factor.retain(|&q| q == p || f.node(q).kind == Some(OpKind::Resident));
+    let vectors = f.nodes().enumerate().any(|(q, m)| {
+        m.kind == Some(OpKind::EighV) && f.opp(q).first().is_some_and(|o| factor.contains(o))
+    });
+    Ok(match (kind, vectors) {
+        (OpKind::Lu, _) => ("lu", "Lu", "lu"),
+        (OpKind::Chol, _) => ("cholesky", "Cholesky", "chol"),
+        (OpKind::CholFrom, _) => ("choleskyFrom", "Cholesky", "chol_from"),
+        (OpKind::Eigh, false) => ("eighValues", "EighValues", "eigh_values"),
+        (OpKind::Eigh, true) => ("eigh", "Eigh", "eigh"),
+        _ => return Err(nib(format!("op {kind} of rank > 0"))),
+    })
+}
+
+/// The held planes the held plan placed the parts of the factorisation at `p` in (real, int32, then work), when it holds it:
+/// the leaves of the `resident` op over it.
+fn held_factor_leaves(f: &Frame, p: usize) -> Result<Option<Vec<usize>>, Refusal> {
+    for &(u, slot) in f.users(p) {
+        if slot == 0 && held_plane_of(f, u)?.is_some() {
+            return Ok(Some(f.opp(u)[1..].to_vec()));
+        }
+    }
+    Ok(None)
 }
 
 /// Whether a value is the literal identity matrix (an assembled square matrix of ones on the
@@ -504,7 +562,7 @@ fn consumer(f: &mut Frame, p: usize, kind: OpKind) -> Result<Out, Refusal> {
             f.set_text(p, out);
             return Ok(Out::Bound);
         }
-        let held = operand(f, rhs, &f.text(rhs).clone())?;
+        let held = library_operand(f, rhs, &f.text(rhs).clone())?;
         let text = match triangular_name(kind) {
             Some(name) => call(name, &[n, columns], &[&format!("{factor}.l"), &held, &out]),
             None => call(
@@ -532,18 +590,26 @@ fn consumer(f: &mut Frame, p: usize, kind: OpKind) -> Result<Out, Refusal> {
         } else {
             format!("{out}.at(hawk_lk / {}, hawk_lk % {})", shape[1], shape[1])
         };
-        f.emit(format!("for ({} hawk_lk = 0; hawk_lk < {count}; ++hawk_lk) {slot} = {factor}.{field}[hawk_lk];", crate::spell::counter_type()));
+        let part = super::layout::held_element(f, &format!("{factor}.{field}"), "hawk_lk")
+            .unwrap_or_else(|| format!("{factor}.{field}[hawk_lk]"));
+        f.emit(format!(
+            "for ({} hawk_lk = 0; hawk_lk < {count}; ++hawk_lk) {slot} = {part};",
+            crate::spell::counter_type()
+        ));
     }
     f.set_text(p, out);
     Ok(Out::Bound)
 }
 
-/// The text of a factor kind: a factorisation, a solve or field read, `<factor>.info`, or the
+/// The text of a factor kind: a factorisation, a solve or field read, `aether::linalg::info(<factor>)`, or the
 /// determinant call.
 pub fn op(f: &mut Frame, p: usize, kind: OpKind) -> Result<Out, Refusal> {
     match kind {
         _ if is_factorisation(kind) => factorisation(f, p, kind),
-        _ if is_info_kind(kind) => Ok(Out::Value(format!("{}.info", f.text(f.opp(p)[0])), None)),
+        _ if is_info_kind(kind) => Ok(Out::Value(
+            call("info", &[], &[f.text(f.opp(p)[0]).as_str()]),
+            None,
+        )),
         OpKind::LuDet => Ok(Out::Value(call("luDet", &[], &[f.text(f.opp(p)[0])]), None)),
         OpKind::LuSolve
         | OpKind::LuSolveT

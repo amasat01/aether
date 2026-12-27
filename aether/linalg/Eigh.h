@@ -16,7 +16,7 @@
  * eigenvalues come back ascending and every eigenvector (a column of `v`) is
  * signed so its largest-magnitude component, the first of equals, is positive.
  *
- * `info` is a bit mask: bit 1 the off-diagonal part is still above
+ * `info(r)` is a bit mask: bit 1 the off-diagonal part is still above
  * `N * eps * ||S||_F` after the sweeps (or a NaN got in), bit 2 two
  * neighbouring eigenvalues are within `N * eps * ||S||_F` of each other, so
  * their eigenvectors are not determined. The values are returned either way.
@@ -38,51 +38,67 @@ AETHER_DEVICEHOST() constexpr std::size_t eighSweeps(std::size_t n)
     return n <= 2 ? 2 : n <= 4 ? 6 : n <= 8 ? 8 : n <= 16 ? 12 : 15;
 }
 
-/** @brief Result of `eigh`: ascending eigenvalues, eigenvectors as columns, status bits. */
-template<class T, std::size_t N>
+/**
+ * @brief Result of `eigh`: ascending eigenvalues, eigenvectors as columns, status bits, in the storage `W`, `V` and `I`:
+ *        arrays by default (the result in the thread), or a sample's held slices (an item, or the proxy of a view at the
+ *        sample) that the routines write in place.
+ */
+template<class T, std::size_t N, class W = T[N], class V = T[N * N], class I = std::int32_t[1]>
 struct Eigh {
-    T w[N];             ///< Eigenvalues, ascending.
-    T v[N * N];         ///< Row-major; column `j` is the eigenvector of `w[j]`.
-    std::int32_t info;  ///< Bit 1: not converged; bit 2: neighbouring eigenvalues too close.
+    /** @brief The elements of the INT32 part `ints`. */
+    static constexpr std::size_t ints_count = 1;
+    W w;     ///< Eigenvalues, ascending.
+    V v;     ///< Row-major; column `j` is the eigenvector of eigenvalue `j`.
+    I ints;  ///< `info(r)`: bit 1 not converged; bit 2 neighbouring eigenvalues too close.
 };
 
-/** @brief Result of `eighValues`: the eigenvalues and status bits of `Eigh`, without the eigenvectors. */
-template<class T, std::size_t N>
+/** @brief Result of `eighValues`: the eigenvalues and status bits of `Eigh`, without the eigenvectors, stored as `Eigh`'s. */
+template<class T, std::size_t N, class W = T[N], class I = std::int32_t[1]>
 struct EighValues {
-    T w[N];             ///< Eigenvalues, ascending.
-    std::int32_t info;  ///< As `Eigh::info`.
+    /** @brief The elements of the INT32 part `ints`. */
+    static constexpr std::size_t ints_count = 1;
+    W w;     ///< Eigenvalues, ascending.
+    I ints;  ///< `info(r)`, as `Eigh`'s.
 };
 
 namespace detail {
 
-/** @brief The Jacobi run behind `eigh` (`WithV`) and `eighValues` (eigenvalues and `info`, `v` unused). */
-template<bool WithV, std::size_t N, class T, class A>
-AETHER_DEVICEHOST() void eighRun(T* w, [[maybe_unused]] T* v, std::int32_t& info, const A& a)
+/**
+ * @brief The Jacobi run behind `eigh` (`WithV`) and `eighValues` (eigenvalues and `info`, `v` unused): `w`, `v` and the
+ *        `N x N` work part `s` are operands, written in place; `info` is the status element.
+ */
+template<bool WithV, std::size_t N, class T, class Wp, class Vp, class Sp, class A>
+AETHER_DEVICEHOST() void eighRun(Wp&& w, [[maybe_unused]] Vp&& v, std::int32_t& info, Sp&& s, const A& a)
 {
     static_assert(supported_v<T, N>, "aether::linalg: T must be float or double and 1 <= N <= 32");
     info = 0;
-    zeroFill(w, N);
+    AETHER_NO_UNROLL()
+    for (std::size_t i = 0; i < N; ++i) {
+        elemAt<1>(w, i, 0) = T(0);
+    }
     if constexpr (WithV) {
-        zeroFill(v, N * N);
+        AETHER_NO_UNROLL()
+        for (std::size_t k = 0; k < N * N; ++k) {
+            elemAt<N>(v, k / N, k % N) = T(0);
+        }
     }
     if constexpr (N == 1) {
-        w[0] = elemAt<1>(a, 0, 0);
+        elemAt<1>(w, 0, 0) = elemAt<1>(a, 0, 0);
         if constexpr (WithV) {
-            v[0] = T(1);
+            elemAt<1>(v, 0, 0) = T(1);
         }
     } else {
         constexpr T eps = detail::epsilon_v<T>;
-        T s[N * N];
         T fro2 = T(0);
         AETHER_NO_UNROLL()
         for (std::size_t i = 0; i < N; ++i) {
             AETHER_NO_UNROLL()
             for (std::size_t j = 0; j < N; ++j) {
-                s[i * N + j] = (j >= i) ? detail::symAt<N>(a, i, j) : s[j * N + i];
-                fro2 += s[i * N + j] * s[i * N + j];
+                elemAt<N>(s, i, j) = (j >= i) ? detail::symAt<N>(a, i, j) : elemAt<N>(s, j, i);
+                fro2 += elemAt<N>(s, i, j) * elemAt<N>(s, i, j);
             }
             if constexpr (WithV) {
-                v[i * N + i] = T(1);
+                elemAt<N>(v, i, i) = T(1);
             }
         }
         constexpr std::size_t sweeps = eighSweeps(N);
@@ -93,9 +109,9 @@ AETHER_DEVICEHOST() void eighRun(T* w, [[maybe_unused]] T* v, std::int32_t& info
             for (std::size_t p = 0; p + 1 < N; ++p) {
                 AETHER_NO_UNROLL()
                 for (std::size_t q = p + 1; q < N; ++q) {
-                    const T app = s[p * N + p];
-                    const T aqq = s[q * N + q];
-                    const T apq = s[p * N + q];
+                    const T app = elemAt<N>(s, p, p);
+                    const T aqq = elemAt<N>(s, q, q);
+                    const T apq = elemAt<N>(s, p, q);
                     if (!(math::abs(apq) <= eps * math::sqrt(math::abs(app * aqq)))) {
                         const T theta = (aqq - app) / (T(2) * apq);
                         const T sg = theta < T(0) ? T(-1) : T(1);
@@ -103,27 +119,27 @@ AETHER_DEVICEHOST() void eighRun(T* w, [[maybe_unused]] T* v, std::int32_t& info
                         const T c = T(1) / math::sqrt(t * t + T(1));
                         const T sn = t * c;
                         rotated = true;
-                        s[p * N + p] = app - t * apq;
-                        s[q * N + q] = aqq + t * apq;
-                        s[p * N + q] = T(0);
-                        s[q * N + p] = T(0);
+                        elemAt<N>(s, p, p) = app - t * apq;
+                        elemAt<N>(s, q, q) = aqq + t * apq;
+                        elemAt<N>(s, p, q) = T(0);
+                        elemAt<N>(s, q, p) = T(0);
                         AETHER_NO_UNROLL()
                         for (std::size_t k = 0; k < N; ++k) {
                             if (k != p && k != q) {
-                                const T akp = s[k * N + p];
-                                const T akq = s[k * N + q];
+                                const T akp = elemAt<N>(s, k, p);
+                                const T akq = elemAt<N>(s, k, q);
                                 const T np = c * akp - sn * akq;
                                 const T nq = sn * akp + c * akq;
-                                s[k * N + p] = np;
-                                s[p * N + k] = np;
-                                s[k * N + q] = nq;
-                                s[q * N + k] = nq;
+                                elemAt<N>(s, k, p) = np;
+                                elemAt<N>(s, p, k) = np;
+                                elemAt<N>(s, k, q) = nq;
+                                elemAt<N>(s, q, k) = nq;
                             }
                             if constexpr (WithV) {
-                                const T vp = v[k * N + p];
-                                const T vq = v[k * N + q];
-                                v[k * N + p] = c * vp - sn * vq;
-                                v[k * N + q] = sn * vp + c * vq;
+                                const T vp = elemAt<N>(v, k, p);
+                                const T vq = elemAt<N>(v, k, q);
+                                elemAt<N>(v, k, p) = c * vp - sn * vq;
+                                elemAt<N>(v, k, q) = sn * vp + c * vq;
                             }
                         }
                     }
@@ -138,11 +154,11 @@ AETHER_DEVICEHOST() void eighRun(T* w, [[maybe_unused]] T* v, std::int32_t& info
         T off2 = T(0);
         AETHER_NO_UNROLL()
         for (std::size_t i = 0; i < N; ++i) {
-            w[i] = s[i * N + i];
+            elemAt<1>(w, i, 0) = elemAt<N>(s, i, i);
             AETHER_NO_UNROLL()
             for (std::size_t j = 0; j < N; ++j) {
                 if (j != i) {
-                    off2 += s[i * N + j] * s[i * N + j];
+                    off2 += elemAt<N>(s, i, j) * elemAt<N>(s, i, j);
                 }
             }
         }
@@ -155,20 +171,20 @@ AETHER_DEVICEHOST() void eighRun(T* w, [[maybe_unused]] T* v, std::int32_t& info
             std::size_t m = i;
             AETHER_NO_UNROLL()
             for (std::size_t j = i + 1; j < N; ++j) {
-                if (w[j] < w[m]) {
+                if (elemAt<1>(w, j, 0) < elemAt<1>(w, m, 0)) {
                     m = j;
                 }
             }
             if (m != i) {
-                const T tw = w[i];
-                w[i] = w[m];
-                w[m] = tw;
+                const T tw = elemAt<1>(w, i, 0);
+                elemAt<1>(w, i, 0) = elemAt<1>(w, m, 0);
+                elemAt<1>(w, m, 0) = tw;
                 if constexpr (WithV) {
                     AETHER_NO_UNROLL()
                     for (std::size_t k = 0; k < N; ++k) {
-                        const T tv = v[k * N + i];
-                        v[k * N + i] = v[k * N + m];
-                        v[k * N + m] = tv;
+                        const T tv = elemAt<N>(v, k, i);
+                        elemAt<N>(v, k, i) = elemAt<N>(v, k, m);
+                        elemAt<N>(v, k, m) = tv;
                     }
                 }
             }
@@ -179,14 +195,14 @@ AETHER_DEVICEHOST() void eighRun(T* w, [[maybe_unused]] T* v, std::int32_t& info
                 std::size_t big = 0;
                 AETHER_NO_UNROLL()
                 for (std::size_t k = 1; k < N; ++k) {
-                    if (math::abs(v[k * N + j]) > math::abs(v[big * N + j])) {
+                    if (math::abs(elemAt<N>(v, k, j)) > math::abs(elemAt<N>(v, big, j))) {
                         big = k;
                     }
                 }
-                if (v[big * N + j] < T(0)) {
+                if (elemAt<N>(v, big, j) < T(0)) {
                     AETHER_NO_UNROLL()
                     for (std::size_t k = 0; k < N; ++k) {
-                        v[k * N + j] = -v[k * N + j];
+                        elemAt<N>(v, k, j) = -elemAt<N>(v, k, j);
                     }
                 }
             }
@@ -194,7 +210,7 @@ AETHER_DEVICEHOST() void eighRun(T* w, [[maybe_unused]] T* v, std::int32_t& info
         const T gap = tol * math::sqrt(fro2);
         AETHER_NO_UNROLL()
         for (std::size_t i = 0; i + 1 < N; ++i) {
-            if (!(w[i + 1] - w[i] > gap)) {
+            if (!(elemAt<1>(w, i + 1, 0) - elemAt<1>(w, i, 0) > gap)) {
                 info |= 2;
             }
         }
@@ -212,11 +228,27 @@ AETHER_DEVICEHOST() void eighRun(T* w, [[maybe_unused]] T* v, std::int32_t& info
  * @param r   The decomposition, overwritten.
  * @param a   `N x N`, row-major.
  */
-template<std::size_t N, class T, class A>
+template<std::size_t N, class T, class FW, class FV, class FI, class A>
     requires(detail::operand<A> && std::is_same_v<T, detail::value_t<A>>)
-AETHER_DEVICEHOST() void eigh(Eigh<T, N>& r, const A& a)
+AETHER_DEVICEHOST() void eigh(Eigh<T, N, FW, FV, FI>& r, const A& a)
 {
-    detail::eighRun<true, N>(r.w, r.v, r.info, a);
+    T s[N * N];
+    detail::eighRun<true, N, T>(r.w, r.v, detail::infoAt(r), s, a);
+}
+
+/**
+ * @brief `eigh` into `r` with the `N x N` work part `s` given (a sample's held slice), bit for bit the same.
+ *
+ * @tparam N  Dimension.
+ * @param r   The decomposition, overwritten.
+ * @param a   `N x N`, row-major.
+ * @param s   `N x N` work part, overwritten.
+ */
+template<std::size_t N, class T, class FW, class FV, class FI, class A, class S>
+    requires(detail::operand<A> && detail::operand<S> && std::is_same_v<T, detail::value_t<A>>)
+AETHER_DEVICEHOST() void eigh(Eigh<T, N, FW, FV, FI>& r, const A& a, S&& s)
+{
+    detail::eighRun<true, N, T>(r.w, r.v, detail::infoAt(r), s, a);
 }
 
 /**
@@ -227,11 +259,27 @@ AETHER_DEVICEHOST() void eigh(Eigh<T, N>& r, const A& a)
  * @param r   Eigenvalues and status, overwritten.
  * @param a   `N x N`, row-major.
  */
-template<std::size_t N, class T, class A>
+template<std::size_t N, class T, class FW, class FI, class A>
     requires(detail::operand<A> && std::is_same_v<T, detail::value_t<A>>)
-AETHER_DEVICEHOST() void eighValues(EighValues<T, N>& r, const A& a)
+AETHER_DEVICEHOST() void eighValues(EighValues<T, N, FW, FI>& r, const A& a)
 {
-    detail::eighRun<false, N>(r.w, static_cast<T*>(nullptr), r.info, a);
+    T s[N * N];
+    detail::eighRun<false, N, T>(r.w, static_cast<T*>(nullptr), detail::infoAt(r), s, a);
+}
+
+/**
+ * @brief `eighValues` into `r` with the `N x N` work part `s` given (a sample's held slice), bit for bit the same.
+ *
+ * @tparam N  Dimension.
+ * @param r   Eigenvalues and status, overwritten.
+ * @param a   `N x N`, row-major.
+ * @param s   `N x N` work part, overwritten.
+ */
+template<std::size_t N, class T, class FW, class FI, class A, class S>
+    requires(detail::operand<A> && detail::operand<S> && std::is_same_v<T, detail::value_t<A>>)
+AETHER_DEVICEHOST() void eighValues(EighValues<T, N, FW, FI>& r, const A& a, S&& s)
+{
+    detail::eighRun<false, N, T>(r.w, static_cast<T*>(nullptr), detail::infoAt(r), s, a);
 }
 
 /**

@@ -49,6 +49,8 @@ pub enum NameKind {
     LeafView,
     /// A local the body names by hand (a store run's value, a clamped selector, a tape row).
     Local,
+    /// `hawk_tb<position>`: a table of constants, a static array read by element or bound as an item.
+    Table,
 }
 
 /// A generated name and what it stands for.

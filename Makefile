@@ -239,6 +239,7 @@ gate-lint: gate-venv gate-need-cxx
 gate-cpp: gate-need-cxx gate-need-integers
 	for dbg in $(gate_debug); do
 	  $(gate_sub) builddir=$(GATE_DIR)/cpp-$$dbg cpp=ON debug=$$dbg integers_dir=$(gate_integers) facts_dir=$(call gate_facts,cpu) build test
+	  tests/check_contracted.sh $(GATE_DIR)/cpp-$$dbg/tests/aether_linalg_contracted || exit 1
 	done
 	AETHER_INTEGERS_DIR=$(gate_integers) AETHER_FACTS_DIR=$(call gate_facts,cpu) tests/compile_fail/check_bandedreal_typing_rejected.sh
 	for s in address_width bandchain_typing_rejected constview_no_assign device_umbrella_hostfree texture_write_rejected; do

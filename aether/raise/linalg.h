@@ -8,7 +8,8 @@
  * @brief The traced `aether::linalg`: factorisations, solves and the
  * determinant, with the spelling of the library's own calls.
  *
- * A factor is a value of the IR of the matrix's shape, with its `info`. `lu`,
+ * A factor is a value of the IR of the matrix's shape, its status read by
+ * `info(f)`; its storage parameters are the library's and are not read. `lu`,
  * `cholesky` and `eigh` return it, `eigh` with its `w` and `v` read by
  * element; `luSolve`, `choSolve` and `choleskyFactor` fill an `Item` the caller
  * declared, as the library's do; `luDet` returns the determinant. Each call
@@ -16,6 +17,7 @@
  */
 
 #include <cstddef>
+#include <cstdint>
 
 #include "aether/raise/item.h"
 #include "aether/raise/real.h"
@@ -23,7 +25,7 @@
 namespace aether::linalg {
 
 /** @brief The LU factor of an `N x N` matrix and its status. */
-template<class T, std::size_t N>
+template<class T, std::size_t N, class A = T[N * N], class P = std::int32_t[N + 1]>
 class Lu;
 
 template<std::size_t N>
@@ -40,13 +42,23 @@ public:
     explicit Lu(rx_node node)
         : Var(node, "f64",
               { static_cast<std::int64_t>(N), static_cast<std::int64_t>(N) })
-        , info(trace::Int32(trace::makeOp("lu_info", { node })))
+        , info_(trace::Int32(trace::makeOp("lu_info", { node })))
     {
     }
 
-    /** @brief The status of the factorisation, as the library's. */
-    trace::Int32 info;
+private:
+    template<std::size_t M>
+    friend trace::Int32 info(const Lu<trace::Real, M>& f);
+
+    trace::Int32 info_;
 };
+
+/** @brief The status of the LU factorisation `f`, as the library's. */
+template<std::size_t N>
+trace::Int32 info(const Lu<trace::Real, N>& f)
+{
+    return f.info_;
+}
 
 /**
  * @brief The lower triangle `l` of a Cholesky factor, as the library's
@@ -69,7 +81,7 @@ private:
 };
 
 /** @brief The Cholesky factor of an `N x N` matrix and its status. */
-template<class T, std::size_t N>
+template<class T, std::size_t N, class L = T[N * N], class I = std::int32_t[1]>
 class Cholesky;
 
 template<std::size_t N>
@@ -88,7 +100,7 @@ public:
         : Var(node, "f64",
               { static_cast<std::int64_t>(N), static_cast<std::int64_t>(N) })
         , l(this)
-        , info(trace::Int32(trace::makeOp("chol_info", { node })))
+        , info_(trace::Int32(trace::makeOp("chol_info", { node })))
     {
     }
 
@@ -96,7 +108,7 @@ public:
     Cholesky(const Cholesky& other)
         : Var(other)
         , l(this)
-        , info(other.info)
+        , info_(other.info_)
     {
     }
 
@@ -105,16 +117,26 @@ public:
     Cholesky& operator=(const Cholesky& other)
     {
         Var::operator=(other);
-        info = other.info;
+        info_ = other.info_;
         return *this;
     }
 
     /** @brief The lower triangle, `N x N`, upper part zero. */
     LowerTriangle l;
 
-    /** @brief The status of the factorisation, as the library's. */
-    trace::Int32 info;
+private:
+    template<std::size_t M>
+    friend trace::Int32 info(const Cholesky<trace::Real, M>& f);
+
+    trace::Int32 info_;
 };
+
+/** @brief The status of the Cholesky factorisation `f`, as the library's. */
+template<std::size_t N>
+trace::Int32 info(const Cholesky<trace::Real, N>& f)
+{
+    return f.info_;
+}
 
 /**
  * @brief The eigenvalues or the eigenvectors of an `Eigh`, read by element as
@@ -148,7 +170,7 @@ private:
 };
 
 /** @brief The eigendecomposition of a symmetric `N x N` matrix. */
-template<class T, std::size_t N>
+template<class T, std::size_t N, class W = T[N], class V = T[N * N], class I = std::int32_t[1]>
 class Eigh;
 
 template<std::size_t N>
@@ -167,7 +189,7 @@ public:
               { static_cast<std::int64_t>(N), static_cast<std::int64_t>(N) })
         , w(trace::makeOp("eigh_w", { node }))
         , v(trace::makeOp("eigh_v", { node }))
-        , info(trace::Int32(trace::makeOp("eigh_info", { node })))
+        , info_(trace::Int32(trace::makeOp("eigh_info", { node })))
     {
     }
 
@@ -175,9 +197,20 @@ public:
     Elements<N> w;
     /** @brief The eigenvectors as columns, row-major. */
     Elements<N, N> v;
-    /** @brief The status bits of the decomposition, as the library's. */
-    trace::Int32 info;
+
+private:
+    template<std::size_t M>
+    friend trace::Int32 info(const Eigh<trace::Real, M>& f);
+
+    trace::Int32 info_;
 };
+
+/** @brief The status bits of the eigendecomposition `f`, as the library's. */
+template<std::size_t N>
+trace::Int32 info(const Eigh<trace::Real, N>& f)
+{
+    return f.info_;
+}
 
 /** @brief `P A = L U` of the `N x N` matrix `a`. */
 template<std::size_t N, class A>

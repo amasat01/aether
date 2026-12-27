@@ -36,7 +36,7 @@ void threadForm(const T* a, T* w, std::int32_t* info)
     al::Eigh<T, N> r;
     al::eigh<N>(r, a + m * N * N);
     for (std::size_t i = 0; i < N; ++i) w[m * N + i] = r.w[i];
-    info[m] = r.info;
+    info[m] = al::info(r);
 }
 
 template<class T>

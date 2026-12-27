@@ -252,6 +252,19 @@ impl Frame<'_> {
         self.record(name, cty, value.map(str::to_string), line, true);
     }
 
+    /// Declares the table of constants `name`: a static array of `entries` of the C++ type `element`, recorded as a constant
+    /// declaration of one line, so that a reader of the head binds it again with what reads it.
+    pub(crate) fn declare_table(&mut self, name: Name, element: &str, entries: &[String]) {
+        let value = format!("{{{}}}", entries.join(", "));
+        let line = format!(
+            "static const {element} {}[{}] = {value};",
+            name.text,
+            entries.len()
+        );
+        let cty = format!("{element}[{}]", entries.len());
+        self.record(name, cty, Some(value), line, true);
+    }
+
     /// Declares a variable (not a constant) of the given C++ type, set from `value` when there is
     /// one.
     pub(crate) fn declare_var(&mut self, name: Name, cty: String, value: Option<&str>) {

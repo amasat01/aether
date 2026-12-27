@@ -1,5 +1,6 @@
 //! Operations: scalar and tensor spellings, casts, integer calls and index clamps.
 use super::{linalg, Frame, Node, Out, Span};
+use crate::body::frame::namer::{Name, NameKind};
 use crate::body::frame::needs::Need;
 use crate::body::values::{component_index, literal_of, real_value, text_field};
 use crate::body::{Class, OpKind};
@@ -72,25 +73,38 @@ pub fn op(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
 
 /// The operands of an operator expression as it takes them: a proxy past the threshold (a wide input, or a loop slot that
 /// passes one on), which every other reader reads where it lies, is read here as the sample's item; a component read takes
-/// the proxy as it is.
+/// the proxy as it is, and a linear-algebra operation its operands as they are bound. An item an operand reads by value
+/// (that read, or a read of a plane at the sample or at another one kept inline) is first held in a local of its own: a
+/// node of the library keeps an item operand by reference, so a node over the temporary of the read would outlive it once
+/// the node is bound for a later line.
 fn item_operands(
-    f: &Frame,
+    f: &mut Frame,
     p: usize,
     kind: OpKind,
     args: Vec<String>,
 ) -> Result<Vec<String>, Refusal> {
-    if matches!(kind, OpKind::Component | OpKind::ComponentAt) {
+    // a linear-algebra operation reads its operands through `linalg::operand`, a held value as its proxy
+    if matches!(kind, OpKind::Component | OpKind::ComponentAt) || linalg::is_factor_kind(kind) {
         return Ok(args);
     }
     let mut operands = vec![];
-    for (text, &q) in args.into_iter().zip(f.opp(p)) {
+    for (text, q) in args.into_iter().zip(f.opp(p).to_vec()) {
         if super::layout::is_held_proxy(f, &text) {
             return Err(nib(format!(
                 "an operator expression ({kind}) over the held value {text}, which this target reads only by element or through a library call"
             )));
         }
-        operands.push(if f.is_lazy(q) && !is_thread_item(f, q) {
-            format!("{text}.get()")
+        let (text, by_value) = if f.is_lazy(q) && !is_thread_item(f, q) {
+            (format!("{text}.get()"), true)
+        } else {
+            let read = matches!(f.node(q).class, Class::Leaf | Class::At);
+            let is_name = text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            (text, read && f.node(q).rank() > 0 && !is_name)
+        };
+        operands.push(if by_value {
+            let name = f.names.held_item();
+            f.declare_auto(name.clone(), &text);
+            name.text
         } else {
             text
         });
@@ -659,7 +673,7 @@ fn product_operand(f: &mut Frame, q: usize) -> Result<String, Refusal> {
         return Ok(format!("aether::rt::transposed({inner})"));
     }
     let arg = f.text(q).clone();
-    linalg::operand(f, q, &arg)
+    linalg::library_operand(f, q, &arg)
 }
 
 /// A matrix built from more entries than the fold threshold, or a vector of that many constants. Entries that are all
@@ -687,12 +701,22 @@ fn is_constant_table(f: &Frame, p: usize) -> bool {
     !f.banded() && f.opp(p).iter().all(|&q| f.node(q).class == Class::Const)
 }
 
-/// Whether the value at `q` is a table of truths: read by element alone (a select's condition), it is indexed where it lies.
-fn is_truth_table(f: &Frame, q: usize) -> bool {
-    f.node(q).kind == Some(OpKind::Vec)
+/// Whether the value at `q` is a table of truths every reader of which reads by element (the condition of a select written
+/// by a loop over its elements): it is indexed where it lies. A reader written as one expression takes the table as an item.
+fn is_truth_table(f: &Frame, q: usize) -> Result<bool, Refusal> {
+    if !(f.node(q).kind == Some(OpKind::Vec)
         && f.node(q).ty.dtype == "bool"
         && f.node(q).numel() > f.unit.build.form.rolled_fold_min as usize
-        && is_constant_table(f, q)
+        && is_constant_table(f, q))
+    {
+        return Ok(false);
+    }
+    for &(u, _) in f.users(q) {
+        if !(is_written_straight(f, u)? || is_fused(f, u)?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// A matrix or vector of constants as `static const <element> hawk_tb<position>[<elements>] = {...};`: a real one read through
@@ -708,16 +732,25 @@ fn table(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
         d => return Err(nib(format!("a table of constants of dtype {d}"))),
     };
     let name = format!("hawk_tb{p}");
-    f.emit(format!(
-        "static const {element} {name}[{}] = {{{}}};",
-        entries.len(),
-        entries.join(", ")
-    ));
-    if is_truth_table(f, p) {
+    f.declare_table(Name::new(name.clone(), NameKind::Table), element, &entries);
+    if is_truth_table(f, p)? {
         f.set_text(p, name);
         return Ok(Out::Bound);
     }
-    let out = linalg::item_in_place(f, p, &name)?;
+    // a table of truths read whole is an item of truths, which the library's select takes as its condition
+    let out = if element == "bool" {
+        let item = format!(
+            "aether::Item<bool, {}>",
+            linalg::extents(&f.node(p).ty.shape)
+        );
+        let out = f.names.fresh_item();
+        let text = out.text.clone();
+        let value = format!("aether::itemAt<{item}>({name})");
+        f.declare_as(out, format!("{item}&"), Some(&value));
+        text
+    } else {
+        linalg::item_in_place(f, p, &name)?
+    };
     f.set_text(p, out);
     Ok(Out::Bound)
 }
@@ -799,7 +832,7 @@ fn ray_call(
     let mut spelled = vec![];
     for (k, arg) in args.iter().enumerate() {
         spelled.push(if ranks[k] > 0 {
-            linalg::operand(f, f.opp(p)[k], arg)?
+            linalg::library_operand(f, f.opp(p)[k], arg)?
         } else {
             f.record_read(f.opp(p)[k]);
             arg.clone()
@@ -859,7 +892,7 @@ fn is_outer_of_vectors(f: &Frame, p: usize) -> bool {
 }
 
 /// Whether every element of the operand at `q` can be read by a loop over its elements: a scalar, a vector or a value of at
-/// most `rolled_fold_min` elements (an item of the thread), a plane leaf other than a mutable one, a team read, a held value, a
+/// most `thread_elements_max` elements (an item of the thread), a plane leaf other than a mutable one, a team read, a held value, a
 /// matrix of entries, a product or a library result, or an elementwise value whose operands all can.
 fn reads_by_element(f: &Frame, q: usize) -> bool {
     let n = f.node(q);
@@ -894,9 +927,9 @@ fn reads_by_element(f: &Frame, q: usize) -> bool {
 }
 
 /// Whether the thread keeps the value at `q` as an item of its own: a vector of any length, which the held plan leaves to the
-/// thread, or a value of at most `rolled_fold_min` elements.
+/// thread, or a value of at most `thread_elements_max` elements.
 pub(super) fn is_thread_item(f: &Frame, q: usize) -> bool {
-    f.node(q).rank() == 1 || f.node(q).numel() <= f.unit.build.form.rolled_fold_min as usize
+    f.node(q).rank() == 1 || f.node(q).numel() <= f.thread_elements_max
 }
 
 /// Whether the elementwise value at `p` is written straight into the plane of its only reader, a store of the whole value:
@@ -1027,7 +1060,7 @@ pub(super) fn operand_element(f: &mut Frame, q: usize, index: &str) -> Result<St
     if let Some(element) = super::layout::held_element(f, &text, index) {
         return Ok(element);
     }
-    if is_truth_table(f, q) {
+    if is_truth_table(f, q)? {
         return Ok(format!("{text}[{index}]"));
     }
     let shape = f.node(q).ty.shape.clone();

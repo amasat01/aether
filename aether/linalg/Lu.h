@@ -13,7 +13,7 @@
  * LAPACK's `getrf` kernels use, so an exactly singular matrix such as
  * `[[1,2,3],[4,5,6],[7,8,9]]` hits the same zero pivot. The pivot is the
  * first entry of largest magnitude in the column (LAPACK `idamax`, ties to the
- * lowest row). A column whose pivot is exactly zero leaves `info` at the first
+ * lowest row). A column whose pivot is exactly zero leaves `info(f)` at the first
  * such column, 1-based as LAPACK `getrf` numbers it; the elimination carries
  * on, so `a` holds the partial factorisation. Every consumer of a failed
  * factor writes zeros (`det` returns 0): a singular system has no answer to
@@ -37,12 +37,18 @@
 namespace aether {
 namespace linalg {
 
-/** @brief Result of `lu`: packed factors, pivot rows and status. */
-template<class T, std::size_t N>
+/**
+ * @brief Result of `lu`: packed factors, pivot rows and status, in the storage `A` and `P`: arrays by default (the factor
+ *        in the thread), or a sample's held slices (an item, or the proxy of a view at the sample) that the routines read
+ *        and write in place.
+ */
+template<class T, std::size_t N, class A = T[N * N], class P = std::int32_t[N + 1]>
 struct Lu {
-    T a[N * N];            ///< Row-major: `U` on and above the diagonal, `L`'s multipliers (unit diagonal implied) below.
-    std::int32_t piv[N];   ///< Row exchanged with row `k` at step `k` (0-based).
-    std::int32_t info;     ///< 0 on success; `k > 0` when column `k` (1-based) had a zero pivot.
+    /** @brief The elements of the INT32 part `ints`. */
+    static constexpr std::size_t ints_count = N + 1;
+    A a;     ///< `N x N`, row-major: `U` on and above the diagonal, `L`'s multipliers (unit diagonal implied) below.
+    P ints;  ///< `N + 1`: the row exchanged with row `k` at step `k` (0-based), then `info(f)`: 0 on success, `k > 0` when
+             ///< column `k` (1-based) had a zero pivot.
 };
 
 /**
@@ -53,17 +59,17 @@ struct Lu {
  * @param f   The factorisation, overwritten.
  * @param a   `N x N`, row-major.
  */
-template<std::size_t N, class T, class A>
+template<std::size_t N, class T, class FA, class FP, class A>
     requires(detail::operand<A> && std::is_same_v<T, detail::value_t<A>>)
-AETHER_DEVICEHOST() void lu(Lu<T, N>& f, const A& a)
+AETHER_DEVICEHOST() void lu(Lu<T, N, FA, FP>& f, const A& a)
 {
     static_assert(detail::supported_v<T, N>, "aether::linalg: T must be float or double and 1 <= N <= 32");
-    f.info = 0;
+    detail::infoAt(f) = 0;
     AETHER_NO_UNROLL()
     for (std::size_t i = 0; i < N; ++i) {
         AETHER_NO_UNROLL()
         for (std::size_t j = 0; j < N; ++j) {
-            f.a[i * N + j] = detail::elemAt<N>(a, i, j);
+            detail::elemAt<N>(f.a, i, j) = detail::elemAt<N>(a, i, j);
         }
     }
     AETHER_NO_UNROLL()
@@ -74,37 +80,37 @@ AETHER_DEVICEHOST() void lu(Lu<T, N>& f, const A& a)
             T acc = T(0);
             AETHER_NO_UNROLL()
             for (std::size_t k = 0; k < m; ++k) {
-                acc += f.a[i * N + k] * f.a[k * N + j];
+                acc += detail::elemAt<N>(f.a, i, k) * detail::elemAt<N>(f.a, k, j);
             }
-            f.a[i * N + j] -= acc;
+            detail::elemAt<N>(f.a, i, j) -= acc;
         }
         std::size_t p = j;
-        T big = math::abs(f.a[j * N + j]);
+        T big = math::abs(detail::elemAt<N>(f.a, j, j));
         AETHER_NO_UNROLL()
         for (std::size_t i = j + 1; i < N; ++i) {
-            const T m = math::abs(f.a[i * N + j]);
+            const T m = math::abs(detail::elemAt<N>(f.a, i, j));
             if (m > big) {
                 big = m;
                 p = i;
             }
         }
-        f.piv[j] = static_cast<std::int32_t>(p);
-        if (f.a[p * N + j] != T(0)) {
+        detail::elemAt<1>(f.ints, j, 0) = static_cast<std::int32_t>(p);
+        if (detail::elemAt<N>(f.a, p, j) != T(0)) {
             if (p != j) {
                 AETHER_NO_UNROLL()
                 for (std::size_t c = 0; c < N; ++c) {
-                    const T t = f.a[j * N + c];
-                    f.a[j * N + c] = f.a[p * N + c];
-                    f.a[p * N + c] = t;
+                    const T t = detail::elemAt<N>(f.a, j, c);
+                    detail::elemAt<N>(f.a, j, c) = detail::elemAt<N>(f.a, p, c);
+                    detail::elemAt<N>(f.a, p, c) = t;
                 }
             }
-            const T r = T(1) / f.a[j * N + j];
+            const T r = T(1) / detail::elemAt<N>(f.a, j, j);
             AETHER_NO_UNROLL()
             for (std::size_t i = j + 1; i < N; ++i) {
-                f.a[i * N + j] *= r;
+                detail::elemAt<N>(f.a, i, j) *= r;
             }
-        } else if (f.info == 0) {
-            f.info = static_cast<std::int32_t>(j + 1);
+        } else if (info(f) == 0) {
+            detail::infoAt(f) = static_cast<std::int32_t>(j + 1);
         }
     }
 }
@@ -127,12 +133,12 @@ AETHER_DEVICEHOST() Lu<detail::value_t<A>, N> lu(const A& a)
 namespace detail {
 
 /** @brief One right-hand-side column of `luSolve`, in place: the row exchanges, `L y = P b`, `U x = y`. */
-template<class T, std::size_t N>
-AETHER_DEVICEHOST() void luSolveColumn(const Lu<T, N>& f, T* x)
+template<class T, std::size_t N, class FA, class FP>
+AETHER_DEVICEHOST() void luSolveColumn(const Lu<T, N, FA, FP>& f, T* x)
 {
     AETHER_NO_UNROLL()
     for (std::size_t k = 0; k < N; ++k) {
-        const std::size_t p = static_cast<std::size_t>(f.piv[k]);
+        const std::size_t p = static_cast<std::size_t>(detail::elemAt<1>(f.ints, k, 0));
         if (p != k && p < N) {
             const T t = x[k];
             x[k] = x[p];
@@ -144,7 +150,7 @@ AETHER_DEVICEHOST() void luSolveColumn(const Lu<T, N>& f, T* x)
         T s = x[i];
         AETHER_NO_UNROLL()
         for (std::size_t j = 0; j < i; ++j) {
-            s -= f.a[i * N + j] * x[j];
+            s -= detail::elemAt<N>(f.a, i, j) * x[j];
         }
         x[i] = s;
     }
@@ -154,24 +160,24 @@ AETHER_DEVICEHOST() void luSolveColumn(const Lu<T, N>& f, T* x)
         T s = x[i];
         AETHER_NO_UNROLL()
         for (std::size_t j = i + 1; j < N; ++j) {
-            s -= f.a[i * N + j] * x[j];
+            s -= detail::elemAt<N>(f.a, i, j) * x[j];
         }
-        x[i] = s / f.a[i * N + i];
+        x[i] = s / detail::elemAt<N>(f.a, i, i);
     }
 }
 
 /** @brief One right-hand-side column of `luSolveT`, in place: `U^T y = b`, `L^T z = y`, the row exchanges undone. */
-template<class T, std::size_t N>
-AETHER_DEVICEHOST() void luSolveTColumn(const Lu<T, N>& f, T* x)
+template<class T, std::size_t N, class FA, class FP>
+AETHER_DEVICEHOST() void luSolveTColumn(const Lu<T, N, FA, FP>& f, T* x)
 {
     AETHER_NO_UNROLL()
     for (std::size_t i = 0; i < N; ++i) {
         T s = x[i];
         AETHER_NO_UNROLL()
         for (std::size_t j = 0; j < i; ++j) {
-            s -= f.a[j * N + i] * x[j];
+            s -= detail::elemAt<N>(f.a, j, i) * x[j];
         }
-        x[i] = s / f.a[i * N + i];
+        x[i] = s / detail::elemAt<N>(f.a, i, i);
     }
     AETHER_NO_UNROLL()
     for (std::size_t r = 0; r < N; ++r) {
@@ -179,14 +185,14 @@ AETHER_DEVICEHOST() void luSolveTColumn(const Lu<T, N>& f, T* x)
         T s = x[i];
         AETHER_NO_UNROLL()
         for (std::size_t j = i + 1; j < N; ++j) {
-            s -= f.a[j * N + i] * x[j];
+            s -= detail::elemAt<N>(f.a, j, i) * x[j];
         }
         x[i] = s;
     }
     AETHER_NO_UNROLL()
     for (std::size_t r = 0; r < N; ++r) {
         const std::size_t k = N - 1 - r;
-        const std::size_t p = static_cast<std::size_t>(f.piv[k]);
+        const std::size_t p = static_cast<std::size_t>(detail::elemAt<1>(f.ints, k, 0));
         if (p != k && p < N) {
             const T t = x[k];
             x[k] = x[p];
@@ -199,10 +205,10 @@ AETHER_DEVICEHOST() void luSolveTColumn(const Lu<T, N>& f, T* x)
  * @brief Solve the `K` columns of `b` against `A` (`A^T` when `Transposed`), writing `x`:
  *        all zeros when `f` failed. `b` and `x` may be the same operand.
  */
-template<std::size_t K, bool Transposed, class T, std::size_t N, class B, class X>
-AETHER_DEVICEHOST() void solveColumns(const Lu<T, N>& f, const B& b, X&& x)
+template<std::size_t K, bool Transposed, class T, std::size_t N, class FA, class FP, class B, class X>
+AETHER_DEVICEHOST() void solveColumns(const Lu<T, N, FA, FP>& f, const B& b, X&& x)
 {
-    if (f.info == 0) {
+    if (info(f) == 0) {
         AETHER_NO_UNROLL()
         for (std::size_t c = 0; c < K; ++c) {
             T col[N];
@@ -242,9 +248,9 @@ AETHER_DEVICEHOST() void solveColumns(const Lu<T, N>& f, const B& b, X&& x)
  * @param b   `N x K`, row-major.
  * @param x   `N x K`, row-major. May be `b` (in-place).
  */
-template<std::size_t K = 1, class T, std::size_t N, class B, class X>
+template<std::size_t K = 1, class T, std::size_t N, class FA, class FP, class B, class X>
     requires(detail::operand<B> && detail::operand<X>)
-AETHER_DEVICEHOST() void luSolve(const Lu<T, N>& f, const B& b, X&& x)
+AETHER_DEVICEHOST() void luSolve(const Lu<T, N, FA, FP>& f, const B& b, X&& x)
 {
     detail::solveColumns<K, false>(f, b, x);
 }
@@ -259,24 +265,24 @@ AETHER_DEVICEHOST() void luSolve(const Lu<T, N>& f, const B& b, X&& x)
  * @param b   `N x K`, row-major.
  * @param x   `N x K`, row-major. May be `b` (in-place).
  */
-template<std::size_t K = 1, class T, std::size_t N, class B, class X>
+template<std::size_t K = 1, class T, std::size_t N, class FA, class FP, class B, class X>
     requires(detail::operand<B> && detail::operand<X>)
-AETHER_DEVICEHOST() void luSolveT(const Lu<T, N>& f, const B& b, X&& x)
+AETHER_DEVICEHOST() void luSolveT(const Lu<T, N, FA, FP>& f, const B& b, X&& x)
 {
     detail::solveColumns<K, true>(f, b, x);
 }
 
 /** @brief `det(A)` from its factor: the product of `U`'s diagonal, one sign flip per row exchange. 0 when the factorisation failed. */
-template<class T, std::size_t N>
-AETHER_DEVICEHOST() T luDet(const Lu<T, N>& f)
+template<class T, std::size_t N, class FA, class FP>
+AETHER_DEVICEHOST() T luDet(const Lu<T, N, FA, FP>& f)
 {
     T d = T(0);
-    if (f.info == 0) {
+    if (info(f) == 0) {
         d = T(1);
         AETHER_NO_UNROLL()
         for (std::size_t k = 0; k < N; ++k) {
-            d *= f.a[k * N + k];
-            if (static_cast<std::size_t>(f.piv[k]) != k) {
+            d *= detail::elemAt<N>(f.a, k, k);
+            if (static_cast<std::size_t>(detail::elemAt<1>(f.ints, k, 0)) != k) {
                 d = -d;
             }
         }
@@ -289,9 +295,9 @@ AETHER_DEVICEHOST() T luDet(const Lu<T, N>& f)
  *        time: no `N x N` identity is built. All zeros when the factorisation
  *        failed.
  */
-template<class T, std::size_t N, class X>
+template<class T, std::size_t N, class FA, class FP, class X>
     requires detail::operand<X>
-AETHER_DEVICEHOST() void luInverse(const Lu<T, N>& f, X&& out)
+AETHER_DEVICEHOST() void luInverse(const Lu<T, N, FA, FP>& f, X&& out)
 {
     AETHER_NO_UNROLL()
     for (std::size_t c = 0; c < N; ++c) {
@@ -300,7 +306,7 @@ AETHER_DEVICEHOST() void luInverse(const Lu<T, N>& f, X&& out)
         for (std::size_t i = 0; i < N; ++i) {
             col[i] = (i == c) ? T(1) : T(0);
         }
-        if (f.info == 0) {
+        if (info(f) == 0) {
             detail::luSolveColumn(f, col);
         } else {
             detail::zeroFill(col, N);
@@ -324,7 +330,7 @@ AETHER_DEVICEHOST() std::int32_t solve(const A& a, const B& b, X&& x)
 {
     const auto f = lu<N>(a);
     luSolve<K>(f, b, x);
-    return f.info;
+    return info(f);
 }
 
 /** @brief `A^{-1}` into `ainv` (`N x N`). Returns `info`; `ainv` is zero when it is not. */
@@ -334,7 +340,7 @@ AETHER_DEVICEHOST() std::int32_t inv(const A& a, X&& ainv)
 {
     const auto f = lu<N>(a);
     luInverse(f, ainv);
-    return f.info;
+    return info(f);
 }
 
 /** @brief `det(A)`; 0 for a singular matrix. */

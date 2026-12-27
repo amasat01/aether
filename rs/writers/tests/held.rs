@@ -17,8 +17,8 @@ mod common;
 use aether_contract::refuse::Refusal;
 use aether_contract::types::{Dtype, Role, Slot};
 use aether_writers::unit::wing::render_with;
-use common::{context, fixture, make, shaped, slot, Fixture};
-use raptor_door::decl::{rx_ctx, rx_make, rx_make_op};
+use common::{context, fixture, make, shaped, slot, tagged, Fixture};
+use raptor_door::decl::{rx_ctx, rx_make_op};
 use raptor_door::safe::{self, RxCtxPtr};
 use writer_device::Device;
 use writer_host::Host;
@@ -360,7 +360,13 @@ fn build_and_run(test: &str, text: &str, main: &str, extra: &[&str]) -> Vec<f64>
         .arg(format!("-I{eagle}"))
         // a finishing kernel's text includes the facts of the machine
         .arg(format!("-I{aether}/tests/facts/cpu"))
-        .args(extra);
+        .args(extra)
+        // a sanitizer run, e.g. `-fsanitize=address -fsanitize-address-use-after-scope`
+        .args(
+            std::env::var("AETHER_HELD_CXXFLAGS")
+                .unwrap_or_default()
+                .split_whitespace(),
+        );
     if let Ok(raptor) = std::env::var("RAPTOR_IR") {
         build.arg(format!("-I{raptor}/rs/core/include"));
     }
@@ -434,6 +440,14 @@ fn held_plane(c: RxCtxPtr, name: &str) -> u32 {
 /// The slot of the held plane `name` at `index`: one slice of `size` elements per sample, as the lowering shapes it.
 fn held_slot(name: &str, index: i64, size: i64) -> Slot {
     wide(Role::Lookup, name, index, &[size])
+}
+
+/// The held plane `name` of `size` elements of the dtype `dtype`.
+fn held_slot_of(dtype: Dtype, name: &str, index: i64, size: i64) -> Slot {
+    Slot {
+        dtype,
+        ..held_slot(name, index, size)
+    }
 }
 
 /// `value` placed in the held plane `name`, as the held plan places it.
@@ -561,12 +575,23 @@ fn plane_driver(planes: &[(&str, bool, Vec<f64>)], samples: usize) -> String {
 /// The entries a run must leave alone, past the last slice of every lookup plane.
 const CANARY: (usize, f64) = (64, 4096.5);
 
-/// The declaration of the lookup plane `name` holding `values` and then the canary, and its handle over `values` alone.
-fn lookup_plane(name: &str, values: &[f64]) -> String {
-    let mut entries: Vec<String> = values.iter().map(|v| format!("{v:?}")).collect();
-    entries.extend(std::iter::repeat_n(format!("{:?}", CANARY.1), CANARY.0));
+/// An entry of a plane of `std::int32_t` (`int`) or `double` as its C++ initialiser spells it.
+fn entry(value: f64, int: bool) -> String {
+    if int {
+        format!("{}", value as i32)
+    } else {
+        format!("{value:?}")
+    }
+}
+
+/// The declaration of the lookup plane `name` holding `values` and then the canary, of `std::int32_t` entries with `int` and
+/// of `double` ones otherwise, and its handle over `values` alone.
+fn lookup_plane(name: &str, values: &[f64], int: bool) -> String {
+    let mut entries: Vec<String> = values.iter().map(|&v| entry(v, int)).collect();
+    entries.extend(std::iter::repeat_n(entry(CANARY.1, int), CANARY.0));
+    let ctype = if int { "std::int32_t" } else { "double" };
     format!(
-        "    static double {name}[{}] = {{{}}};\n    eagle::plugin::ScalarHandle h{name}{{}};\n    h{name}.data = {name};\n    h{name}.samples = {};\n    h{name}.deviceType = 1;\n",
+        "    static {ctype} {name}[{}] = {{{}}};\n    eagle::plugin::ScalarHandle h{name}{{}};\n    h{name}.data = {name};\n    h{name}.samples = {};\n    h{name}.deviceType = 1;\n",
         entries.len(),
         entries.join(", "),
         values.len()
@@ -575,18 +600,24 @@ fn lookup_plane(name: &str, values: &[f64]) -> String {
 
 /// The lines that end the run with status 3 when an entry of the canary past the lookup plane `name` of `count` entries was
 /// written.
-fn canary_kept(name: &str, count: usize) -> String {
+fn canary_kept(name: &str, count: usize, int: bool) -> String {
     format!(
-        "    for (int k = {count}; k < {}; ++k) if ({name}[k] != {:?}) return 3;\n",
+        "    for (int k = {count}; k < {}; ++k) if ({name}[k] != {}) return 3;\n",
         count + CANARY.0,
-        CANARY.1
+        entry(CANARY.1, int)
     )
 }
 
 /// The driver of the host unit `k` over the samples `base .. base + count` of `samples`, as `plane_driver` states it, each
 /// lookup plane followed by a canary the run leaves alone.
-fn host_driver(
+fn host_driver(planes: &[(&str, bool, Vec<f64>)], samples: usize, range: (usize, usize)) -> String {
+    host_driver_with(planes, &[], samples, range)
+}
+
+/// `host_driver` with the lookup planes named in `ints` of `std::int32_t` entries.
+fn host_driver_with(
     planes: &[(&str, bool, Vec<f64>)],
+    ints: &[&str],
     samples: usize,
     (base, count): (usize, usize),
 ) -> String {
@@ -594,7 +625,7 @@ fn host_driver(
     let mut params = vec![];
     for (name, lookup, values) in planes {
         text += &if *lookup {
-            lookup_plane(name, values)
+            lookup_plane(name, values, ints.contains(name))
         } else {
             let entries: Vec<String> = values.iter().map(|v| format!("{v:?}")).collect();
             format!("    static double {name}[{}] = {{{}}};\n    eagle::plugin::GRefMirror h{name};\n    h{name}.data_ = {name};\n    h{name}.samples_ = {samples};\n    h{name}.compStride_ = {samples};\n    h{name}.deviceType_ = 1;\n", values.len(), entries.join(", "))
@@ -606,18 +637,18 @@ fn host_driver(
         params.len() + 1,
         params.join(", ")
     );
-    text + &printed(planes)
+    text + &printed(planes, ints)
 }
 
 /// The end of a driver: the check of each lookup plane's canary, then every plane printed, one value per line, in slot order.
-fn printed(planes: &[(&str, bool, Vec<f64>)]) -> String {
+fn printed(planes: &[(&str, bool, Vec<f64>)], ints: &[&str]) -> String {
     let mut text = String::new();
     for (name, _, values) in planes.iter().filter(|p| p.1) {
-        text += &canary_kept(name, values.len());
+        text += &canary_kept(name, values.len(), ints.contains(name));
     }
     for (name, _, values) in planes {
         text += &format!(
-            "    for (int k = 0; k < {}; ++k) std::printf(\"%.17g\\n\", {name}[k]);\n",
+            "    for (int k = 0; k < {}; ++k) std::printf(\"%.17g\\n\", static_cast<double>({name}[k]));\n",
             values.len()
         );
     }
@@ -1058,23 +1089,101 @@ fn every_head_value_a_step_reads_rides_with_its_sample_or_is_bound_again_in_the_
 }
 
 #[test]
-fn a_33_by_33_value_no_plan_covers_is_refused_naming_the_kernel_and_the_value() {
-    let (c, sq) = (kinds(), [WIDE, WIDE]);
-    let a = square(c, "A", 0, WIDE);
-    let b = square(c, "B", 1, WIDE);
-    let product = typed(c, "mm", &[a, b], "");
-    let slots = vec![
-        wide(Role::PlaneIn, "A", 0, &sq),
-        wide(Role::PlaneIn, "B", 1, &sq),
-        wide(Role::Mutable, "X", 2, &sq),
+fn a_value_past_the_thread_s_limit_no_plan_covers_is_refused_naming_the_kernel_and_the_value() {
+    // 81 elements is one past the matrix the thread keeps (64), 1089 one past the rolled form's largest order
+    for n in [9, WIDE] {
+        let f = unheld(&[n, n], "mm");
+        for text in texts(&f) {
+            let why = text.expect_err("a refusal").reason;
+            let named = format!(
+                "kernel 'k': a value of {} elements (mm) that the plan holds nowhere",
+                n * n
+            );
+            assert!(why.contains(&named), "{why}");
+        }
+    }
+}
+
+/// `X = op(A, B)` of the shape, stored whole, with no held plane: the plan leaves the value in the thread or misses it. A
+/// value of rank three has its last element set to 7, and `y` is its first element plus its last: the thread keeps an item
+/// of its own that the element reads read.
+fn unheld(shape: &[i64], op: &str) -> Fixture {
+    let c = kinds();
+    let leaf = |name: &str, wire| {
+        let fields = format!("(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', '{name}'), ('quantity', None), ('wire_index', {wire}), ('sorted', False))");
+        shaped(c, "Leaf", "f64", shape, &[], &fields)
+    };
+    let (a, b) = (leaf("A", 0), leaf("B", 1));
+    let mut slots = vec![
+        wide(Role::PlaneIn, "A", 0, shape),
+        wide(Role::PlaneIn, "B", 1, shape),
+        wide(Role::Mutable, "X", 2, shape),
     ];
-    let f = fixture(c, vec![assign(c, "X", product, &sq)], "Float64", slots);
-    for text in texts(&f) {
-        let why = text.expect_err("a refusal").reason;
-        assert!(
-            why.contains("kernel 'k': a value of 1089 elements (mm) that the plan holds nowhere"),
-            "{why}"
-        );
+    let value = typed(c, op, &[a, b], "");
+    if shape.len() != 3 {
+        return fixture(c, vec![assign(c, "X", value, shape)], "Float64", slots);
+    }
+    let index = |k: i64| make(c, "Const", "i32", &[], &format!("(('literal', {k}),)"));
+    let last: Vec<u32> = shape.iter().map(|&e| index(e - 1)).collect();
+    let mut ops = vec![value];
+    ops.extend(&last);
+    ops.push(make(c, "Const", "f64", &[], "(('literal', 7.0),)"));
+    let set = shaped(
+        c,
+        "Op",
+        "f64",
+        shape,
+        &ops,
+        "(('kind', 'set_component_at'),)",
+    );
+    let at = |indices: Vec<u32>| {
+        let mut ops = vec![set];
+        ops.extend(indices);
+        shaped(c, "Op", "f64", &[], &ops, "(('kind', 'component_at'),)")
+    };
+    let first = at(shape.iter().map(|_| index(0)).collect());
+    let y = typed(c, "add", &[first, at(last)], "");
+    slots.push(wide(Role::Mutable, "y", 3, &[]));
+    let stores = vec![assign(c, "X", set, shape), assign(c, "y", y, &[])];
+    fixture(c, stores, "Float64", slots)
+}
+
+/// Oracle: the products by hand over small integers, exact. A value of at most the thread's 64 elements is an item of the
+/// thread: a 2 x 3 x 4 product by element and a 5 x 5 matrix product build and give the values of each sample on both writers.
+#[test]
+fn a_value_within_the_thread_s_limit_is_an_item_of_the_thread_and_gives_the_values_of_each_sample()
+{
+    let samples = 2;
+    for (shape, op) in [(vec![2i64, 3, 4], "mul"), (vec![5, 5], "mm")] {
+        let count: usize = shape.iter().product::<i64>() as usize;
+        let (a, b) = (small(count * samples, 3), small(count * samples, 5));
+        let mut planes = vec![
+            ("A", false, a.clone()),
+            ("B", false, b.clone()),
+            ("X", false, vec![0.0; count * samples]),
+        ];
+        if shape.len() == 3 {
+            planes.push(("y", false, vec![0.0; samples]));
+        }
+        let mut want = vec![0.0; count * samples];
+        for s in 0..samples {
+            for k in 0..count {
+                want[k * samples + s] = if op == "mul" && k == count - 1 {
+                    7.0
+                } else if op == "mul" {
+                    a[k * samples + s] * b[k * samples + s]
+                } else {
+                    product_entry(&a, &b, (k / 5, k % 5, s), 5, samples)
+                };
+            }
+        }
+        let test = format!("thread_item_{op}_{count}");
+        if shape.len() == 3 {
+            want.extend((0..samples).map(|s| a[s] * b[s] + 7.0));
+        }
+        for got in both_writers_with(&test, &unheld(&shape, op), &planes, &["y"]) {
+            assert_eq!(got[2 * count * samples..].to_vec(), want, "{op} {count}");
+        }
     }
 }
 
@@ -1093,48 +1202,43 @@ fn the_interchanged_host_form_carries_a_held_value_in_its_plane_never_per_sample
     assert_eq!(rows, Vec::<&str>::new(), "{host}");
 }
 
-/// Oracle: a factorisation's value is its work struct, which the thread keeps and the library fills in place; a plan that
-/// places it in a plane leaves no item of the factor's size on the stack, and its eigenvalues are read from the struct.
+/// Oracle: a held factorisation is its struct over its held planes, which the library fills in place: no item of the factor's
+/// size is on the stack, and its eigenvalues are read where they lie, the item's element or the plane's element at the sample.
 #[test]
-fn a_held_factorisation_is_its_work_struct_and_takes_no_item_of_its_size() {
-    let (c, n) = (kinds(), 8);
+fn a_held_factorisation_is_its_struct_over_its_planes_and_takes_no_item_of_its_size() {
+    let (c, n) = (kinds(), 9);
     let a = square(c, "A", 0, n);
     let eigh = typed(c, "eigh", &[a], "");
-    // the plan's resident keeps the type of the value it places, the factor's tag with it
-    let (plane, tag) = (held_plane(c, "hd0"), c"eigh_factor");
-    let fields = "(('kind', 'resident'), ('literal', 'hd0'))";
-    let (ops, mut factor) = ([eigh, plane], u32::MAX);
-    // SAFETY: `c` is a live context and every pointer is valid for the length given beside it.
-    let status = unsafe {
-        rx_make(
-            c.raw(),
-            c"Op".as_ptr(),
-            c"f64".as_ptr(),
-            [n, n].as_ptr(),
-            2,
-            tag.as_ptr(),
-            ops.as_ptr(),
-            ops.len(),
-            fields.as_ptr().cast(),
-            fields.len(),
-            &mut factor,
-        )
-    };
-    assert_eq!(status, 0, "{}", safe::last_error(c));
+    let factor = held_factor(c, eigh, &[("hd0", "f64"), ("hd1", "i32"), ("hd2", "f64")]);
     let values = typed(c, "eigh_w", &[factor], "");
     let slots = vec![
         wide(Role::PlaneIn, "A", 0, &[n, n]),
         wide(Role::Mutable, "w", 1, &[n]),
-        held_slot("hd0", 2, n * n),
+        held_slot("hd0", 2, n),
+        held_int_slot("hd1", 3, 1),
+        held_slot("hd2", 4, n * n),
     ];
     let f = fixture(c, vec![assign(c, "w", values, &[n])], "Float64", slots);
-    for text in written(&f) {
+    for (device, text) in written_by_writer(&f) {
         assert!(
-            text.contains("aether::linalg::EighValues<Real, 8> hawk_lf0;"),
+            text.contains("aether::linalg::EighValues<Real, 9, "),
             "{text}"
         );
-        assert!(!text.contains("aether::Item<Real, 8, 8>"), "{text}");
-        assert!(text.contains("hawk_lf0.w"), "{text}");
+        assert!(
+            !text.contains("aether::linalg::EighValues<Real, 9> "),
+            "{text}"
+        );
+        assert!(!text.contains("aether::Item<Real, 9, 9> "), "{text}");
+        assert!(
+            text.contains("aether::linalg::eighValues<9>(hawk_lf0, "),
+            "{text}"
+        );
+        let read = if device {
+            "lut_hd0(hawk_lk, i.global())"
+        } else {
+            "hawk_lf0.w.data()[hawk_lk]"
+        };
+        assert!(text.contains(read), "{text}");
     }
 }
 
@@ -1869,15 +1973,21 @@ fn solve_stepping(n: i64, per_sample: bool) -> Fixture {
     f.unit.walk.as_mut().unwrap().finish = Some("done".into());
     f
 }
+/// A factorisation the thread keeps (of an input of at most 64 elements, or of a matrix the same in every sample, which the
+/// held plan leaves to the thread) is made again in each step; one past that order the plan holds it, which the rows of
+/// `factor_stepping` read in place.
 #[test]
-fn a_factorisation_each_step_reads_is_made_again_in_the_step_and_never_rides_with_its_sample() {
-    for per_sample in [true, false] {
-        let [host, _] = texts(&solve_stepping(16, per_sample))
+fn a_factorisation_the_thread_keeps_is_made_again_in_the_step_and_never_rides_with_its_sample() {
+    for (n, per_sample) in [(8, true), (16, false)] {
+        let [host, _] = texts(&solve_stepping(n, per_sample))
             .map(|text| text.unwrap_or_else(|why| panic!("{}", why.reason)));
         // no row stores the work struct as a matrix, and no step reads one back
-        assert!(!host.contains("Item<Real, 16, 16>(hawk_lf"), "{host}");
         assert!(
-            !host.contains("<aether::Item<Real, 16, 16>, hawk_"),
+            !host.contains(&format!("Item<Real, {n}, {n}>(hawk_lf")),
+            "{host}"
+        );
+        assert!(
+            !host.contains(&format!("<aether::Item<Real, {n}, {n}>, hawk_")),
             "{host}"
         );
         // the step fills its own work struct ahead of the solve that reads it
@@ -1885,7 +1995,7 @@ fn a_factorisation_each_step_reads_is_made_again_in_the_step_and_never_rides_wit
             .find("hawk_abi::lane_get")
             .expect("a step reading its lanes")..];
         let fill = step
-            .find("aether::linalg::lu<16>(")
+            .find(&format!("aether::linalg::lu<{n}>("))
             .expect("the factorisation made in the step");
         assert!(
             fill < step.find("aether::linalg::luSolve<1>(").expect("the solve"),
@@ -2663,7 +2773,6 @@ fn door_plan(c: RxCtxPtr, sinks: &[u32]) -> (Vec<u32>, Vec<(String, usize)>) {
             sinks.as_ptr(),
             sinks.len(),
             RW_HELD_SAMPLE,
-            4,
             c"".as_ptr(),
             made.as_mut_ptr(),
             made.len(),
@@ -3089,11 +3198,19 @@ fn wide_inputs_a_product_spelled_as_an_operator_reads_are_taken_as_the_sample_s_
 
 /// `steps="auto"` over the input plane `A` of `n x n` and a mutable `x` of `n`: each step `x = solve(lu(A^T), 1 x)` with the
 /// factorisation of the transpose made ahead of the loop, a sample finished once `e > 1/2`, so the host writes it as a sample
-/// split whose step makes the factorisation again.
-fn transposed_solve_stepping(n: i64) -> Fixture {
+/// split whose step makes the factorisation again; with `in_planes`, the transpose is held in `hd2` and the factorisation by its
+/// parts in `hd0` and `hd1`, read in place.
+fn transposed_solve_stepping(n: i64, in_planes: bool) -> Fixture {
     let (c, sq, line) = (kinds(), [n, n], [n]);
     let a = square(c, "A", 0, n);
-    let factor = typed(c, "lu", &[typed(c, "transpose", &[a], "")], "");
+    let mut transposed = typed(c, "transpose", &[a], "");
+    if in_planes {
+        transposed = held(c, transposed, "hd2", &sq);
+    }
+    let mut factor = typed(c, "lu", &[transposed], "");
+    if in_planes {
+        factor = held_factor(c, factor, &[("hd0", "f64"), ("hd1", "i32")]);
+    }
     let value = steps_until_three(c, (n, None), |scaled, _| {
         typed(c, "lu_solve", &[factor, scaled], "")
     });
@@ -3108,13 +3225,20 @@ fn transposed_solve_stepping(n: i64) -> Fixture {
         "(('kind', 'gt'), ('literal', None))",
     );
     let done = make(c, "Finish", "bool", &[past], "(('name', 'done'),)");
-    let slots = vec![
+    let mut slots = vec![
         wide(Role::PlaneIn, "A", 0, &sq),
         wide(Role::Mutable, "x", 1, &line),
         slot(Role::PlaneIn, "e", Dtype::F64, 2),
         slot(Role::Terminated, "done", Dtype::Bool, 3),
         slot(Role::Lookup, "finished_count", Dtype::integer("uint64"), 4),
     ];
+    if in_planes {
+        slots.extend([
+            held_slot("hd0", 5, n * n),
+            held_int_slot("hd1", 6, n + 1),
+            held_slot("hd2", 7, n * n),
+        ]);
+    }
     let mut f = fixture(
         c,
         vec![assign(c, "x", value, &line), done],
@@ -3147,7 +3271,7 @@ fn a_step_makes_again_the_factorisation_of_a_transpose_from_the_input_and_gives_
     ];
     let got = run(
         "transposed_solve",
-        &transposed_solve_stepping(2),
+        &transposed_solve_stepping(2, false),
         &plane_driver(&planes, samples),
     );
     // Oracle: three solves of A^T y = x by substitution, per sample
@@ -3163,6 +3287,108 @@ fn a_step_makes_again_the_factorisation_of_a_transpose_from_the_input_and_gives_
         want[samples + s] = x[1];
     }
     assert_eq!(got[4 * samples..6 * samples].to_vec(), want);
+}
+
+/// Oracle: three solves of `A^T y = x` by substitution, `A^T` the exact permuted triangle of `factor_matrix`; past the order the
+/// thread keeps, the factorisation of the transpose is held and each step reads it in place.
+#[test]
+fn a_step_reads_the_held_factorisation_of_a_transpose_in_place_and_gives_the_values_of_each_sample()
+{
+    let (samples, n) = (2, 9usize);
+    let mut a = vec![0.0; n * n * samples];
+    for s in 0..samples {
+        let transposed = factor_matrix(Factor::Lu, n, s);
+        for r in 0..n {
+            for c in 0..n {
+                a[(r * n + c) * samples + s] = transposed[c * n + r];
+            }
+        }
+    }
+    let x0: Vec<f64> = (0..n * samples)
+        .map(|e| ((e * 3 + 1) % 5) as f64 - 2.0)
+        .collect();
+    let planes = [
+        ("A", false, a),
+        ("x", false, x0.clone()),
+        ("e", false, vec![0.0; samples]),
+        ("done", false, vec![0.0; samples]),
+        ("finished_count", true, vec![0.0; samples]),
+        ("hd0", true, vec![0.0; n * n * samples]),
+        ("hd1", true, vec![0.0; (n + 1) * samples]),
+        ("hd2", true, vec![0.0; n * n * samples]),
+    ];
+    let f = transposed_solve_stepping(n as i64, true);
+    let got = run(
+        "held_transposed_solve",
+        &f,
+        &host_driver_with(&planes, &["hd1"], samples, (0, samples)),
+    );
+    let step = step_text::<Host>(&f);
+    assert!(!step.contains("aether::linalg::lu<"), "{step}");
+    let mut want = vec![0.0; n * samples];
+    for s in 0..samples {
+        let mut x: Vec<f64> = (0..n).map(|k| x0[k * samples + s]).collect();
+        for _ in 0..3 {
+            x = factor_step(Factor::Lu, &factor_matrix(Factor::Lu, n, s), n, &x);
+        }
+        for k in 0..n {
+            want[k * samples + s] = x[k];
+        }
+    }
+    let start = n * n * samples;
+    assert_eq!(got[start..start + n * samples].to_vec(), want);
+}
+
+/// `steps="auto"`: `x = solve(lu(A A), 1 x)` each step, `A A` held in `hd2` and its factorisation by its parts in `hd0` and
+/// `hd1`, made once ahead of the loop.
+fn product_solve_stepping(n: i64) -> Fixture {
+    let (c, sq, line) = (kinds(), [n, n], [n]);
+    let a = square(c, "A", 0, n);
+    let product = held(c, typed(c, "mm", &[a, a], ""), "hd2", &sq);
+    let factor = held_factor(
+        c,
+        typed(c, "lu", &[product], ""),
+        &[("hd0", "f64"), ("hd1", "i32")],
+    );
+    let value = steps_until_three(c, (n, None), |scaled, _| {
+        typed(c, "lu_solve", &[factor, scaled], "")
+    });
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::Mutable, "x", 1, &line),
+        held_slot("hd0", 2, n * n),
+        held_int_slot("hd1", 3, n + 1),
+        held_slot("hd2", 4, n * n),
+    ];
+    fixture(c, vec![assign(c, "x", value, &line)], "Float64", slots)
+}
+
+#[test]
+fn the_step_of_a_solve_of_a_product_made_ahead_of_the_loop_declares_no_factor_of_arrays_and_reads_its_held_slices(
+) {
+    for n in [16, 32] {
+        let f = product_solve_stepping(n);
+        for (writer, step) in [
+            ("host", step_text::<Host>(&f)),
+            ("device", step_text::<Device>(&f)),
+        ] {
+            assert!(
+                !step.contains(&format!("aether::linalg::Lu<Real, {n}> ")),
+                "{writer} {n}\n{step}"
+            );
+            assert!(
+                !step.contains("aether::linalg::lu<"),
+                "{writer} {n}\n{step}"
+            );
+            assert!(
+                step.contains(&format!("aether::linalg::Lu<Real, {n}, ")),
+                "{writer} {n}\n{step}"
+            );
+            for plane in ["lut_hd0.data()", "lut_hd1.data()"] {
+                assert!(step.contains(plane), "{writer} {n}: {plane}\n{step}");
+            }
+        }
+    }
 }
 
 /// `X = S` after 3 trips of `S = S r + r` from `S = A`, with `S` an `n x n` carry held in `hd0` and `hd1` and `r` the scalar
@@ -3334,6 +3560,216 @@ fn a_loop_slot_that_passes_a_wide_input_on_unchanged_is_read_where_it_lies_and_g
     }
 }
 
+/// `M = select(J > 0, J, 0.5 J)` and `s = sum(select(J > 0, 1, 0))` over the `rows x columns` input plane `J`, the flags of
+/// the dtype `flags` (`f64` or `i32`): the comparison has two readers, a select stored whole and a select a fold reads. With
+/// `held_mask` the comparison is held in `hd1`, with `held_flags` the flags in `hd2`, as the held plan holds a value past the
+/// thread's limit.
+fn masked(rows: i64, columns: i64, flags: &str, (held_mask, held_flags): (bool, bool)) -> Fixture {
+    let (c, shape) = (kinds(), [rows, columns]);
+    let fields = "(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', 'J'), ('quantity', None), ('wire_index', 0), ('sorted', False))";
+    let j = shaped(c, "Leaf", "f64", &shape, &[], fields);
+    let zero = make(c, "Const", "f64", &[], "(('literal', 0.0),)");
+    let half = make(c, "Const", "f64", &[], "(('literal', 0.5),)");
+    let mut positive = typed(c, "gt", &[j, zero], "");
+    let resident = |value: u32, dtype: &str, name: &str| {
+        let fields = format!("(('kind', 'resident'), ('literal', '{name}'))");
+        shaped(
+            c,
+            "Op",
+            dtype,
+            &shape,
+            &[value, held_plane(c, name)],
+            &fields,
+        )
+    };
+    if held_mask {
+        positive = resident(positive, "bool", "hd1");
+    }
+    let scaled = typed(c, "mul", &[half, j], "");
+    let kept = shaped(c, "Select", "f64", &shape, &[positive, j, scaled], "()");
+    let spread = |value: &str| {
+        let scalar = make(c, "Const", flags, &[], &format!("(('literal', {value}),)"));
+        let literal = format!("(('kind', 'splat'), ('literal', ({rows}, {columns})))");
+        shaped(c, "Op", flags, &shape, &[scalar], &literal)
+    };
+    let (one, none) = if flags == "f64" {
+        ("1.0", "0.0")
+    } else {
+        ("1", "0")
+    };
+    let mut counted = shaped(
+        c,
+        "Select",
+        flags,
+        &shape,
+        &[positive, spread(one), spread(none)],
+        "()",
+    );
+    if held_flags {
+        counted = resident(counted, flags, "hd2");
+    }
+    let mut total = typed(c, "sum", &[counted], "");
+    if flags != "f64" {
+        total = typed(c, "cast", &[total], "'f64'");
+    }
+    let mut slots = vec![
+        wide(Role::PlaneIn, "J", 0, &shape),
+        wide(Role::Mutable, "M", 1, &shape),
+        slot(Role::Mutable, "s", Dtype::F64, 2),
+    ];
+    if held_mask {
+        slots.push(held_slot_of(
+            Dtype::Bool,
+            "hd1",
+            slots.len() as i64,
+            rows * columns,
+        ));
+    }
+    if held_flags {
+        let dtype = if flags == "f64" {
+            Dtype::F64
+        } else {
+            Dtype::integer("int32")
+        };
+        slots.push(held_slot_of(
+            dtype,
+            "hd2",
+            slots.len() as i64,
+            rows * columns,
+        ));
+    }
+    let sinks = vec![
+        assign(c, "M", kept, &shape),
+        make(c, "Assign", "f64", &[total], "(('name', 's'),)"),
+    ];
+    fixture(c, sinks, "Float64", slots)
+}
+
+/// Oracle: the select of small integers and their halves, and the count of the positive entries, computed here entry by
+/// entry; every value is exact. Each case is run by both writers over two samples.
+#[test]
+fn a_comparison_read_by_an_element_loop_and_a_fold_gives_the_values_of_each_sample() {
+    let cases = [
+        (5, 5, "f64", false),
+        (6, 4, "f64", false),
+        (5, 5, "i32", false),
+        (10, 8, "f64", true),
+        (10, 8, "i32", true),
+    ];
+    for (rows, columns, flags, held_flags) in cases {
+        let (n, samples) = (rows * columns, 2);
+        let j: Vec<f64> = (0..n * samples)
+            .map(|k| ((k * 5 + 3) % 9) as f64 - 4.0)
+            .collect();
+        let mut planes = vec![
+            ("J", false, j.clone()),
+            ("M", false, vec![0.0; n * samples]),
+            ("s", true, vec![0.0; samples]),
+        ];
+        if held_flags {
+            planes.push(("hd2", true, vec![0.0; n * samples]));
+        }
+        let want_m: Vec<f64> = j
+            .iter()
+            .map(|&x| if x > 0.0 { x } else { 0.5 * x })
+            .collect();
+        // entry `k` of sample `s` is at `k * samples + s`
+        let want_s: Vec<f64> = (0..samples)
+            .map(|s| (0..n).filter(|&k| j[k * samples + s] > 0.0).count() as f64)
+            .collect();
+        let f = masked(rows as i64, columns as i64, flags, (false, held_flags));
+        let ints: &[&str] = if flags == "i32" { &["hd2"] } else { &[] };
+        let test = format!("masked_{rows}_{columns}_{flags}");
+        for (writer, got) in both_writers_over(&test, &f, &planes, (ints, &["s"]))
+            .iter()
+            .enumerate()
+        {
+            let label = format!("{rows} x {columns} {flags} held {held_flags} writer {writer}");
+            assert_eq!(
+                got[n * samples..2 * n * samples].to_vec(),
+                want_m,
+                "{label}"
+            );
+            assert_eq!(
+                got[2 * n * samples..2 * n * samples + samples].to_vec(),
+                want_s,
+                "{label}"
+            );
+        }
+    }
+}
+
+/// `M = where(J > 0, J, 0.5 J)` over the `rows x columns` input plane `J`, as the front end lowers it: the comparison is the
+/// matrix of entries `J[r, c] > 0`, each a scalar comparison of a component, with the one reader.
+fn where_by_components(rows: i64, columns: i64) -> Fixture {
+    let (c, shape) = (kinds(), [rows, columns]);
+    let fields = "(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', 'J'), ('quantity', None), ('wire_index', 0), ('sorted', False))";
+    let j = shaped(c, "Leaf", "f64", &shape, &[], fields);
+    let zero = make(c, "Const", "f64", &[], "(('literal', 0.0),)");
+    let entries: Vec<u32> = (0..rows * columns)
+        .map(|k| {
+            let at = format!(
+                "(('kind', 'component'), ('literal', ({}, {})))",
+                k / columns,
+                k % columns
+            );
+            let entry = shaped(c, "Op", "f64", &[], &[j], &at);
+            typed(c, "gt", &[entry, zero], "")
+        })
+        .collect();
+    let positive = typed(c, "vec", &entries, &format!("({rows}, {columns})"));
+    let half = make(c, "Const", "f64", &[], "(('literal', 0.5),)");
+    let halved = typed(c, "mul", &[half, j], "");
+    let value = shaped(c, "Select", "f64", &shape, &[positive, j, halved], "()");
+    // the plan the door makes holds the matrix of comparisons past the thread's limit, and nothing else
+    let (sinks, planes) = door_plan(c, &[assign(c, "M", value, &shape)]);
+    let mut slots = vec![
+        wide(Role::PlaneIn, "J", 0, &shape),
+        wide(Role::Mutable, "M", 1, &shape),
+    ];
+    for (name, size) in &planes {
+        slots.push(held_slot_of(
+            Dtype::Bool,
+            name,
+            slots.len() as i64,
+            *size as i64,
+        ));
+    }
+    fixture(c, sinks, "Float64", slots)
+}
+
+/// Oracle: the select of small integers and their halves, computed here entry by entry, is exact.
+#[test]
+fn a_select_over_a_matrix_of_comparisons_gives_the_values_of_each_sample() {
+    for (rows, columns) in [(5, 5), (6, 4), (10, 8)] {
+        let (n, samples) = (rows * columns, 2);
+        let j: Vec<f64> = (0..n * samples)
+            .map(|k| ((k * 5 + 3) % 9) as f64 - 4.0)
+            .collect();
+        let planes = [
+            ("J", false, j.clone()),
+            ("M", false, vec![0.0; n * samples]),
+        ];
+        let want: Vec<f64> = j
+            .iter()
+            .map(|&x| if x > 0.0 { x } else { 0.5 * x })
+            .collect();
+        let f = where_by_components(rows as i64, columns as i64);
+        let held = f.unit.walk.as_ref().is_some_and(|w| w.slots.len() > 2);
+        let mut planes = planes.to_vec();
+        if held {
+            planes.push(("hd0", true, vec![0.0; n * samples]));
+        }
+        for (writer, got) in both_writers(&format!("where_{rows}_{columns}"), &f, &planes)
+            .iter()
+            .enumerate()
+        {
+            let label = format!("{rows} x {columns} writer {writer}");
+            assert_eq!(got[n * samples..2 * n * samples].to_vec(), want, "{label}");
+        }
+    }
+}
+
 /// The units that hold values, each named.
 fn held_fixtures() -> Vec<(String, Fixture)> {
     let units = [
@@ -3356,6 +3792,9 @@ fn held_fixtures() -> Vec<(String, Fixture)> {
         ("nested early exit", nested_early_exit(WIDE, true)),
         ("scaled square stepping", scaled_square_stepping(WIDE, true)),
         ("affine steps", held_affine_steps(WIDE)),
+        ("masked", masked(10, 8, "f64", (true, true))),
+        ("masked integers", masked(10, 8, "i32", (true, true))),
+        ("where 10 x 8", where_by_components(10, 8)),
     ];
     units
         .into_iter()
@@ -3463,13 +3902,24 @@ const DEVICE_ON_THE_HOST: &str = "#define __device__\n#define __global__\n#defin
 fn device_driver(
     planes: &[(&str, bool, Vec<f64>)],
     samples: usize,
+    range: (usize, usize),
+) -> String {
+    device_driver_with(planes, (&[], &[]), samples, range)
+}
+
+/// `device_driver` with the lookup planes named in `ints` of `std::int32_t` entries and the scalar inputs named in
+/// `scalars`, which the device reads through a scalar handle.
+fn device_driver_with(
+    planes: &[(&str, bool, Vec<f64>)],
+    (ints, scalars): (&[&str], &[&str]),
+    samples: usize,
     (base, count): (usize, usize),
 ) -> String {
     let mut text = String::from("\nint main() {\n");
     let mut params = vec![];
     for (name, lookup, values) in planes {
-        text += &if *lookup {
-            lookup_plane(name, values)
+        text += &if *lookup || scalars.contains(name) {
+            lookup_plane(name, values, ints.contains(name))
         } else {
             let entries: Vec<String> = values.iter().map(|v| format!("{v:?}")).collect();
             format!("    static double {name}[{}] = {{{}}};\n    eagle::plugin::GRefMirror h{name}{{}};\n    h{name}.data_ = {name};\n    h{name}.samples_ = {samples};\n    h{name}.compStride_ = {samples};\n    h{name}.deviceType_ = 1;\n", values.len(), entries.join(", "))
@@ -3480,7 +3930,7 @@ fn device_driver(
         "    for (unsigned s = 0; s < {count}; ++s) {{\n        blockIdx.x = s; blockDim.x = 1; threadIdx.x = 0;\n        k_device({}, {base}, {count}, {samples});\n    }}\n",
         params.join(", ")
     );
-    text + &printed(planes)
+    text + &printed(planes, ints)
 }
 
 /// Oracle: the two products multiplied out by hand over small integers, where every sum and product is exact; the held
@@ -3738,14 +4188,77 @@ fn held_small_product(n: i64) -> Fixture {
 /// The printed planes of `f` run over two samples by both writers: the host unit, and the device text built for this machine
 /// by `DEVICE_ON_THE_HOST`, one call per sample.
 fn both_writers(test: &str, f: &Fixture, planes: &[(&str, bool, Vec<f64>)]) -> [Vec<f64>; 2] {
-    let host = run(test, f, &plane_driver(planes, 2));
+    both_writers_with(test, f, planes, &[])
+}
+
+/// `both_writers` with the scalar outputs named in `scalars`, which the device writes through a scalar handle.
+fn both_writers_with(
+    test: &str,
+    f: &Fixture,
+    planes: &[(&str, bool, Vec<f64>)],
+    scalars: &[&str],
+) -> [Vec<f64>; 2] {
+    both_writers_over(test, f, planes, (&[], scalars))
+}
+
+/// The driver with each lookup plane of `bools` declared as `bool` entries, whose canary is not kept (a bool cannot hold it).
+fn as_bool_planes(driver: &str, bools: &[&str]) -> String {
+    driver
+        .lines()
+        .map(|line| {
+            let declared = bools.iter().any(|name| {
+                line.trim_start()
+                    .starts_with(&format!("static double {name}["))
+            });
+            let canary = bools
+                .iter()
+                .any(|name| line.contains(&format!("if ({name}[k] != 4096.5)")));
+            if declared {
+                let name = line
+                    .split("static double ")
+                    .nth(1)
+                    .and_then(|r| r.split('[').next())
+                    .unwrap_or_default();
+                format!("    static bool {name}[4096] = {{}};")
+            } else if canary {
+                String::new()
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
+}
+
+/// `both_writers_with` with the lookup planes named in `ints` of `std::int32_t` entries.
+fn both_writers_over(
+    test: &str,
+    f: &Fixture,
+    planes: &[(&str, bool, Vec<f64>)],
+    (ints, scalars): (&[&str], &[&str]),
+) -> [Vec<f64>; 2] {
+    let bools: Vec<&str> = f
+        .unit
+        .walk
+        .iter()
+        .flat_map(|walk| &walk.slots)
+        .filter(|slot| slot.dtype == Dtype::Bool)
+        .map(|slot| slot.name.as_str())
+        .collect();
+    let host = run(
+        test,
+        f,
+        &as_bool_planes(&host_driver_with(planes, ints, 2, (0, 2)), &bools),
+    );
     let device = render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes())
         .unwrap_or_else(|why| panic!("device: {}", why.reason));
     let text = format!("{DEVICE_ON_THE_HOST}{}", device.text);
+    let driver = device_driver_with(planes, (ints, scalars), 2, (0, 2));
     let device = build_and_run(
         &format!("{test}_device"),
         &text,
-        &device_driver(planes, 2, (0, 2)),
+        &as_bool_planes(&driver, &bools),
         &[],
     );
     [host, device]
@@ -3843,11 +4356,81 @@ fn a_product_under_the_threshold_that_reads_a_held_value_gives_the_values_of_eac
 /// Every unit that holds a value: the fixtures of the device text rows and those read by component, entry and small product.
 fn every_held_fixture() -> Vec<(String, Fixture)> {
     let mut all: Vec<(String, Fixture)> = held_fixtures();
+    all.push(("where 5 x 5".into(), where_by_components(5, 5)));
+    all.push(("where 6 x 4".into(), where_by_components(6, 4)));
     all.push(("component".into(), held_component(WIDE)));
     all.push(("assembled".into(), held_assembled(8)));
     all.push(("small product".into(), held_small_product(3)));
     all.push(("small step".into(), stepping(4, true)));
+    for (kind, n) in STEPPED_FACTORS {
+        all.push((format!("{kind:?} stepping {n}"), factor_stepping(kind, n)));
+    }
+    all.push(("transposed held".into(), transposed_solve_stepping(9, true)));
+    for (n, solve) in STEPPED_TABLES {
+        all.push((
+            format!("table stepping {n} {solve}"),
+            table_stepping(n, solve),
+        ));
+    }
+    all.push(("product solve 16".into(), product_solve_stepping(16)));
+    all.push(("product solve 32".into(), product_solve_stepping(32)));
+    for (rows, cols) in [(6, 4), (10, 8)] {
+        all.push((
+            format!("least squares {rows}x{cols}"),
+            least_squares(rows, cols),
+        ));
+    }
+    for n in TRUTH_SELECTS {
+        all.push((format!("truth select {n}"), truth_select_in_product(n)));
+    }
     all
+}
+
+/// The lines of `text` where a local of inferred type (an expression node the library keeps for later lines) takes as an
+/// operand an item read by value (`.get()` not read at once by a component call): the node would keep a reference to a
+/// temporary that dies at the end of the line. A value that is the read itself (`x[i].get()`) is the item, not a node.
+fn dangling_reads(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|line| {
+            let Some((head, value)) = line.split_once(" = ") else {
+                return false;
+            };
+            let value = value.trim_end_matches(';');
+            let whole_read = value
+                .strip_suffix(".get()")
+                .is_some_and(|read| !read.contains(['(', ' ']));
+            head.trim_start()
+                .trim_start_matches("const ")
+                .starts_with("auto ")
+                && !whole_read
+                && value
+                    .match_indices(".get()")
+                    .any(|(at, _)| !value[at + 6..].starts_with('('))
+        })
+        .map(|line| line.trim().to_string())
+        .collect()
+}
+
+/// Oracle: the library's nodes keep an item operand by reference. No host or device text of a fixture binds a node over an
+/// item read by value for a later line; the line that once read a dead copy of a least-squares input is the check's own case.
+#[test]
+fn no_text_binds_an_expression_over_an_item_read_by_value() {
+    assert_eq!(
+        dangling_reads("        const auto t1 = mtx_J_i.get().transpose();\n        const auto mtx_J_i = mtx_J[i].get();"),
+        ["const auto t1 = mtx_J_i.get().transpose();"]
+    );
+    let mut found = vec![];
+    for (name, f) in every_held_fixture() {
+        for (writer, text) in ["host", "device"].into_iter().zip(texts(&f)) {
+            let Ok(text) = text else { continue };
+            found.extend(
+                dangling_reads(&text)
+                    .into_iter()
+                    .map(|line| format!("{name} ({writer}): {line}")),
+            );
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
 /// Oracle: the host compiler. Every device text of a unit that holds a value builds on this machine through
@@ -3890,4 +4473,657 @@ fn every_device_text_that_holds_a_value_builds_on_this_machine() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The factorisations a step reads in place, by the kind of their op.
+#[derive(Clone, Copy, Debug)]
+enum Factor {
+    Lu,
+    Chol,
+    CholFrom,
+    EighValues,
+    Eigh,
+}
+
+/// `factor` placed by its parts in the held planes `planes` (real, int32, then work), as the held plan places a
+/// factorisation a loop reads.
+fn held_factor(c: RxCtxPtr, factor: u32, planes: &[(&str, &str)]) -> u32 {
+    let mut ops = vec![factor];
+    for (name, dtype) in planes {
+        let fields = format!("(('kind', 'table_read'), ('role', 'lookup'), ('name', '{name}'))");
+        ops.push(make(c, "Leaf", dtype, &[], &fields));
+    }
+    let ty = safe::ttype_of(c, factor).unwrap();
+    let fields = format!("(('kind', 'resident'), ('literal', '{}'))", planes[0].0);
+    tagged(
+        c,
+        ("Op", "f64", ty.tag.as_deref()),
+        &ty.shape,
+        &ops,
+        &fields,
+    )
+}
+
+/// The int32 held plane `name` at `index`, of `size` elements a slice.
+fn held_int_slot(name: &str, index: i64, size: i64) -> Slot {
+    Slot {
+        shape: vec![size],
+        ..slot(Role::Lookup, name, Dtype::integer("int32"), index)
+    }
+}
+
+/// `steps="auto"` over the input plane `A` of `n x n` and a mutable `x` of `n`, the factorisation `kind` of `A` made ahead of
+/// the loop and held by its parts in `hd0` (real), `hd1` (int32) and, for an eigendecomposition, `hd2` (work); each step
+/// `x = solve(F, 1 x)` (lu, chol, chol_from: `A` the factor itself), `x = w * (1 x)` (the eigenvalues alone) or `x = V (w *
+/// (1 x))` with `V` read ahead of the loop and held in `hd3`, until `t >= 3`; a sample is finished once `e > 1/2`, so the host
+/// writes it as a sample split too.
+fn factor_stepping(kind: Factor, n: i64) -> Fixture {
+    let (c, sq, line) = (kinds(), [n, n], [n]);
+    let a = square(c, "A", 0, n);
+    let op = match kind {
+        Factor::Lu => "lu",
+        Factor::Chol => "chol",
+        Factor::CholFrom => "chol_from",
+        Factor::EighValues | Factor::Eigh => "eigh",
+    };
+    let factor = typed(c, op, &[a], "");
+    let mut planes = vec![("hd0", "f64"), ("hd1", "i32")];
+    if matches!(kind, Factor::EighValues | Factor::Eigh) {
+        planes.push(("hd2", "f64"));
+    }
+    let f = held_factor(c, factor, &planes);
+    let vectors =
+        matches!(kind, Factor::Eigh).then(|| held(c, typed(c, "eigh_v", &[f], ""), "hd3", &sq));
+    let value = steps_until_three(c, (n, None), |scaled, _| match kind {
+        Factor::Lu => typed(c, "lu_solve", &[f, scaled], ""),
+        Factor::Chol | Factor::CholFrom => typed(c, "cho_solve", &[f, scaled], ""),
+        Factor::EighValues => typed(c, "mul", &[typed(c, "eigh_w", &[f], ""), scaled], ""),
+        Factor::Eigh => {
+            let weighted = typed(c, "mul", &[typed(c, "eigh_w", &[f], ""), scaled], "");
+            typed(c, "mv", &[vectors.unwrap(), weighted], "")
+        }
+    });
+    let fields = "(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', 'e'), ('quantity', None), ('wire_index', 2), ('sorted', False))";
+    let e = shaped(c, "Leaf", "f64", &[], &[], fields);
+    let half = make(c, "Const", "f64", &[], "(('literal', 0.5),)");
+    let past = make(
+        c,
+        "Op",
+        "bool",
+        &[e, half],
+        "(('kind', 'gt'), ('literal', None))",
+    );
+    let done = make(c, "Finish", "bool", &[past], "(('name', 'done'),)");
+    let (real, ints) = match kind {
+        Factor::Lu => (n * n, n + 1),
+        Factor::Chol | Factor::CholFrom => (n * n, 1),
+        Factor::EighValues => (n, 1),
+        Factor::Eigh => (n * n + n, 1),
+    };
+    let mut slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::Mutable, "x", 1, &line),
+        slot(Role::PlaneIn, "e", Dtype::F64, 2),
+        slot(Role::Terminated, "done", Dtype::Bool, 3),
+        slot(Role::Lookup, "finished_count", Dtype::integer("uint64"), 4),
+        held_slot("hd0", 5, real),
+        held_int_slot("hd1", 6, ints),
+    ];
+    if matches!(kind, Factor::EighValues | Factor::Eigh) {
+        slots.push(held_slot("hd2", 7, n * n));
+    }
+    if matches!(kind, Factor::Eigh) {
+        slots.push(held_slot("hd3", 8, n * n));
+    }
+    let mut f = fixture(
+        c,
+        vec![assign(c, "x", value, &line), done],
+        "Float64",
+        slots,
+    );
+    f.unit.walk.as_mut().unwrap().finish = Some("done".into());
+    f
+}
+
+/// The factorisations a step reads in place and the orders they are read at: one past the order the thread keeps, and one more.
+const STEPPED_FACTORS: [(Factor, i64); 10] = [
+    (Factor::Lu, 9),
+    (Factor::Lu, 16),
+    (Factor::Chol, 9),
+    (Factor::Chol, 16),
+    (Factor::CholFrom, 9),
+    (Factor::CholFrom, 16),
+    (Factor::EighValues, 9),
+    (Factor::EighValues, 16),
+    (Factor::Eigh, 9),
+    (Factor::Eigh, 16),
+];
+
+/// The samples of the factor rows: two run, `1` and `2`, between two that are never launched, whose slices are the canaries.
+const FACTOR_SAMPLES: (usize, (usize, usize)) = (4, (1, 2));
+
+/// The strides of the permutations of the samples of `factor_matrix`, each prime to every order the rows use.
+const STRIDES: [usize; 4] = [5, 7, 11, 13];
+
+/// The matrix `A` of sample `s` for `kind` at order `n`, row-major, every entry a small integer so that every solve and every
+/// eigendecomposition below is exact: for lu a row permutation of an upper triangular matrix with a unit diagonal (each pivot
+/// is the one nonzero left in its column, so no multiplier is made); for chol the product `L L^T` of a lower triangular `L` with
+/// a unit diagonal (each pivot is 1); for chol_from that `L`; for eigh a diagonal matrix of distinct entries (no rotation passes
+/// the skip test).
+fn factor_matrix(kind: Factor, n: usize, s: usize) -> Vec<f64> {
+    let sign = |k: usize| if (k + s).is_multiple_of(2) { 1.0 } else { -1.0 };
+    let mut m = vec![0.0; n * n];
+    match kind {
+        Factor::Lu => {
+            let mut u = vec![0.0; n * n];
+            for i in 0..n {
+                u[i * n + i] = sign(i);
+                if i + 1 < n {
+                    u[i * n + i + 1] = sign(i + 1);
+                }
+                if i % 3 == s % 3 && i + 2 < n {
+                    u[i * n + i + 2] = 1.0;
+                }
+            }
+            // row r of A is row (r * stride) % n of U, a permutation as the stride is prime to the orders used
+            for r in 0..n {
+                let from = (r * STRIDES[s]) % n;
+                m[r * n..(r + 1) * n].copy_from_slice(&u[from * n..(from + 1) * n]);
+            }
+        }
+        Factor::Chol | Factor::CholFrom => {
+            let l = cholesky_lower(n, s);
+            if matches!(kind, Factor::CholFrom) {
+                return l;
+            }
+            for i in 0..n {
+                for j in 0..n {
+                    m[i * n + j] = (0..n).map(|k| l[i * n + k] * l[j * n + k]).sum();
+                }
+            }
+        }
+        Factor::EighValues | Factor::Eigh => {
+            for i in 0..n {
+                m[i * n + i] = ((i * STRIDES[s]) % n) as f64 - (n / 2) as f64;
+            }
+        }
+    }
+    m
+}
+
+/// The lower triangular factor of sample `s`: a unit diagonal and a first subdiagonal of entries `1` and `-1`.
+fn cholesky_lower(n: usize, s: usize) -> Vec<f64> {
+    let mut l = vec![0.0; n * n];
+    for i in 0..n {
+        l[i * n + i] = 1.0;
+        if i > 0 {
+            l[i * n + i - 1] = if (i + s).is_multiple_of(2) { 1.0 } else { -1.0 };
+        }
+    }
+    l
+}
+
+/// Oracle: one step of `kind` on `x` for the matrix `m` of order `n`, by substitution or by the eigenvalues read off the
+/// diagonal, in exact integer arithmetic.
+fn factor_step(kind: Factor, m: &[f64], n: usize, x: &[f64]) -> Vec<f64> {
+    let back = |u: &dyn Fn(usize, usize) -> f64, y: &[f64]| {
+        let mut out = vec![0.0; n];
+        for i in (0..n).rev() {
+            let rest: f64 = (i + 1..n).map(|j| u(i, j) * out[j]).sum();
+            out[i] = (y[i] - rest) / u(i, i);
+        }
+        out
+    };
+    match kind {
+        Factor::Lu => {
+            // A = P U: solve U x = P^T b, row r of A being the row `from` of U, the place of its first nonzero
+            let mut y = vec![0.0; n];
+            let mut rows = vec![0; n];
+            for r in 0..n {
+                let from = (0..n).find(|&k| m[r * n + k] != 0.0).unwrap();
+                rows[from] = r;
+            }
+            for (k, &r) in rows.iter().enumerate() {
+                y[k] = x[r];
+            }
+            back(&|i, j| m[rows[i] * n + j], &y)
+        }
+        Factor::Chol | Factor::CholFrom => {
+            let l = if matches!(kind, Factor::CholFrom) {
+                m.to_vec()
+            } else {
+                exact_lower(m, n)
+            };
+            let mut y = vec![0.0; n];
+            for i in 0..n {
+                let rest: f64 = (0..i).map(|j| l[i * n + j] * y[j]).sum();
+                y[i] = (x[i] - rest) / l[i * n + i];
+            }
+            back(&|i, j| l[j * n + i], &y)
+        }
+        Factor::EighValues | Factor::Eigh => {
+            let mut order: Vec<usize> = (0..n).collect();
+            order.sort_by(|&a, &b| m[a * n + a].total_cmp(&m[b * n + b]));
+            let weighted: Vec<f64> = (0..n).map(|j| m[order[j] * n + order[j]] * x[j]).collect();
+            if matches!(kind, Factor::EighValues) {
+                return weighted;
+            }
+            // V e_j = e_order[j]: column j of V is the unit vector of the j-th smallest diagonal entry
+            let mut out = vec![0.0; n];
+            for (j, &row) in order.iter().enumerate() {
+                out[row] = weighted[j];
+            }
+            out
+        }
+    }
+}
+
+/// The lower factor of the symmetric `m = L L^T` built by `factor_matrix`, by the Cholesky recurrence in exact integers.
+fn exact_lower(m: &[f64], n: usize) -> Vec<f64> {
+    let mut l = vec![0.0; n * n];
+    for j in 0..n {
+        let d = m[j * n + j] - (0..j).map(|k| l[j * n + k] * l[j * n + k]).sum::<f64>();
+        l[j * n + j] = d.sqrt();
+        for i in j + 1..n {
+            let s = m[i * n + j] - (0..j).map(|k| l[i * n + k] * l[j * n + k]).sum::<f64>();
+            l[i * n + j] = s / l[j * n + j];
+        }
+    }
+    l
+}
+
+/// A plane of a driver: its name, whether it is a lookup plane, and its values.
+type Plane = (&'static str, bool, Vec<f64>);
+
+/// The planes of `factor_stepping(kind, n)` over `FACTOR_SAMPLES`, component-major, the held ones all `untouched`, and the
+/// names of the int32 ones.
+fn factor_planes(kind: Factor, n: usize, untouched: f64) -> (Vec<Plane>, Vec<&'static str>) {
+    let (samples, _) = FACTOR_SAMPLES;
+    let mut a = vec![0.0; n * n * samples];
+    for s in 0..samples {
+        for (k, v) in factor_matrix(kind, n, s).into_iter().enumerate() {
+            a[k * samples + s] = v;
+        }
+    }
+    let x0: Vec<f64> = (0..n * samples)
+        .map(|e| ((e * 5 + 3) % 7) as f64 - 3.0)
+        .collect();
+    let (real, ints) = match kind {
+        Factor::Lu => (n * n, n + 1),
+        Factor::Chol | Factor::CholFrom => (n * n, 1),
+        Factor::EighValues => (n, 1),
+        Factor::Eigh => (n * n + n, 1),
+    };
+    let mut planes = vec![
+        ("A", false, a),
+        ("x", false, x0),
+        ("e", false, vec![0.0; samples]),
+        ("done", false, vec![0.0; samples]),
+        ("finished_count", true, vec![0.0; samples]),
+        ("hd0", true, vec![untouched; real * samples]),
+        ("hd1", true, vec![untouched; ints * samples]),
+    ];
+    if matches!(kind, Factor::EighValues | Factor::Eigh) {
+        planes.push(("hd2", true, vec![untouched; n * n * samples]));
+    }
+    if matches!(kind, Factor::Eigh) {
+        planes.push(("hd3", true, vec![untouched; n * n * samples]));
+    }
+    (planes, vec!["hd1"])
+}
+
+/// Oracle: three steps of `factor_step` per sample by exact integer arithmetic; every held factorisation is made once by the
+/// head and read in place by each step, by both writers, and the samples never launched keep their `x` and their slices.
+#[test]
+fn a_factorisation_each_step_reads_in_place_gives_the_values_of_each_sample_on_both_writers() {
+    let (samples, (base, count)) = FACTOR_SAMPLES;
+    let untouched = -7.0;
+    for (kind, n) in STEPPED_FACTORS {
+        let n_ = n as usize;
+        let (planes, ints) = factor_planes(kind, n_, untouched);
+        let f = factor_stepping(kind, n);
+        let test = format!("factor_{kind:?}_{n}");
+        let host = run(
+            &test,
+            &f,
+            &host_driver_with(&planes, &ints, samples, (base, count)),
+        );
+        let device = render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes())
+            .unwrap_or_else(|why| panic!("{kind:?} {n}, device: {}", why.reason));
+        let text = format!("{DEVICE_ON_THE_HOST}{}", device.text);
+        let driver = device_driver_with(&planes, (&ints, &["e", "done"]), samples, (base, count));
+        let device = build_and_run(&format!("{test}_device"), &text, &driver, &[]);
+        let mut want = planes[1].2.clone();
+        for s in base..base + count {
+            let m = factor_matrix(kind, n_, s);
+            let mut x: Vec<f64> = (0..n_).map(|k| want[k * samples + s]).collect();
+            for _ in 0..3 {
+                x = factor_step(kind, &m, n_, &x);
+            }
+            for k in 0..n_ {
+                want[k * samples + s] = x[k];
+            }
+        }
+        let start = n_ * n_ * samples;
+        for (got, writer) in [(&host, "host"), (&device, "device")] {
+            assert_eq!(
+                got[start..start + n_ * samples].to_vec(),
+                want,
+                "{kind:?} {n} {writer}"
+            );
+            // the held planes follow the inputs, the scalars and the finished count: only the launched samples' slices moved
+            let mut at = start + n_ * samples + 3 * samples;
+            for (name, _, values) in &planes[5..] {
+                let size = values.len() / samples;
+                let index = |k: usize, s: usize| {
+                    if writer == "host" {
+                        s * size + k
+                    } else {
+                        k * samples + s
+                    }
+                };
+                for s in (0..samples).filter(|s| !(base..base + count).contains(s)) {
+                    for k in 0..size {
+                        assert_eq!(
+                            got[at + index(k, s)],
+                            untouched,
+                            "{kind:?} {n} {writer}: {name}[{k}] of sample {s}"
+                        );
+                    }
+                }
+                at += values.len();
+            }
+        }
+    }
+}
+
+/// The text of the step of the sample split of `f` in the writer `W`.
+fn step_text<W: aether_writers::unit::wing::BodyWing>(f: &Fixture) -> String {
+    let wing = aether_writers::unit::wing::WingView::of::<W>();
+    let (split, _) = aether_writers::sample_split(f.ctx, f.walk, &f.unit, wing, "")
+        .unwrap_or_else(|why| panic!("{}", why.reason))
+        .expect("the stepping kernel is split at its loop");
+    split.step.text()
+}
+
+/// The library calls that make a factorisation.
+const FACTOR_CALLS: [&str; 5] = [
+    "aether::linalg::lu<",
+    "aether::linalg::cholesky<",
+    "aether::linalg::choleskyFrom<",
+    "aether::linalg::eigh<",
+    "aether::linalg::eighValues<",
+];
+
+#[test]
+fn no_step_makes_a_held_factorisation_again_and_every_solve_reads_it_in_its_held_planes() {
+    for (kind, n) in STEPPED_FACTORS {
+        let f = factor_stepping(kind, n);
+        for (writer, step) in [
+            ("host", step_text::<Host>(&f)),
+            ("device", step_text::<Device>(&f)),
+        ] {
+            for call in FACTOR_CALLS {
+                assert!(
+                    !step.contains(call),
+                    "{kind:?} {n} {writer}: {call}\n{step}"
+                );
+            }
+            // the struct is bound again over the planes: no struct of arrays
+            assert!(
+                !step.contains(&format!("<Real, {n}> hawk_lf")),
+                "{kind:?} {n} {writer}\n{step}"
+            );
+            // a solve reads the factor in its planes; the eigenvalues a step reads cross the cut as a vector of the thread
+            let solves = matches!(kind, Factor::Lu | Factor::Chol | Factor::CholFrom);
+            assert!(
+                !solves || step.contains("lut_hd0.data()"),
+                "{kind:?} {n} {writer}\n{step}"
+            );
+        }
+    }
+}
+
+/// The constant `n x n` table of a step: `4 I` for a solve, else small integers.
+fn step_table(n: usize, solve: bool) -> Vec<f64> {
+    (0..n * n)
+        .map(|k| {
+            let (r, col) = (k / n, k % n);
+            match solve {
+                true if r == col => 4.0,
+                true => 0.0,
+                false => ((r * n + col * 3) % 5) as f64 - 2.0,
+            }
+        })
+        .collect()
+}
+
+/// `steps="auto"` over a mutable `x` of `n`, a constant table `T` of `n x n` made ahead of the loop (a value the thread keeps
+/// at these orders); each step `x = T (1 x)`, or with `solve` `x = solve(lu(T), 1 x)` with `T = 4 I` and its factorisation
+/// made ahead of the loop, until `t >= 3`; a sample is finished once `e > 1/2`, as in `factor_stepping`.
+fn table_stepping(n: i64, solve: bool) -> Fixture {
+    let (c, sq, line) = (kinds(), [n, n], [n]);
+    let entries: Vec<u32> = step_table(n as usize, solve)
+        .iter()
+        .map(|v| make(c, "Const", "f64", &[], &format!("(('literal', {v:?}),)")))
+        .collect();
+    let table = typed(c, "vec", &entries, &format!("({n}, {n})"));
+    let factor = solve.then(|| typed(c, "lu", &[table], ""));
+    let value = steps_until_three(c, (n, None), |scaled, _| match factor {
+        Some(f) => typed(c, "lu_solve", &[f, scaled], ""),
+        None => typed(c, "mv", &[table, scaled], ""),
+    });
+    let fields = "(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', 'e'), ('quantity', None), ('wire_index', 2), ('sorted', False))";
+    let e = shaped(c, "Leaf", "f64", &[], &[], fields);
+    let half = make(c, "Const", "f64", &[], "(('literal', 0.5),)");
+    let past = make(
+        c,
+        "Op",
+        "bool",
+        &[e, half],
+        "(('kind', 'gt'), ('literal', None))",
+    );
+    let done = make(c, "Finish", "bool", &[past], "(('name', 'done'),)");
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::Mutable, "x", 1, &line),
+        slot(Role::PlaneIn, "e", Dtype::F64, 2),
+        slot(Role::Terminated, "done", Dtype::Bool, 3),
+        slot(Role::Lookup, "finished_count", Dtype::integer("uint64"), 4),
+    ];
+    let mut f = fixture(
+        c,
+        vec![assign(c, "x", value, &line), done],
+        "Float64",
+        slots,
+    );
+    f.unit.walk.as_mut().unwrap().finish = Some("done".into());
+    f
+}
+
+/// The tables a step reads: of 25 and of 64 entries (products), and `4 I` of 64 entries under a solve.
+const STEPPED_TABLES: [(i64, bool); 3] = [(5, false), (8, false), (8, true)];
+
+/// Oracle: three steps of `T x` over small integers, or of `x / 4`, exact; the table the head declares is declared again in
+/// the step that reads it, on both writers.
+#[test]
+fn a_step_reading_a_value_made_from_a_constant_table_gives_the_values_of_each_sample_on_both_writers(
+) {
+    let (samples, (base, count)) = FACTOR_SAMPLES;
+    for (n, solve) in STEPPED_TABLES {
+        let n_ = n as usize;
+        let x0: Vec<f64> = (0..n_ * samples)
+            .map(|e| ((e * 5 + 3) % 7) as f64 - 3.0)
+            .collect();
+        let planes = vec![
+            ("A", false, vec![0.0; n_ * n_ * samples]),
+            ("x", false, x0.clone()),
+            ("e", false, vec![0.0; samples]),
+            ("done", false, vec![0.0; samples]),
+            ("finished_count", true, vec![0.0; samples]),
+        ];
+        let f = table_stepping(n, solve);
+        let test = format!("table_step_{n}_{solve}");
+        let host = run(&test, &f, &host_driver(&planes, samples, (base, count)));
+        let device = render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes())
+            .unwrap_or_else(|why| panic!("{n} {solve}, device: {}", why.reason));
+        let text = format!("{DEVICE_ON_THE_HOST}{}", device.text);
+        let driver = device_driver_with(&planes, (&[], &["e", "done"]), samples, (base, count));
+        let device = build_and_run(&format!("{test}_device"), &text, &driver, &[]);
+        let table = step_table(n_, solve);
+        let mut want = x0.clone();
+        for s in base..base + count {
+            let mut x: Vec<f64> = (0..n_).map(|k| x0[k * samples + s]).collect();
+            for _ in 0..3 {
+                x = (0..n_)
+                    .map(|r| match solve {
+                        true => x[r] / 4.0,
+                        false => (0..n_).map(|k| table[r * n_ + k] * x[k]).sum(),
+                    })
+                    .collect();
+            }
+            for k in 0..n_ {
+                want[k * samples + s] = x[k];
+            }
+        }
+        let start = n_ * n_ * samples;
+        for (got, writer) in [(&host, "host"), (&device, "device")] {
+            assert_eq!(
+                got[start..start + n_ * samples].to_vec(),
+                want,
+                "{n} {solve} {writer}"
+            );
+        }
+    }
+}
+
+/// `x = lstsq(J, r)` over the per-sample input `J` of `rows x cols` and `r` of `rows`, stored into `x` of `cols`.
+fn least_squares(rows: i64, cols: i64) -> Fixture {
+    let c = kinds();
+    let leaf = |name: &str, wire, shape: &[i64]| {
+        let fields = format!("(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', '{name}'), ('quantity', None), ('wire_index', {wire}), ('sorted', False))");
+        shaped(c, "Leaf", "f64", shape, &[], &fields)
+    };
+    let (j, r) = (leaf("J", 0, &[rows, cols]), leaf("r", 1, &[rows]));
+    let x = shaped(c, "Op", "f64", &[cols], &[j, r], "(('kind', 'lstsq'),)");
+    let slots = vec![
+        wide(Role::PlaneIn, "J", 0, &[rows, cols]),
+        wide(Role::PlaneIn, "r", 1, &[rows]),
+        wide(Role::Mutable, "x", 2, &[cols]),
+    ];
+    let mut f = fixture(c, vec![assign(c, "x", x, &[cols])], "Float64", slots);
+    // the largest order the library factors in a thread, as the backends state it
+    f.unit.build.linalg_max_dim = Some(32);
+    f.unit.build.form.rolled_fold_min = 16;
+    f
+}
+
+/// The planes of `least_squares(rows, cols)` over two samples, component-major, and the exact solution of each sample. Column
+/// `k` of `J` is `3 d` at row `k` and, for the first `rows - cols` columns, `4 d` at row `cols + k` (`d` a power of two by
+/// sample and column), so `J^T J` is diagonal with the squares `25 d^2` and `9 d^2` and every step of the normal equations is
+/// exact; `r` is `3 m` and `4 m` in the same rows, so `x_k = m_k / d_k`.
+fn least_squares_planes(rows: usize, cols: usize) -> (Vec<Plane>, Vec<f64>) {
+    let samples = 2;
+    let (mut j, mut r, mut x) = (
+        vec![0.0; rows * cols * samples],
+        vec![0.0; rows * samples],
+        vec![0.0; cols * samples],
+    );
+    for s in 0..samples {
+        for k in 0..cols {
+            let d = f64::from(1u32 << ((k + s) % 4));
+            let m = ((k * 3 + s) % 7) as f64 - 3.0;
+            j[(k * cols + k) * samples + s] = 3.0 * d;
+            r[k * samples + s] = 3.0 * m;
+            if k < rows - cols {
+                j[((cols + k) * cols + k) * samples + s] = 4.0 * d;
+                r[(cols + k) * samples + s] = 4.0 * m;
+            }
+            x[k * samples + s] = m / d;
+        }
+    }
+    let planes = vec![
+        ("J", false, j),
+        ("r", false, r),
+        ("x", false, vec![0.0; cols * samples]),
+    ];
+    (planes, x)
+}
+
+/// Oracle: the exact solution of `least_squares_planes`. Both writers give it at an input the thread keeps (6 x 4) and at one
+/// it reads in place (10 x 8), where an operand read by value once bound an expression to a dead copy of the input.
+#[test]
+fn a_least_squares_solve_of_an_input_read_in_place_gives_the_solution_of_each_sample_on_both_writers(
+) {
+    for (rows, cols) in [(6usize, 4usize), (10, 8)] {
+        let (planes, want) = least_squares_planes(rows, cols);
+        let test = format!("least_squares_{rows}x{cols}");
+        for got in both_writers(&test, &least_squares(rows as i64, cols as i64), &planes) {
+            let start = rows * cols * 2 + rows * 2;
+            assert_eq!(got[start..].to_vec(), want, "{rows} x {cols}");
+        }
+    }
+}
+
+/// `X = S S` with `S = select(T, A, B)` and `T` the constant lower triangle of `n x n` truths: the select is read by two
+/// operands of the product, so it is an item of its own made by one expression, whose condition is the table of truths.
+fn truth_select_in_product(n: i64) -> Fixture {
+    let (c, sq) = (kinds(), [n, n]);
+    let (a, b) = (square(c, "A", 0, n), square(c, "B", 1, n));
+    let entries: Vec<u32> = (0..n * n)
+        .map(|k| {
+            let truth = if k % n <= k / n { "True" } else { "False" };
+            make(c, "Const", "bool", &[], &format!("(('literal', {truth}),)"))
+        })
+        .collect();
+    let lower = typed(c, "vec", &entries, &format!("({n}, {n})"));
+    let chosen = shaped(c, "Select", "f64", &sq, &[lower, a, b], "()");
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::PlaneIn, "B", 1, &sq),
+        wide(Role::Mutable, "X", 2, &sq),
+    ];
+    let mut f = fixture(
+        c,
+        vec![assign(c, "X", typed(c, "mm", &[chosen, chosen], ""), &sq)],
+        "Float64",
+        slots,
+    );
+    // the build's own threshold: a table of more than 16 truths, in a value of at most 64 the thread keeps
+    f.unit.build.form.rolled_fold_min = 16;
+    f
+}
+
+/// The sizes of the truth-table select: 25 truths in a value the thread keeps, and 64 at the thread's limit.
+const TRUTH_SELECTS: [i64; 2] = [5, 8];
+
+/// Oracle: the product over small integers, exact. A truth table a select reads inside an expression is an item of truths,
+/// which the select takes whole, on both writers.
+#[test]
+fn a_select_inside_an_expression_takes_its_truth_table_whole_and_gives_the_values_of_each_sample() {
+    for n in TRUTH_SELECTS.map(|n| n as usize) {
+        let samples = 2;
+        let (a, b) = (small(n * n * samples, 3), small(n * n * samples, 5));
+        let planes = [
+            ("A", false, a.clone()),
+            ("B", false, b.clone()),
+            ("X", false, vec![0.0; n * n * samples]),
+        ];
+        let chosen = |r: usize, j: usize, s: usize| {
+            component(if j <= r { &a } else { &b }, (r, j, s), n, samples)
+        };
+        let mut want = vec![0.0; n * n * samples];
+        for s in 0..samples {
+            for r in 0..n {
+                for col in 0..n {
+                    want[(r * n + col) * samples + s] =
+                        (0..n).map(|j| chosen(r, j, s) * chosen(j, col, s)).sum();
+                }
+            }
+        }
+        let test = format!("truth_select_product_{n}");
+        for got in both_writers(&test, &truth_select_in_product(n as i64), &planes) {
+            assert_eq!(got[2 * n * n * samples..].to_vec(), want, "n = {n}");
+        }
+    }
 }

@@ -108,7 +108,7 @@ pub(super) fn render_frame_over<'e>(
         (rows, outside, forced),
         &guard,
         sinks,
-        block_fold,
+        (block_fold, crate::ir::thread_elements_max(ctx)?),
     );
     f.returns = returns;
     f.edge_lanes = phase.is_some_and(|p| p.edge_lanes);
@@ -397,7 +397,7 @@ fn new_frame<'e>(
     rows: (WalkRows, Vec<bool>, Vec<bool>),
     guard: &GuardPlan,
     sinks: Vec<u32>,
-    block_fold: bool,
+    (block_fold, thread_elements_max): (bool, usize),
 ) -> Frame<'e> {
     let one_trip = emit.as_ref().is_some_and(|e| e.one_trip());
     let (
@@ -420,6 +420,7 @@ fn new_frame<'e>(
         ),
         buf: Buffer::new(guard.head.clone(), guard.indent.clone()),
         block_fold,
+        thread_elements_max,
         names: Namer::default(),
         needs: Default::default(),
         slot: Default::default(),

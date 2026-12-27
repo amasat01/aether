@@ -490,9 +490,9 @@ struct LinalgBody {
         for (std::size_t k = 0; k < N * N; ++k)
             v.data()[k] = e.v[k];
         aether::Item<double, 3> info;
-        info.data()[0] = f.info;
-        info.data()[1] = ch.info;
-        info.data()[2] = e.info;
+        info.data()[0] = la::info(f);
+        info.data()[1] = la::info(ch);
+        info.data()[2] = la::info(e);
         put(o, at, g, luA);
         put(o, at, g, x3);
         put(o, at, g, xt);

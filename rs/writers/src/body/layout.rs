@@ -7,7 +7,8 @@
 use super::frame::namer::NameKind;
 use super::Frame;
 use aether_contract::names::binding_name;
-use aether_contract::refuse::{nib, Refusal};
+use aether_contract::refuse::{fault, nib, Refusal};
+use raptor_door::safe::RxCtxPtr;
 
 /// A held value bound in its plane: the name the text reads it by and the binding of its plane.
 pub(crate) struct HeldSlice {
@@ -17,6 +18,8 @@ pub(crate) struct HeldSlice {
     pub plane: String,
     /// The value's shape, whose row-major order numbers its elements.
     pub shape: Vec<usize>,
+    /// The value's first element in the sample's slice: zero, or a part's place among the parts of a held factorisation.
+    pub offset: usize,
 }
 
 /// The index of the unit's own slice of a held plane, in both layouts: the sample of a unit or stage over the samples, the key
@@ -50,7 +53,7 @@ pub(super) fn held_bind(f: &mut Frame, p: usize, leaf: usize) -> Result<String, 
         let view = format!("{text}_v");
         let value = format!(
             "aether::View<{}, {extents}, aether::layout_right>({plane}.data(), aether::layout_right::mapping<{extents}>({extents}({plane}.extent(1))), {plane}.device())",
-            super::linalg::element(&ty.dtype)?
+            crate::spell::element_type(&ty.dtype)?
         );
         f.declare_var(
             super::Name::new(view.clone(), NameKind::LeafView),
@@ -79,8 +82,218 @@ pub(super) fn held_bind(f: &mut Frame, p: usize, leaf: usize) -> Result<String, 
         name: text.clone(),
         plane,
         shape,
+        offset: 0,
     });
     Ok(text)
+}
+
+/// One part of a held factorisation: the struct's field it is, the plane it lies in (its place among the `resident` op's
+/// leaves after the factorisation: real, int32, work), its first element in the plane's slice and its shape.
+struct FactorPart {
+    /// The struct's field, or `s` for the work part.
+    field: &'static str,
+    /// The place of its plane among the `resident` op's leaves.
+    plane: usize,
+    /// Its first element in the plane's slice.
+    offset: usize,
+    /// Its shape.
+    shape: Vec<usize>,
+}
+
+/// The fields of the library's factorisation struct `structure`, in the order the struct takes its storage.
+fn struct_fields(structure: &str) -> Result<&'static [&'static str], Refusal> {
+    Ok(match structure {
+        "Lu" => &["a", "ints"],
+        "Cholesky" => &["l", "ints"],
+        "Eigh" => &["w", "v", "ints"],
+        "EighValues" => &["w", "ints"],
+        other => return Err(nib(format!("a held factorisation of the struct {other}"))),
+    })
+}
+
+/// The parts of the factorisation struct `structure` of order `n` held by the core's rows `row` of its table of held parts
+/// (`LINALG_HELD_PARTS`: kind, part, plane, extent), in the order the struct takes its storage, then the work part `s`, which
+/// only the call that makes it reads. A plane's parts follow one another in the table's order; a real part is the struct's
+/// field of its name, and the struct's `ints` is the whole int32 plane, its status word last as the library keeps it.
+fn factor_parts(
+    ctx: RxCtxPtr,
+    row: &str,
+    structure: &str,
+    n: usize,
+) -> Result<Vec<FactorPart>, Refusal> {
+    let table = crate::ir::core_names(ctx, "LINALG_HELD_PARTS")?;
+    let malformed = || {
+        fault(
+            "the core's LINALG_HELD_PARTS is not rows of kind, part, plane and extent".to_string(),
+        )
+    };
+    if table.len() % 4 != 0 {
+        return Err(malformed());
+    }
+    let (mut parts, mut taken) = (Vec::<FactorPart>::new(), [0usize; 3]);
+    let mut last_int = "";
+    for entry in table.chunks(4).filter(|entry| entry[0] == row) {
+        let plane = ["real", "int32", "work"]
+            .iter()
+            .position(|&class| class == entry[2])
+            .ok_or_else(malformed)?;
+        let extent = match entry[3].as_str() {
+            "n*n" => vec![n, n],
+            "n" => vec![n],
+            "1" => vec![1],
+            _ => return Err(malformed()),
+        };
+        let size: usize = extent.iter().product();
+        if plane == 1 {
+            last_int = &entry[1];
+        } else {
+            let field = match entry[1].as_str() {
+                "a" => "a",
+                "l" => "l",
+                "v" => "v",
+                "w" => "w",
+                "s" => "s",
+                other => return Err(nib(format!("a held {structure} with the part {other}"))),
+            };
+            parts.push(FactorPart {
+                field,
+                plane,
+                offset: taken[plane],
+                shape: extent,
+            });
+        }
+        taken[plane] += size;
+    }
+    if last_int != "info" {
+        return Err(nib(format!(
+            "a held {structure} whose int32 plane does not end in its status"
+        )));
+    }
+    parts.push(FactorPart {
+        field: "ints",
+        plane: 1,
+        offset: 0,
+        shape: vec![taken[1]],
+    });
+    let mut ordered = vec![];
+    for field in struct_fields(structure)?.iter().chain(&["s"]) {
+        match parts.iter().position(|part| part.field == *field) {
+            Some(k) => ordered.push(parts.remove(k)),
+            None if *field == "s" => {}
+            None => return Err(nib(format!("a held {structure} without its part {field}"))),
+        }
+    }
+    if let Some(extra) = parts.first() {
+        return Err(nib(format!(
+            "a held {structure} with the part {}",
+            extra.field
+        )));
+    }
+    Ok(ordered)
+}
+
+/// The elements the held factorisation at `p`, of the struct `structure`, takes in the slice of each of its planes, by the
+/// plane's place among its `resident` op's leaves.
+pub(super) fn factor_plane_sizes(
+    ctx: RxCtxPtr,
+    (row, structure): (&str, &str),
+    n: usize,
+) -> Result<Vec<usize>, Refusal> {
+    let mut sizes = vec![];
+    for part in factor_parts(ctx, row, structure, n)? {
+        if sizes.len() <= part.plane {
+            sizes.resize(part.plane + 1, 0);
+        }
+        let end = part.offset + part.shape.iter().product::<usize>();
+        sizes[part.plane] = sizes[part.plane].max(end);
+    }
+    Ok(sizes)
+}
+
+/// Declares the factorisation struct `structure<elem, n>` of the value at `p` over the sample's slices of the held planes
+/// `leaves` (real, int32, then work), as the held plan placed its parts; returns the struct's name and the work part's text,
+/// if the struct has one. Contiguous, each part is the item of its place in the slice; element-major, the proxy of a named
+/// view of its plane at the sample. The struct and its views read the planes and the sample index alone, so a step binds
+/// them again and reads the factor in place.
+pub(super) fn held_factor_bind(
+    f: &mut Frame,
+    (row, structure, n, elem): (&str, &str, usize, &str),
+    leaves: &[usize],
+) -> Result<(String, Option<String>), Refusal> {
+    let name = f.names.factor().text;
+    let pending = f.table.take_reads();
+    let (mut types, mut values, mut work) = (vec![], vec![], None);
+    for part in factor_parts(f.ctx(), row, structure, n)? {
+        let leaf = *leaves.get(part.plane).ok_or_else(|| {
+            nib(format!(
+                "a held {structure} without its plane {} of real, int32 and work",
+                part.plane
+            ))
+        })?;
+        let plane_name = super::values::text_field(f.ctx(), f.node(leaf).h, "name")?;
+        let plane = binding_name("lookup", 0, &plane_name)?;
+        let element = if part.field == "ints" {
+            "std::int32_t"
+        } else {
+            elem
+        };
+        let dims = super::linalg::extents(&part.shape);
+        let storage = if element_major(f) {
+            refuse_unshaped(f, &plane_name)?;
+            let extents = format!("aether::extents<{dims}, aether::dyn>");
+            let start = match part.offset {
+                0 => format!("{plane}.data()"),
+                k => format!("{plane}.data() + {k} * {plane}.extent(1)"),
+            };
+            let view = format!("{name}_{}_v", part.field);
+            let value = format!(
+                "aether::View<{element}, {extents}, aether::layout_right>({start}, aether::layout_right::mapping<{extents}>({extents}({plane}.extent(1))), {plane}.device())"
+            );
+            f.declare_var(
+                super::Name::new(view.clone(), NameKind::LeafView),
+                "auto".into(),
+                Some(&value),
+            );
+            types.push(format!("decltype({view}[i])"));
+            format!("{view}[i]")
+        } else {
+            let size = super::linalg::slice_size(f, &plane_name)?;
+            let base = super::team::slice_base(UNIT_INDEX, size);
+            let item = format!("aether::Item<{element}, {dims}>");
+            types.push(format!("{item}&"));
+            let offset = match part.offset {
+                0 => String::new(),
+                k => format!(" + {k}"),
+            };
+            format!("aether::itemAt<{item}>({plane}.data() + {base}{offset})")
+        };
+        if part.field == "s" {
+            types.pop();
+            work = Some(storage);
+            continue;
+        }
+        values.push(storage);
+        f.held_slices.push(HeldSlice {
+            name: format!("{name}.{}", part.field),
+            plane,
+            shape: part.shape,
+            offset: part.offset,
+        });
+    }
+    let value = format!(
+        "aether::linalg::{structure}<{elem}, {n}, {}>{{{}}}",
+        types.join(", "),
+        values.join(", ")
+    );
+    f.declare_var(
+        super::Name::new(name.clone(), NameKind::LeafView),
+        "auto".into(),
+        Some(&value),
+    );
+    for read in pending {
+        f.table.add_read(&read)
+    }
+    Ok((name, work))
 }
 
 /// Refuses a held plane whose slot is not one slice of the plane, `[size]`: the element-major view reads its pitch as the
@@ -138,7 +351,9 @@ pub(super) fn proxy_element(f: &Frame, name: &str, k: &str) -> Option<String> {
 /// `data()[k]`; element-major, the plane's own view at `(k, i.global())`. None when `name` is no held value.
 pub(super) fn held_element(f: &Frame, name: &str, k: &str) -> Option<String> {
     let held = f.held_slices.iter().find(|h| h.name == name)?;
-    Some(if element_major(f) {
+    Some(if element_major(f) && held.offset > 0 {
+        format!("{}({} + {k}, {UNIT_INDEX})", held.plane, held.offset)
+    } else if element_major(f) {
         format!("{}({k}, {UNIT_INDEX})", held.plane)
     } else {
         format!("{name}.data()[{k}]")

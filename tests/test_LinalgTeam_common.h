@@ -389,7 +389,7 @@ void checkLuVsOneThread()
         const std::vector<T> a = generalMatrix<T>(N, 21 + N), b = randomVector<T>(N * kK, 22 + N);
         const LuRun<T> r = luTeam<N>(a, b, kK, 1);
         const al::Lu<T, N> f = al::lu<N>(a.data());
-        EXPECT_EQ(r.info, f.info);
+        EXPECT_EQ(r.info, al::info(f));
         std::vector<T> x1(N * kK);
         al::luSolve<kK>(f, b.data(), x1.data());
         const double tol = 50.0 * static_cast<double>(N) * eps<T>();
@@ -457,7 +457,7 @@ TEST(LinalgTeamLu, PivotTiesGoToTheLowestRowLikeTheOneThreadForm)
     const LuRun<double> r = luTeam<N>(a, b, 1, 4);
     const al::Lu<double, N> f = al::lu<N>(a.data());
     for (std::size_t k = 0; k < N; ++k)
-        EXPECT_EQ(r.piv[k], f.piv[k]) << "step " << k;
+        EXPECT_EQ(r.piv[k], f.ints[k]) << "step " << k;
 }
 
 TEST(LinalgTeamLu, SingularInfoMatchesTheOneThreadFormAndSolvesAreZero)
@@ -469,7 +469,7 @@ TEST(LinalgTeamLu, SingularInfoMatchesTheOneThreadFormAndSolvesAreZero)
     const std::vector<double> b = randomVector<double>(N, 42);
     for (int size : {1, 8}) {
         const LuRun<double> r = luTeam<N>(a, b, 1, size);
-        EXPECT_EQ(r.info, al::lu<N>(a.data()).info) << "team " << size;
+        EXPECT_EQ(r.info, al::info(al::lu<N>(a.data()))) << "team " << size;
         EXPECT_GT(r.info, 0);
         EXPECT_EQ(r.det, 0.0);
         for (std::size_t i = 0; i < N; ++i) {
@@ -526,7 +526,7 @@ void checkCholVsOneThread()
         const std::vector<T> a = spdMatrix<T>(N, 61 + N), b = randomVector<T>(N, 62 + N);
         const CholRun<T> r = cholTeam<N>(a, b, 1);
         const al::Cholesky<T, N> f = al::cholesky<N>(a.data());
-        ASSERT_EQ(r.info, f.info);
+        ASSERT_EQ(r.info, al::info(f));
         std::vector<T> x1(N);
         al::choSolve(f, b.data(), x1.data());
         const double tol = 50.0 * static_cast<double>(N) * eps<T>();
@@ -588,7 +588,7 @@ TEST(LinalgTeamCholesky, NotPositiveDefiniteInfoMatchesAndSolvesAreZero)
     const std::vector<double> b = randomVector<double>(N, 92);
     for (bool inPlace : {false, true}) {
         const CholRun<double> r = cholTeam<N>(a, b, 4, inPlace);
-        EXPECT_EQ(r.info, al::cholesky<N>(a.data()).info);
+        EXPECT_EQ(r.info, al::info(al::cholesky<N>(a.data())));
         EXPECT_EQ(r.info, 10);
         for (std::size_t i = 0; i < N; ++i) {
             EXPECT_EQ(r.x[i], 0.0);
@@ -683,7 +683,7 @@ TEST(LinalgTeamEigh, UlpContractAgainstTheOneThreadFormAndAgreesAcrossTeamSizes)
         const std::vector<double> a = symmetricMatrix<double>(N, 111 + N);
         const al::Eigh<double, N> f = al::eigh<N>(a.data());
         const EighRun<double> ref = eighTeam<N>(a, 4);
-        EXPECT_EQ(ref.info, f.info);
+        EXPECT_EQ(ref.info, al::info(f));
         for (std::size_t i = 0; i < N; ++i)
             EXPECT_NEAR(ref.w[i], f.w[i], 50.0 * N * eps<double>() * std::max(1.0, std::fabs(f.w[i]))) << "w " << i;
         for (std::size_t i = 0; i < N * N; ++i)

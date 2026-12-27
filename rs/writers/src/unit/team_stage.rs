@@ -695,7 +695,7 @@ fn eigh_warp(step: &Step, spelling: &WingSpelling) -> Result<Vec<String>, Refusa
         "aether::linalg::EighValues<Real, 32> hawk_r;",
         "aether::linalg::eighValues<32>(hawk_r, static_cast<const Real*>(hawk_a));",
         "for (int hawk_k = 0; hawk_k < 32; ++hawk_k) hawk_w[hawk_k] = hawk_r.w[hawk_k];",
-        "*hawk_info = hawk_r.info;",
+        "*hawk_info = aether::linalg::info(hawk_r);",
         "#endif",
         "hawk_tm.barrier();",
     ]))
@@ -866,7 +866,7 @@ mod tests {
                 "aether::linalg::EighValues<Real, 32> hawk_r;",
                 "aether::linalg::eighValues<32>(hawk_r, static_cast<const Real*>(hawk_a));",
                 "for (int hawk_k = 0; hawk_k < 32; ++hawk_k) hawk_w[hawk_k] = hawk_r.w[hawk_k];",
-                "*hawk_info = hawk_r.info;",
+                "*hawk_info = aether::linalg::info(hawk_r);",
                 "#endif",
                 "hawk_tm.barrier();",
             ]

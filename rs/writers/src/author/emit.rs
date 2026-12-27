@@ -373,7 +373,7 @@ impl<'g> Emitter<'g> {
             | OpKind::AsPure
             | OpKind::AsVec3 => self.quaternion(kind, &operands),
             OpKind::LuInfo | OpKind::CholInfo | OpKind::EighInfo => {
-                Ok(format!("{}.info", self.expr(operands[0])?))
+                Ok(format!("aether::linalg::info({})", self.expr(operands[0])?))
             }
             OpKind::EighW | OpKind::EighV => Err(self.g.refuse(format!(
                 "the operation {kind} read as a whole value; the library's decomposition is read by element"
