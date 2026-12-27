@@ -4,6 +4,7 @@ use crate::body::frame::namer::{Name, NameKind};
 use crate::body::frame::needs::Need;
 use crate::body::values::{component_index, literal_of, real_value, text_field};
 use crate::body::{Class, OpKind};
+use crate::ir::analysis::{held_class, Lives};
 use crate::spell::{self};
 use aether_contract::refuse::{nib, Refusal};
 use raptor_door::safe;
@@ -853,6 +854,7 @@ fn is_wide_elementwise(f: &Frame, p: usize) -> bool {
         // a splat is one scalar at every index
         (Class::Select, _) | (Class::Op, Some(OpKind::Splat)) => true,
         (Class::Op, Some(OpKind::Outer)) => return is_outer_of_vectors(f, p),
+        (Class::Op, Some(OpKind::Transpose)) => return is_wide_transpose(f, p),
         (Class::Op, Some(kind)) => spell::vocabulary::row(
             kind,
             n.ops.len(),
@@ -866,6 +868,16 @@ fn is_wide_elementwise(f: &Frame, p: usize) -> bool {
             let operand = &f.node(q).ty.shape;
             operand.is_empty() || *operand == n.ty.shape
         })
+}
+
+/// Whether the value at `p` is the transpose of a matrix past the thread's limit: element `k` of it is the operand's element at
+/// the swapped index. A smaller transpose keeps the forms it had.
+fn is_wide_transpose(f: &Frame, p: usize) -> bool {
+    let shape = &f.node(p).ty.shape;
+    let operand = &f.node(f.opp(p)[0]).ty.shape;
+    shape.len() == 2
+        && f.node(p).numel() > f.thread_elements_max
+        && operand[..] == [shape[1], shape[0]]
 }
 
 /// Whether the value at `p` is the outer product of two vectors, whose lengths are its two extents.
@@ -921,26 +933,76 @@ pub(super) fn is_thread_item(f: &Frame, q: usize) -> bool {
     f.node(q).rank() == 1 || f.node(q).numel() <= f.thread_elements_max
 }
 
+/// Where the held plan has the value at `p` live. A matrix of at most `thread_elements_max` elements, or a value of rank below
+/// two, is the writer's own to place (`Lives::Thread`); a larger one is the plan's, asked of the door once.
+pub(super) fn lives(f: &Frame, p: usize) -> Result<Lives, Refusal> {
+    let n = f.node(p);
+    // a value inside a loop body is no node of the sinks' graph: the writer's own rule places it
+    if n.rank() < 2 || n.numel() <= f.thread_elements_max || f.slot.contains_key(&n.h) {
+        return Ok(Lives::Thread);
+    }
+    if let Some(&found) = f.lives.borrow().get(&n.h) {
+        return Ok(found);
+    }
+    let found = held_class(f.ctx(), f.sinks(), n.h)?;
+    f.lives.borrow_mut().insert(n.h, found);
+    Ok(found)
+}
+
+/// Whether the store at `u` is a store or copy of a whole value into a team plane, which writes each element it reads.
+fn is_team_store(f: &Frame, u: usize) -> bool {
+    matches!(f.node(u).class, Class::TeamStore | Class::TeamCopy)
+}
+
+/// Whether the only reader of the value at `p` is a team store of it whole.
+fn is_stored_into_team(f: &Frame, p: usize) -> bool {
+    f.users(p).len() == 1
+        && f.fanout(p) == 1
+        && f.users(p)
+            .iter()
+            .all(|&(u, slot)| slot == 0 && is_team_store(f, u))
+}
+
 /// Whether the elementwise value at `p` is written straight into the plane of its only reader, a store of the whole value:
-/// one rolled loop over its elements, its elementwise operands computed inside that loop.
+/// one rolled loop over its elements, its elementwise operands computed inside that loop. A matrix past the thread's limit is
+/// so when the plan says STRAIGHT, a smaller one when its operands all read by element.
 fn is_written_straight(f: &Frame, p: usize) -> Result<bool, Refusal> {
-    Ok(is_wide_elementwise(f, p)
-        && f.opp(p).iter().all(|&q| reads_by_element(f, q))
-        && (linalg::held_leaf(f, p)?.is_some() || linalg::direct_target(f, p)?.is_some()))
+    let (planned, team) = match lives(f, p)? {
+        Lives::Thread => (
+            is_wide_elementwise(f, p) && f.opp(p).iter().all(|&q| reads_by_element(f, q)),
+            false,
+        ),
+        Lives::Straight => (is_wide_elementwise(f, p), is_stored_into_team(f, p)),
+        _ => (false, false),
+    };
+    Ok(planned
+        && (team || linalg::held_leaf(f, p)?.is_some() || linalg::direct_target(f, p)?.is_some()))
 }
 
 /// Whether the elementwise value at `p` is computed inside the loop of the value it feeds: every reader is written by
-/// element (straight into a store, or itself computed in such a loop).
+/// element (straight into a store, or itself computed in such a loop). A matrix past the thread's limit is so when the plan
+/// says AT_READER, a smaller one when it reads by element itself.
 fn is_fused(f: &Frame, p: usize) -> Result<bool, Refusal> {
-    if !(is_wide_elementwise(f, p) && reads_by_element(f, p)) || f.users(p).len() != f.fanout(p) {
+    let (planned, planned_by_plan) = match lives(f, p)? {
+        Lives::Thread => (is_wide_elementwise(f, p) && reads_by_element(f, p), false),
+        Lives::AtReader => (is_wide_elementwise(f, p), true),
+        _ => (false, false),
+    };
+    if !planned || f.users(p).len() != f.fanout(p) {
         return Ok(false);
     }
     for &(u, _) in f.users(p) {
-        if !(is_written_straight(f, u)? || is_fused(f, u)?) {
+        let stored = planned_by_plan && is_team_store(f, u);
+        if !(stored || is_written_straight(f, u)? || is_fused(f, u)?) {
             return Ok(false);
         }
     }
     Ok(!f.users(p).is_empty())
+}
+
+/// Whether the value at `p` is written by the team store that reads it: the store's loop holds its elements.
+pub(super) fn is_spelt_by_store(f: &Frame, p: usize) -> Result<bool, Refusal> {
+    Ok(is_fused(f, p)? || (is_stored_into_team(f, p) && is_written_straight(f, p)?))
 }
 
 /// Whether the value (by handle) is read in place by element: a fold over a matrix past the threshold, or an elementwise
@@ -973,9 +1035,12 @@ pub(super) fn element_loop(f: &mut Frame, p: usize) -> Result<Option<Out>, Refus
     if !is_written_straight(f, p)? {
         return Ok(None);
     }
+    // the team store's own loop writes it
+    if is_stored_into_team(f, p) {
+        f.set_text(p, String::new());
+        return Ok(Some(Out::Bound));
+    }
     let shape = f.node(p).ty.shape.clone();
-    let element = element_text(f, p, "hawk_lk")?;
-    let element = super::placed::cast(&element, &f.node(p).ty.dtype)?;
     let (target, held) = match linalg::held_leaf(f, p)? {
         Some(leaf) => (
             super::layout::held_bind(f, p, leaf)?,
@@ -986,30 +1051,161 @@ pub(super) fn element_loop(f: &mut Frame, p: usize) -> Result<Option<Out>, Refus
             super::team::Held::Proxy,
         ),
     };
-    let slot = super::team::element(f, &target, &shape, held);
-    f.emit_bare("AETHER_NO_UNROLL()".into());
-    f.emit(format!(
-        "for ({} hawk_lk = 0; hawk_lk < {}; ++hawk_lk) {slot} = {element};",
-        spell::counter_type(),
-        f.node(p).numel()
-    ));
+    let slot_of = target.clone();
+    emit_element_loop(f, &shape, true, |f, at| {
+        let slot = super::team::element(f, &slot_of, &shape, held, at);
+        let element = element_value(f, p, at)?;
+        Ok(format!("{slot} = {element};"))
+    })?;
     f.set_text(p, target);
     Ok(Some(Out::Bound))
 }
 
-/// Element `index` (row-major) of the elementwise value at `p`: its scalar operation over the elements of its operands; an
-/// outer product multiplies element `index / c` of its first operand by element `index % c` of its second.
-fn element_text(f: &mut Frame, p: usize, index: &str) -> Result<String, Refusal> {
+/// The position of an element of a value written by element: its flat row-major index, and for a matrix its row and column.
+/// A loop over a matrix is written over row and column when the text of any element asks for either (`row`, `column`), so
+/// that no element is found by dividing its flat index; a text that uses the flat index alone keeps one loop over it.
+#[derive(Clone)]
+pub(super) struct Index {
+    /// The text of the flat row-major index.
+    flat: String,
+    /// The text of the row.
+    row: String,
+    /// The text of the column.
+    column: String,
+    /// Whether any text asked for the row or the column, shared by every index derived from this one.
+    asked: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl Index {
+    /// The element `flat` of a matrix of `columns` columns, whose row and column are found by dividing.
+    pub(super) fn flat_of(flat: &str, columns: usize) -> Index {
+        Index {
+            flat: flat.to_string(),
+            row: format!("{} / {columns}", grouped(flat)),
+            column: format!("{} % {columns}", grouped(flat)),
+            asked: Default::default(),
+        }
+    }
+
+    /// The element at `position` of a vector.
+    fn of_vector(position: &str) -> Index {
+        Index::flat_of(position, 1)
+    }
+
+    /// The element at the loop's own row and column, its flat index derived from them.
+    fn nested() -> Index {
+        Index {
+            flat: "hawk_lk".into(),
+            row: "hawk_lr".into(),
+            column: "hawk_lc".into(),
+            asked: Default::default(),
+        }
+    }
+
+    /// The flat row-major index.
+    pub(super) fn flat(&self) -> &str {
+        &self.flat
+    }
+
+    /// The row.
+    pub(super) fn row(&self) -> &str {
+        self.asked.set(true);
+        &self.row
+    }
+
+    /// The column.
+    pub(super) fn column(&self) -> &str {
+        self.asked.set(true);
+        &self.column
+    }
+
+    /// The index in the operand of a transpose of `rows` x `columns` elements: the operand has this row as its column.
+    fn swapped(&self, rows: usize) -> Index {
+        let (row, column) = (self.column().to_string(), self.row().to_string());
+        Index {
+            flat: format!("{} * {rows} + {column}", grouped(&row)),
+            row,
+            column,
+            asked: self.asked.clone(),
+        }
+    }
+}
+
+/// The statement `statement` written for every element of a value of `shape`, which builds it from the element's `Index`. A
+/// matrix whose element texts ask for a row or a column is written over rows and columns, the flat index declared in the body
+/// by one multiply-add; any other is one loop over the flat index. A loop is kept rolled (`AETHER_NO_UNROLL`): unrolling a loop
+/// with a constant trip count puts back the registers its rolled form exists to save, and unrolling the outer of two multiplies
+/// the inner. `rolled_on_host` says whether the host's text keeps it so too; the device's text always does.
+pub(super) fn emit_element_loop(
+    f: &mut Frame,
+    shape: &[usize],
+    rolled_on_host: bool,
+    statement: impl FnOnce(&mut Frame, &Index) -> Result<String, Refusal>,
+) -> Result<(), Refusal> {
+    let counter = spell::counter_type();
+    let numel: usize = shape.iter().product();
+    let marker = rolled_on_host || f.wing().facts.sample_per_thread;
+    let at = if shape.len() == 2 {
+        Index::nested()
+    } else {
+        Index::flat_of("hawk_lk", 1)
+    };
+    let body = statement(f, &at)?;
+    if !at.asked.get() {
+        if marker {
+            f.emit_bare("AETHER_NO_UNROLL()".into());
+        }
+        f.emit(format!(
+            "for ({counter} hawk_lk = 0; hawk_lk < {numel}; ++hawk_lk) {body}"
+        ));
+        return Ok(());
+    }
+    let columns = shape[1];
+    if marker {
+        f.emit_bare("AETHER_NO_UNROLL()".into());
+    }
+    f.emit_bare(format!(
+        "for ({counter} hawk_lr = 0; hawk_lr < {}; ++hawk_lr)",
+        shape[0]
+    ));
+    if marker {
+        f.emit_bare("AETHER_NO_UNROLL()".into());
+    }
+    let flat = format!("const {counter} hawk_lk = hawk_lr * {columns} + hawk_lc;");
+    let derived = if body.contains("hawk_lk") {
+        flat
+    } else {
+        String::new()
+    };
+    f.emit(format!(
+        "for ({counter} hawk_lc = 0; hawk_lc < {columns}; ++hawk_lc) {{ {derived} {body} }}"
+    ));
+    Ok(())
+}
+
+/// The text of the element `at` of the value at `p`, which a store's loop writes.
+pub(super) fn element_value(f: &mut Frame, p: usize, at: &Index) -> Result<String, Refusal> {
+    let element = element_text(f, p, at)?;
+    super::placed::cast(&element, &f.node(p).ty.dtype)
+}
+
+/// The element `at` of the elementwise value at `p`: its scalar operation over the elements of its operands; an outer product
+/// multiplies the element of its first operand at the row by the element of its second at the column; a transpose is its
+/// operand's element at the swapped position.
+fn element_text(f: &mut Frame, p: usize, at: &Index) -> Result<String, Refusal> {
+    // a transpose is its operand at the swapped position
+    if f.node(p).kind == Some(OpKind::Transpose) {
+        return operand_element(f, f.opp(p)[0], &at.swapped(f.node(p).ty.shape[0]));
+    }
     let outer = f.node(p).kind == Some(OpKind::Outer);
-    let columns = f.node(p).ty.shape.last().copied().unwrap_or(1);
     let mut args = vec![];
     for (k, q) in f.opp(p).clone().into_iter().enumerate() {
-        let at = match (outer, k) {
-            (false, _) => index.to_string(),
-            (true, 0) => format!("{} / {columns}", grouped(index)),
-            (true, _) => format!("{} % {columns}", grouped(index)),
+        let here = match (outer, k) {
+            (false, _) => at.clone(),
+            (true, 0) => Index::of_vector(at.row()),
+            (true, _) => Index::of_vector(at.column()),
         };
-        args.push(operand_element(f, q, &at)?);
+        args.push(operand_element(f, q, &here)?);
     }
     if f.node(p).class == Class::Select {
         return Ok(format!("({} ? {} : {})", args[0], args[1], args[2]));
@@ -1034,23 +1230,23 @@ fn grouped(index: &str) -> String {
     }
 }
 
-/// Element `index` (row-major) of an operand of an elementwise value written by element: a scalar as it is, a value computed
-/// in the same loop by its own operation, a plane read through its proxy, any other value an item read through `data()`.
-pub(super) fn operand_element(f: &mut Frame, q: usize, index: &str) -> Result<String, Refusal> {
+/// The element `at` of an operand of an elementwise value written by element: a scalar as it is, a value computed in the same
+/// loop by its own operation, a plane read through its proxy, any other value an item read through `data()`.
+pub(super) fn operand_element(f: &mut Frame, q: usize, at: &Index) -> Result<String, Refusal> {
     // a splat is its one scalar at every index
     if f.node(q).kind == Some(OpKind::Splat) {
-        return operand_element(f, f.opp(q)[0], index);
+        return operand_element(f, f.opp(q)[0], at);
     }
     if f.node(q).rank() > 0 && is_fused(f, q)? {
-        return element_text(f, q, index);
+        return element_text(f, q, at);
     }
     f.record_read(q);
     let text = f.text(q).clone();
-    if let Some(element) = super::layout::held_element(f, &text, index) {
+    if let Some(element) = super::layout::held_element(f, &text, at.flat()) {
         return Ok(element);
     }
     if is_truth_table(f, q)? {
-        return Ok(format!("{text}[{index}]"));
+        return Ok(format!("{text}[{}]", at.flat()));
     }
     let shape = f.node(q).ty.shape.clone();
     let proxy = f.is_lazy(q) || f.proxies.iter().any(|x| x.name == text);
@@ -1062,12 +1258,9 @@ pub(super) fn operand_element(f: &mut Frame, q: usize, index: &str) -> Result<St
     };
     Ok(match (shape.len(), proxy) {
         (0, _) => text,
-        (_, false) => format!("{text}.data()[{index}]"),
-        (1, true) => format!("{text}.at({index})"),
-        (_, true) => {
-            let (row, column) = (grouped(index), shape[1]);
-            format!("{text}.at({row} / {column}, {row} % {column})")
-        }
+        (_, false) => format!("{text}.data()[{}]", at.flat()),
+        (1, true) => format!("{text}.at({})", at.flat()),
+        (_, true) => format!("{text}.at({}, {})", at.row(), at.column()),
     })
 }
 

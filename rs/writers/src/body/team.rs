@@ -85,14 +85,20 @@ pub(super) enum Held {
 
 /// Element `hawk_lk` (row-major) of a per-sample operand held as `how`; a value in a held plane is read where its layout puts
 /// it.
-pub(super) fn element(f: &Frame, held: &str, shape: &[usize], how: Held) -> String {
-    if let Some(element) = super::layout::held_element(f, held, "hawk_lk") {
+pub(super) fn element(
+    f: &Frame,
+    held: &str,
+    shape: &[usize],
+    how: Held,
+    at: &super::ops::Index,
+) -> String {
+    if let Some(element) = super::layout::held_element(f, held, at.flat()) {
         return element;
     }
     match (how, shape.len()) {
-        (Held::Item, _) => format!("{held}.data()[hawk_lk]"),
-        (Held::Proxy, 1) => format!("{held}.at(hawk_lk)"),
-        (Held::Proxy, _) => format!("{held}.at(hawk_lk / {}, hawk_lk % {})", shape[1], shape[1]),
+        (Held::Item, _) => format!("{held}.data()[{}]", at.flat()),
+        (Held::Proxy, 1) => format!("{held}.at({})", at.flat()),
+        (Held::Proxy, _) => format!("{held}.at({}, {})", at.row(), at.column()),
     }
 }
 
@@ -103,18 +109,26 @@ pub fn store(f: &mut Frame, p: usize) -> Result<(), Refusal> {
     let (value_p, index_p) = (f.opp(p)[0], f.opp(p)[1]);
     let shape = f.node(value_p).ty.shape.clone();
     let (value, index) = (f.text(value_p).clone(), f.text(index_p).clone());
-    let held = if shape.is_empty() {
-        value
-    } else {
-        linalg::operand(f, value_p, &value)?
-    };
+    let h = f.node(p).h;
+    if shape.is_empty() {
+        return write_scalar(f, h, &value, &index);
+    }
+    let copy = f.node(p).class == Class::TeamCopy;
+    // a value the plan computes at its reader's index, or writes straight into this plane, is spelt in the loop
+    if super::ops::is_spelt_by_store(f, value_p)? {
+        return write(f, h, (&index, &shape, copy), |f, at| {
+            super::ops::element_value(f, value_p, at)
+        });
+    }
+    let held = linalg::operand(f, value_p, &value)?;
     let how = if matches!(f.node(value_p).class, Class::Leaf | Class::At) {
         Held::Proxy
     } else {
         Held::Item
     };
-    let copy = f.node(p).class == Class::TeamCopy;
-    write(f, f.node(p).h, (&held, how), &index, &shape, copy)
+    write(f, h, (&index, &shape, copy), |f, at| {
+        Ok(element(f, &held, &shape, how, at))
+    })
 }
 
 /// A log store inside a loop body, whose operands have no place of their own in the walk and are
@@ -126,43 +140,50 @@ pub fn store_in_loop(f: &mut Frame, h: u32) -> Result<(), Refusal> {
         return Err(nib("a log store of a rank > 0 value inside a loop body"));
     }
     let (value, index) = (f.arg(operands[0])?, f.arg(operands[1])?);
-    write(f, h, (&value, Held::Item), &index, &[], false)
+    write_scalar(f, h, &value, &index)
 }
 
-/// The statement of a store into the sample's own slice of the scratch plane the node `h` names:
-/// `held` the value and how it holds its elements, `index` its slice.
-fn write(
-    f: &mut Frame,
-    h: u32,
-    (held, how): (&str, Held),
-    index: &str,
-    shape: &[usize],
-    copy: bool,
-) -> Result<(), Refusal> {
-    let target = binding_name(
+/// The plane the store at the node `h` writes.
+fn target_of(f: &Frame, h: u32) -> Result<String, Refusal> {
+    binding_name(
         &text_field(f.ctx(), h, "role")?,
         0,
         &text_field(f.ctx(), h, "name")?,
-    )?;
+    )
+}
+
+/// The statement of a store of the scalar `value` into the sample's own slice (`index`) of the scratch plane the node `h` names.
+fn write_scalar(f: &mut Frame, h: u32, value: &str, index: &str) -> Result<(), Refusal> {
+    let target = target_of(f, h)?;
+    let base = slice_base(index, 1);
+    f.emit(format!("{target}.data()[{base}] = {value};"));
+    Ok(())
+}
+
+/// The loop of a store of a vector or matrix of `shape` into the sample's own slice (`index`) of the scratch plane the node `h`
+/// names, `element` the text of each element it writes. A copy is a loop the team's threads share, over the flat index; any
+/// other is one loop over the flat index or over rows and columns, as the element texts ask.
+fn write(
+    f: &mut Frame,
+    h: u32,
+    (index, shape, copy): (&str, &[usize], bool),
+    element: impl FnOnce(&mut Frame, &super::ops::Index) -> Result<String, Refusal>,
+) -> Result<(), Refusal> {
+    let target = target_of(f, h)?;
     let size: usize = shape.iter().product();
     let base = slice_base(index, size);
-    if shape.is_empty() {
-        f.emit(format!("{target}.data()[{base}] = {held};"));
-        return Ok(());
+    if !copy {
+        return super::ops::emit_element_loop(f, shape, false, |f, at| {
+            Ok(format!(
+                "{target}.data()[{base} + hawk_lk] = {};",
+                element(f, at)?
+            ))
+        });
     }
-    let assign = format!(
-        "{target}.data()[{base} + hawk_lk] = {};",
-        element(f, held, shape, how)
-    );
-    if copy {
-        f.need(Need::Linalg);
-        f.need(Need::Team);
-        f.emit(format!("{{ const aether::linalg::team::Team hawk_tm = aether::linalg::team::Team::here(); for ({} hawk_lk = hawk_tm.rank(); hawk_lk < {size}; hawk_lk += hawk_tm.size()) {assign} }}", crate::spell::counter_type()));
-    } else {
-        f.emit(format!(
-            "for ({} hawk_lk = 0; hawk_lk < {size}; ++hawk_lk) {assign}",
-            crate::spell::counter_type()
-        ));
-    }
+    let at = super::ops::Index::flat_of("hawk_lk", shape.last().copied().unwrap_or(1));
+    let assign = format!("{target}.data()[{base} + hawk_lk] = {};", element(f, &at)?);
+    f.need(Need::Linalg);
+    f.need(Need::Team);
+    f.emit(format!("{{ const aether::linalg::team::Team hawk_tm = aether::linalg::team::Team::here(); for ({} hawk_lk = hawk_tm.rank(); hawk_lk < {size}; hawk_lk += hawk_tm.size()) {assign} }}", crate::spell::counter_type()));
     Ok(())
 }

@@ -374,18 +374,17 @@ fn write_member(
         f.emit(format!("{name} = {value};"));
         return Ok(());
     }
-    let element = match root {
-        Some(r) => super::ops::operand_element(f, r, "hawk_lk")?,
-        None => format!("static_cast<{}>(0)", element(&f.node(member).ty.dtype)?),
-    };
-    let slot = super::layout::held_element(f, name, "hawk_lk")
-        .ok_or_else(|| nib("a held dispatch member that is no held value"))?;
-    f.emit_bare("AETHER_NO_UNROLL()".into());
-    f.emit(format!(
-        "for ({} hawk_lk = 0; hawk_lk < {}; ++hawk_lk) {slot} = {element};",
-        crate::spell::counter_type(),
-        f.node(member).numel()
-    ));
+    let shape = f.node(member).ty.shape.clone();
+    let zero = format!("static_cast<{}>(0)", element(&f.node(member).ty.dtype)?);
+    super::ops::emit_element_loop(f, &shape, true, |f, at| {
+        let element = match root {
+            Some(r) => super::ops::operand_element(f, r, at)?,
+            None => zero,
+        };
+        let slot = super::layout::held_element(f, name, at.flat())
+            .ok_or_else(|| nib("a held dispatch member that is no held value"))?;
+        Ok(format!("{slot} = {element};"))
+    })?;
     Ok(())
 }
 

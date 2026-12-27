@@ -182,8 +182,13 @@ fn emit_selected_rest(
     render_scope(f, head, base, fan, None, pre)?;
     for j in 0..names.len() {
         let result = f.names.result(pos, j).text;
-        let line = format!("const {} {result} = {};", elems[j], f.arg(edge.nexts[j])?);
-        f.emit(line);
+        if let Some(source) = crate::body::loops::wide_held_source(f, edge.nexts[j])? {
+            f.emit(format!("{} {result};", elems[j]));
+            crate::body::loops::copy_from_held(f, &result, (&source, edge.nexts[j]))?;
+        } else {
+            let line = format!("const {} {result} = {};", elems[j], f.arg(edge.nexts[j])?);
+            f.emit(line);
+        }
         let hold = if f.unit.build.blend && elems[j] == "Real" {
             f.need(Need::Blend);
             format!("hawk_abi::blend({flag}, {}, {result})", held[j])
@@ -258,6 +263,11 @@ fn emit_plain_trip(
             if f.arg(edge.nexts[j])? != names[j] {
                 return Err(nib("a carried slot in a plane that is not stored in place"));
             }
+            continue;
+        }
+        if let Some(source) = crate::body::loops::wide_held_source(f, edge.nexts[j])? {
+            f.emit(format!("{} {};", elems[j], nexts[j]));
+            crate::body::loops::copy_from_held(f, &nexts[j], (&source, edge.nexts[j]))?;
             continue;
         }
         let line = format!(

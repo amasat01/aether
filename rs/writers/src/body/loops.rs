@@ -805,7 +805,12 @@ fn emit_results(f: &mut Frame, head: &LoopHead, locals: &LoopLocals) -> Result<(
             results.push(None);
             continue;
         }
-        f.declare_as(next, head.elems[j].clone(), Some(&value));
+        if let Some(source) = wide_held_source(f, head.nexts[j])? {
+            f.declare_as(next, head.elems[j].clone(), None);
+            copy_from_held(f, &r, (&source, head.nexts[j]))?;
+        } else {
+            f.declare_as(next, head.elems[j].clone(), Some(&value));
+        }
         results.push(Some(r));
     }
     if head.form == "tail" {
@@ -857,6 +862,38 @@ pub(crate) fn is_held(f: &Frame, init: u32) -> Result<bool, Refusal> {
         Ok(p) => Ok(super::linalg::held_plane_of(f, p)?.is_some()),
         Err(_) => Ok(false),
     }
+}
+
+/// The text of the held plane value `node` when it is wider than a thread's limit: such a value is read where it lies and never
+/// bound as an item by one expression, as a plane's view is not an expression of the library.
+pub(crate) fn wide_held_source(f: &Frame, node: u32) -> Result<Option<String>, Refusal> {
+    let ty = crate::body::ty_of(f.ctx(), node)?;
+    let wide = ty.shape.len() >= 2 && ty.shape.iter().product::<usize>() > f.thread_elements_max;
+    if wide && is_held(f, node)? {
+        Ok(Some(f.arg(node)?))
+    } else {
+        Ok(None)
+    }
+}
+
+/// The item `target` filled, element by element in one rolled loop, from the wide held value `source` (the node `h`).
+pub(crate) fn copy_from_held(
+    f: &mut Frame,
+    target: &str,
+    (source, h): (&str, u32),
+) -> Result<(), Refusal> {
+    let count: i64 = crate::body::ty_of(f.ctx(), h)?
+        .shape
+        .iter()
+        .product::<usize>() as i64;
+    let element = super::layout::held_element(f, source, "hawk_lk")
+        .ok_or_else(|| nib("a held value copied from no held plane"))?;
+    f.emit_bare("AETHER_NO_UNROLL()".into());
+    f.emit(format!(
+        "for ({} hawk_lk = 0; hawk_lk < {count}; ++hawk_lk) {target}.data()[hawk_lk] = {element};",
+        spell::counter_type()
+    ));
+    Ok(())
 }
 
 /// The next value `next` (the node `h`) of a held carry copied into the carry `carry` by one rolled loop over its elements.

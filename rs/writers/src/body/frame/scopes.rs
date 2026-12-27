@@ -113,13 +113,18 @@ impl Frame<'_> {
     }
 
     /// Runs `run` in a case scope: the texts, the scoped flags and the indent come back as they
-    /// were (the lazy and forced flags and the namer do not).
+    /// were (the lazy and forced flags and the namer do not), and what the case declared is out of scope after it.
     pub(crate) fn in_case<R>(
         &mut self,
         run: impl FnOnce(&mut Frame) -> Result<R, Refusal>,
     ) -> Result<R, Refusal> {
-        let saved = (self.buf.indent.clone(), self.save_scope());
+        let (saved, first_line) = (
+            (self.buf.indent.clone(), self.save_scope()),
+            self.buf.lines.len(),
+        );
         let out = run(self);
+        // what the case declared ends at its closing brace, as a loop's body does
+        self.buf.decls.retain(|d| d.line < first_line);
         self.buf.indent = saved.0;
         self.restore_scope(saved.1);
         out

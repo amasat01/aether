@@ -110,9 +110,14 @@ fn declare_split_results(f: &mut Frame, head: &LoopHead) -> Result<(Vec<String>,
     let next_names: Vec<String> = (0..head.names.len())
         .map(|j| f.names.next(pos, j).text)
         .collect();
-    for j in 0..head.names.len() {
+    for (j, next) in next_names.iter().enumerate() {
         let value = f.arg(head.nexts[j])?;
-        f.declare_as(f.names.next(pos, j), head.elems[j].clone(), Some(&value));
+        if let Some(source) = crate::body::loops::wide_held_source(f, head.nexts[j])? {
+            f.declare_as(f.names.next(pos, j), head.elems[j].clone(), None);
+            crate::body::loops::copy_from_held(f, next, (&source, head.nexts[j]))?;
+        } else {
+            f.declare_as(f.names.next(pos, j), head.elems[j].clone(), Some(&value));
+        }
     }
     let flag = f.names.exit_flag(pos).text;
     let value = f.arg(exit_cond)?;

@@ -129,6 +129,14 @@ extern "C" {
         form: *const c_char,
         out: *mut c_int,
     ) -> c_int;
+    /// The class the held plan gives the node under the sinks (`*class`, the `RW_HELD_CLASS_*` codes of `raptor_wings.h`).
+    fn rw_held_class(
+        ctx: *mut rx_ctx,
+        sinks: *const u32,
+        nsinks: usize,
+        node: u32,
+        class: *mut i32,
+    ) -> c_int;
     /// The nodes and everything inside their loop bodies, in order.
     pub fn rw_loops_flat(
         ctx: *mut rx_ctx,
@@ -382,6 +390,50 @@ pub fn fold_rolled(ctx: RxCtxPtr, node: u32, fold_min: i64, form: &str) -> Resul
     flag(ctx, "fold_rolled", |o| unsafe {
         rw_fold_rolled(ctx.raw(), node, &fold_min, form.as_ptr(), o)
     })
+}
+
+/// Where the held plan has a matrix above the thread's limit live, as the wings name it under the sinks a writer writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lives {
+    /// A value the plan does not decide: of rank below two, or of at most the thread's limit of elements.
+    Thread,
+    /// Read where it lies: an input or team plane, a placed vector or a table.
+    Memory,
+    /// Written into the plane of its one reader.
+    Straight,
+    /// Computed at each reader's index inside that reader's element loop.
+    AtReader,
+    /// A transpose a product reads, passed to the product as its view of the operand.
+    View,
+    /// In the sample's slice of a held plane, or in need of one.
+    Held,
+    /// A factorisation the thread keeps.
+    Factor,
+}
+
+/// The class the held plan gives `node` under `sinks`.
+///
+/// # Errors
+/// The wings' refusal, or a class this build does not know.
+pub fn held_class(ctx: RxCtxPtr, sinks: &[u32], node: u32) -> Result<Lives, Refusal> {
+    let mut class = -1;
+    // SAFETY: the context is live, `sinks` is valid for its length and `class` for one write.
+    let status = unsafe { rw_held_class(ctx.raw(), sinks.as_ptr(), sinks.len(), node, &mut class) };
+    if status != RX_OK {
+        return Err(refusal(ctx, "held_class", status));
+    }
+    match class {
+        0 => Ok(Lives::Thread),
+        1 => Ok(Lives::Memory),
+        2 => Ok(Lives::Straight),
+        3 => Ok(Lives::AtReader),
+        4 => Ok(Lives::View),
+        5 => Ok(Lives::Held),
+        6 => Ok(Lives::Factor),
+        other => Err(fault(format!(
+            "the held plan gave node {node} the unknown class {other}"
+        ))),
+    }
 }
 
 /// The gather the wings answer (`found` 0: none), as `raptor_wings_front.h` states it.

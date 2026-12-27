@@ -4,7 +4,7 @@ use crate::body::frame::needs::Need;
 use crate::body::values::{literal_of, text_field};
 use crate::body::{Class, OpKind};
 use aether_contract::names::binding_name;
-use aether_contract::refuse::{nib, not_written, Refusal};
+use aether_contract::refuse::{fault, nib, not_written, Refusal};
 use raptor_door::safe;
 use safe::Scalar;
 
@@ -294,36 +294,38 @@ fn refuse_unplanned(f: &Frame, p: usize) -> Result<(), Refusal> {
         Some(kind) => kind.to_string(),
         None => f.node(p).class.to_string(),
     };
-    Err(nib(format!(
-        "kernel '{}': a value of {numel} elements ({what}) that the plan holds nowhere would take the stack",
+    Err(fault(format!(
+        "kernel '{}': a value of {numel} elements that the plan holds nowhere ({what})",
         f.unit.name
     )))
 }
 
 /// Whether an earlier declaration named `name` a materialised row or item (so a library can read it
-/// in place).
+/// in place): a constant one, or the item a library call fills, which no later line writes again.
 fn declared_as_item(f: &Frame, name: &str) -> bool {
     // the names a loop body gives its values are not recorded as items
     let found = f.buf.decls.iter().find(|d| {
         d.name.text == name
-            && d.constant
-            && d.name.kind != NameKind::BodyTemp
-            && d.value.as_ref().is_some_and(|value| {
-                d.cty == "auto" && value.ends_with("[i].get()")
-                    || d.cty.starts_with("aether::Item<")
-            })
+            && (d.name.kind == NameKind::FreshItem
+                || d.constant
+                    && d.name.kind != NameKind::BodyTemp
+                    && d.value.as_ref().is_some_and(|value| {
+                        d.cty == "auto" && value.ends_with("[i].get()")
+                            || d.cty.starts_with("aether::Item<")
+                    }))
     });
     found.is_some()
 }
 
-/// The name an earlier declaration gave to the held item of `text`, if one did.
-fn held_item_of(f: &Frame, text: &str) -> Option<String> {
-    let found = f
-        .buf
-        .decls
+/// The held copy an earlier library call made of the value of the node at `source`, while its declaration is in scope: keyed
+/// on the node, whose value is the same wherever it is read (a store into a plane makes a new node), never on its text.
+fn held_item_of(f: &Frame, source: usize) -> Option<String> {
+    let h = f.node(source).h;
+    f.held_items
         .iter()
-        .find(|d| d.name.kind == NameKind::HeldItem && d.value.as_deref() == Some(text));
-    found.map(|d| d.name.text.clone())
+        .rev()
+        .find(|(node, name)| *node == h && f.buf.decls.iter().any(|d| d.name.text == *name))
+        .map(|(_, name)| name.clone())
 }
 
 /// A value as the per-sample operand a library call or a fold reads by element. A plane leaf is its proxy
@@ -402,7 +404,7 @@ pub(super) fn held_item(f: &mut Frame, source: usize, arg: &str) -> Result<Strin
     {
         return Ok(arg.to_string());
     }
-    if let Some(held) = held_item_of(f, arg) {
+    if let Some(held) = held_item_of(f, source) {
         return Ok(held);
     }
     refuse_unplanned(f, source)?;
@@ -414,6 +416,8 @@ pub(super) fn held_item(f: &mut Frame, source: usize, arg: &str) -> Result<Strin
     );
     let text = held.text.clone();
     f.declare_as(held, cty, Some(arg));
+    let h = f.node(source).h;
+    f.held_items.push((h, text.clone()));
     Ok(text)
 }
 

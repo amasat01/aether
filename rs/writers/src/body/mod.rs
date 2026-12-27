@@ -221,10 +221,15 @@ pub struct Frame<'e> {
     /// The elements of the largest matrix the thread keeps as an item of its own (the core's `held.THREAD_ELEMENTS_MAX`); a
     /// larger one is held. Rolling reads its own number, `rolled_fold_min`.
     pub thread_elements_max: usize,
+    /// Where the held plan has each matrix above that limit live, by handle, asked of the door once.
+    lives: std::cell::RefCell<std::collections::HashMap<u32, crate::ir::analysis::Lives>>,
     /// The wing the unit is written for, as the core reads it.
     wing: WingView,
     /// The banded `sincos` pairs bound so far, by the position of the shared operand: the names of the sine and the cosine.
     sincos: Vec<(usize, String, String)>,
+    /// The held copies a library call made of its operands, by the operand's node: the node's value never changes, so a
+    /// copy is reused as long as its declaration is in scope.
+    pub(crate) held_items: Vec<(u32, String)>,
 }
 
 /// The frame reads and writes its table directly: the table's accessors (`f.node(p)`, `f.text(p)`, `f.set_done(p)`, ...)
