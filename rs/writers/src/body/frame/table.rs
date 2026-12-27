@@ -341,6 +341,12 @@ impl Positions {
         self.scope.opp[p - table] = positions
     }
 
+    /// Records how many reads the slot `p` of an open loop scope has, as the scope's body counts them.
+    pub fn set_scope_fanout(&mut self, p: usize, reads: usize) {
+        let table = self.table.nodes.len();
+        self.scope.fanout[p - table] = reads
+    }
+
     /// How many operand reads the node at `p` has.
     pub fn fanout(&self, p: usize) -> usize {
         let table = self.table.nodes.len();

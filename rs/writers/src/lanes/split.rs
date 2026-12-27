@@ -379,21 +379,27 @@ fn rebound_factors(
             .find(|&k| crate::body::frame::buffer::tokens(&pre.lines[k]).any(|w| w == name))
             .ok_or_else(|| fault("a factorisation the head never fills"))?;
         at.extend([decl.line, fill]);
-        for operand in safe::operands(f.ctx(), free).map_err(refused)? {
-            let text = f.arg(operand)?;
-            if !head.contains(&text) || live_ins.iter().any(|l| l.0 == text) {
+        let operands = safe::operands(f.ctx(), free).map_err(refused)?;
+        for text in &head_names_in(pre, &head, fill) {
+            if *text == name || live_ins.iter().any(|l| &l.0 == text) {
                 continue;
             }
-            match pre.decls.iter().find(|d| d.name.text == text) {
-                Some(view) if is_view_of_nothing_computed(pre, &head, view) => {
-                    at.insert(view.line);
-                }
-                _ if crate::body::ty_of(f.ctx(), operand)?.shape.iter().product::<usize>() <= f.unit.build.form.rolled_fold_min as usize => {
-                    live_ins.push((text, crate::body::ty_of(f.ctx(), operand)?));
-                }
-                _ => {
+            if bound_from_inputs(pre, &head, text, &mut at) {
+                continue;
+            }
+            // a small operand the head fills by a call of its own rides with its sample
+            let small = operands.iter().find_map(|&o| {
+                let ty = crate::body::ty_of(f.ctx(), o).ok()?;
+                (f.arg(o).ok()? == *text
+                    && ty.shape.iter().product::<usize>()
+                        <= f.unit.build.form.rolled_fold_min as usize)
+                    .then_some(ty)
+            });
+            match small {
+                Some(ty) => live_ins.push((text.clone(), ty)),
+                None => {
                     return Err(nib(format!(
-                        "kernel '{}': a factorisation each step reads is of a value computed ahead of the loop, which no lane carries: compute the factorisation inside the step",
+                        "kernel '{}': a factorisation each step reads fills from {text}, computed ahead of the loop by more than one line, which no lane carries: compute the factorisation inside the step",
                         f.unit.name
                     )))
                 }
@@ -401,6 +407,41 @@ fn rebound_factors(
         }
     }
     Ok(bound_again(pre, &step, &at.into_iter().collect::<Vec<_>>()))
+}
+
+/// The head's names that its line `k` spells, in the order they appear.
+fn head_names_in(pre: &Buffer, head: &BTreeSet<String>, k: usize) -> Vec<String> {
+    let mut names: Vec<String> = vec![];
+    for word in crate::body::frame::buffer::tokens(&pre.lines[k]) {
+        if head.contains(word) && !names.iter().any(|n| n == word) {
+            names.push(word.to_string());
+        }
+    }
+    names
+}
+
+/// Whether the head's `name` is bound in one constant line from the inputs alone, each head name it reads bound so in turn;
+/// when it is, the lines that bind it again (those of what it reads too) are added to `at`.
+fn bound_from_inputs(
+    pre: &Buffer,
+    head: &BTreeSet<String>,
+    name: &str,
+    at: &mut BTreeSet<usize>,
+) -> bool {
+    let Some(d) = pre.decls.iter().find(|d| d.name.text == name) else {
+        return false;
+    };
+    if !(d.one_line && d.constant) {
+        return false;
+    }
+    let mut lines = BTreeSet::from([d.line]);
+    for read in &head_names_in(pre, head, d.line) {
+        if read != name && !bound_from_inputs(pre, head, read, &mut lines) {
+            return false;
+        }
+    }
+    at.extend(lines);
+    true
 }
 
 /// Whether a declaration of the head is a view bound in one line from nothing the head computes: a plane at the sample, the

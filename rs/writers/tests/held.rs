@@ -336,7 +336,9 @@ fn run(test: &str, f: &Fixture, main: &str) -> Vec<f64> {
     build
         .args(["-std=c++20", "-O1", "-DAETHER_CPP_MODE"])
         .arg(format!("-I{aether}"))
-        .arg(format!("-I{eagle}"));
+        .arg(format!("-I{eagle}"))
+        // a finishing kernel's text includes the facts of the machine
+        .arg(format!("-I{aether}/tests/facts/cpu"));
     if let Ok(raptor) = std::env::var("RAPTOR_IR") {
         build.arg(format!("-I{raptor}/rs/core/include"));
     }
@@ -2969,4 +2971,251 @@ fn wide_inputs_a_product_spelled_as_an_operator_reads_are_taken_as_the_sample_s_
         }
     }
     assert_eq!(got[12 * samples..].to_vec(), want);
+}
+
+/// `steps="auto"` over the input plane `A` of `n x n` and a mutable `x` of `n`: each step `x = solve(lu(A^T), 1 x)` with the
+/// factorisation of the transpose made ahead of the loop, a sample finished once `e > 1/2`, so the host writes it as a sample
+/// split whose step makes the factorisation again.
+fn transposed_solve_stepping(n: i64) -> Fixture {
+    let (c, sq, line) = (kinds(), [n, n], [n]);
+    let a = square(c, "A", 0, n);
+    let factor = typed(c, "lu", &[typed(c, "transpose", &[a], "")], "");
+    let value = steps_until_three(c, (n, None), |scaled, _| {
+        typed(c, "lu_solve", &[factor, scaled], "")
+    });
+    let fields = "(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', 'e'), ('quantity', None), ('wire_index', 2), ('sorted', False))";
+    let e = shaped(c, "Leaf", "f64", &[], &[], fields);
+    let half = make(c, "Const", "f64", &[], "(('literal', 0.5),)");
+    let past = make(
+        c,
+        "Op",
+        "bool",
+        &[e, half],
+        "(('kind', 'gt'), ('literal', None))",
+    );
+    let done = make(c, "Finish", "bool", &[past], "(('name', 'done'),)");
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::Mutable, "x", 1, &line),
+        slot(Role::PlaneIn, "e", Dtype::F64, 2),
+        slot(Role::Terminated, "done", Dtype::Bool, 3),
+        slot(Role::Lookup, "finished_count", Dtype::integer("uint64"), 4),
+    ];
+    let mut f = fixture(
+        c,
+        vec![assign(c, "x", value, &line), done],
+        "Float64",
+        slots,
+    );
+    f.unit.walk.as_mut().unwrap().finish = Some("done".into());
+    f
+}
+
+#[test]
+fn a_step_makes_again_the_factorisation_of_a_transpose_from_the_input_and_gives_the_values_of_each_sample(
+) {
+    // A upper triangular with dyadic entries, so lu(A^T) pivots nowhere and every solve is exact
+    let samples = 2;
+    let matrices = [[2.0, 1.0, 0.0, 2.0], [4.0, 2.0, 0.0, 1.0]];
+    let starts = [[8.0, 4.0], [16.0, 8.0]];
+    let a: Vec<f64> = (0..4 * samples)
+        .map(|e| matrices[e % samples][e / samples])
+        .collect();
+    let x0: Vec<f64> = (0..2 * samples)
+        .map(|e| starts[e % samples][e / samples])
+        .collect();
+    let planes = [
+        ("A", false, a),
+        ("x", false, x0),
+        ("e", false, vec![0.0; samples]),
+        ("done", false, vec![0.0; samples]),
+        ("finished_count", true, vec![0.0; samples]),
+    ];
+    let got = run(
+        "transposed_solve",
+        &transposed_solve_stepping(2),
+        &plane_driver(&planes, samples),
+    );
+    // Oracle: three solves of A^T y = x by substitution, per sample
+    let mut want = vec![0.0; 2 * samples];
+    for s in 0..samples {
+        let [a00, a01, _, a11] = matrices[s];
+        let mut x = starts[s];
+        for _ in 0..3 {
+            let y0 = x[0] / a00;
+            x = [y0, (x[1] - a01 * y0) / a11];
+        }
+        want[s] = x[0];
+        want[samples + s] = x[1];
+    }
+    assert_eq!(got[4 * samples..6 * samples].to_vec(), want);
+}
+
+/// `X = S` after 3 trips of `S = S r + r` from `S = A`, with `S` an `n x n` carry held in `hd0` and `hd1` and `r` the scalar
+/// plane `r`: the next value is elementwise over the held carry and a value computed from it.
+fn held_affine_steps(n: i64) -> Fixture {
+    let (c, sq) = (kinds(), [n, n]);
+    let fields = "(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', 'r'), ('quantity', None), ('wire_index', 1), ('sorted', False))";
+    let r = shaped(c, "Leaf", "f64", &[], &[], fields);
+    let init = held(c, square(c, "A", 0, n), "hd0", &sq);
+    let value = one_carry_loop(
+        c,
+        (0, 3, "S", &sq),
+        init,
+        |s| {
+            let next = typed(c, "add", &[typed(c, "mul", &[s, r], ""), r], "");
+            held(c, next, "hd1", &sq)
+        },
+        |_| None,
+    );
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        slot(Role::PlaneIn, "r", Dtype::F64, 1),
+        wide(Role::Mutable, "X", 2, &sq),
+        slot(Role::Lookup, "hd0", Dtype::F64, 3),
+        slot(Role::Lookup, "hd1", Dtype::F64, 4),
+    ];
+    fixture(c, vec![assign(c, "X", value, &sq)], "Float64", slots)
+}
+
+#[test]
+fn a_held_carry_stepped_by_an_elementwise_value_over_itself_gives_the_values_of_each_sample() {
+    let (n, samples) = (WIDE as usize, 2);
+    let size = n * n * samples;
+    let (a, r) = (small(size, 3), vec![2.0, -1.0]);
+    let planes = [
+        ("A", false, a.clone()),
+        ("r", false, r.clone()),
+        ("X", false, vec![0.0; size]),
+        ("hd0", true, vec![0.0; size]),
+        ("hd1", true, vec![0.0; size]),
+    ];
+    let got = run(
+        "held_affine",
+        &held_affine_steps(WIDE),
+        &plane_driver(&planes, samples),
+    );
+    // Oracle: three steps of S r + r per entry, over small integers, exact
+    let want: Vec<f64> = a
+        .iter()
+        .enumerate()
+        .map(|(e, &v)| (0..3).fold(v, |x, _| x * r[e % samples] + r[e % samples]))
+        .collect();
+    assert_eq!(got[size + samples..2 * size + samples].to_vec(), want);
+}
+
+/// `x` after 3 trips of a loop carrying `S` from the input plane `A` of `n x n` unchanged and `x` from the plane `x0`: with
+/// `by_sum`, `x = x + sum(S)` over a scalar `x`, else `x = S x` over a vector of `n`.
+fn unchanged_input_slot(n: i64, by_sum: bool) -> Fixture {
+    let (c, sq) = (kinds(), [n, n]);
+    let line: Vec<i64> = if by_sum { vec![] } else { vec![n] };
+    let a = square(c, "A", 0, n);
+    let x0 = plane_of(c, "x0", 1, &line);
+    let index = make(
+        c,
+        "LoopIndex",
+        "i32",
+        &[],
+        "(('depth', 0), ('name', 'j'), ('bounds', None))",
+    );
+    let s = shaped(
+        c,
+        "LoopCarry",
+        "f64",
+        &sq,
+        &[],
+        "(('depth', 0), ('slot', 0), ('name', 'S'))",
+    );
+    let x = shaped(
+        c,
+        "LoopCarry",
+        "f64",
+        &line,
+        &[],
+        "(('depth', 0), ('slot', 1), ('name', 'x'))",
+    );
+    let next_x = if by_sum {
+        typed(c, "add", &[x, typed(c, "sum", &[s], "")], "")
+    } else {
+        typed(c, "mv", &[s, x], "")
+    };
+    let (inits, nexts) = ([a, x0], [s, next_x]);
+    let mut lp = u32::MAX;
+    // SAFETY: every array holds live handles of the context and is as long as its count; `lp` receives the loop.
+    let status = unsafe {
+        rx_new_loop(
+            c.raw(),
+            index,
+            [s, x].as_ptr(),
+            2,
+            inits.as_ptr(),
+            nexts.as_ptr(),
+            0,
+            3,
+            1,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            &mut lp,
+        )
+    };
+    assert_eq!(status, 0, "{}", safe::last_error(c));
+    let value = shaped(c, "LoopValue", "f64", &line, &[lp], "(('literal', 1),)");
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::PlaneIn, "x0", 1, &line),
+        wide(Role::Mutable, "X", 2, &line),
+    ];
+    let (sinks, planes) = door_plan(c, &[assign(c, "X", value, &line)]);
+    assert!(planes.is_empty(), "{planes:?}");
+    fixture(c, sinks, "Float64", slots)
+}
+
+#[test]
+fn a_loop_slot_that_passes_a_wide_input_on_unchanged_is_read_where_it_lies_and_gives_the_values_of_each_sample(
+) {
+    let (n, samples) = (WIDE as usize, 2);
+    for by_sum in [false, true] {
+        let len = if by_sum { 1 } else { n };
+        let (a, x0) = (small(n * n * samples, 3), small(len * samples, 5));
+        let planes = [
+            ("A", false, a.clone()),
+            ("x0", false, x0.clone()),
+            ("X", false, vec![0.0; len * samples]),
+        ];
+        // the slot is the input's proxy: no item of the matrix is made anywhere
+        for text in written(&unchanged_input_slot(WIDE, by_sum)) {
+            assert!(!text.contains("aether::Item<Real, 33, 33>"), "{text}");
+        }
+        let got = run(
+            &format!("unchanged_slot_{by_sum}"),
+            &unchanged_input_slot(WIDE, by_sum),
+            &plane_driver(&planes, samples),
+        );
+        // Oracle: three trips per sample over small integers, exact in any order
+        let mut want = vec![0.0; len * samples];
+        for s in 0..samples {
+            let entry = |r: usize, c: usize| component(&a, (r, c, s), n, samples);
+            let mut x: Vec<f64> = (0..len).map(|r| x0[r * samples + s]).collect();
+            for _ in 0..3 {
+                x = if by_sum {
+                    vec![x[0] + (0..n * n).map(|k| entry(k / n, k % n)).sum::<f64>()]
+                } else {
+                    (0..n)
+                        .map(|r| (0..n).map(|c| entry(r, c) * x[c]).sum())
+                        .collect()
+                };
+            }
+            for (r, v) in x.into_iter().enumerate() {
+                want[r * samples + s] = v;
+            }
+        }
+        let start = (n * n + len) * samples;
+        assert_eq!(got[start..].to_vec(), want, "by sum {by_sum}");
+    }
 }

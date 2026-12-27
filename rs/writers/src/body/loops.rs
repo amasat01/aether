@@ -512,7 +512,8 @@ fn emit_loop(f: &mut Frame, lp: u32) -> Result<(), Refusal> {
     let mut planed = vec![];
     for (j, &init) in head.inits.iter().enumerate() {
         let in_plane = f.placed && (is_resident(f.ctx(), init)? || is_scratch(f.ctx(), init)?)
-            || is_held(f, init)?;
+            || is_held(f, init)?
+            || passes_an_input(f, &head, j)?;
         if in_plane {
             head.names[j] = f.arg(init)?;
         }
@@ -522,6 +523,7 @@ fn emit_loop(f: &mut Frame, lp: u32) -> Result<(), Refusal> {
     let index = emit_header(f, &head, &locals.planed)?;
     let scope = open_trip(f, &head, &locals, &index)?;
     let base = scope.base;
+    mark_passed_inputs(f, &head)?;
     let sf = body_fanout(f, &head, base)?;
     render_trip_body(f, &head, &locals, base, &sf)?;
     super::stores::storeplan::body_sinks(f, lp)?;
@@ -681,8 +683,8 @@ fn open_trip(
     Ok(scope)
 }
 
-/// The fan-out of the body's slots, counting the carried results and the break values as readers too; the scope's outside
-/// set is settled first.
+/// The fan-out of the body's slots, counting the carried results and the break values as readers too, recorded in the frame;
+/// the scope's outside set is settled first.
 pub(crate) fn body_fanout(
     f: &mut Frame,
     head: &LoopHead,
@@ -719,6 +721,10 @@ pub(crate) fn body_fanout(
                 sf[q - base] += 1
             }
         }
+    }
+    // the frame answers a slot's fan-out as the body counts it, as it does for the walk's own positions
+    for (k, &reads) in sf.iter().enumerate() {
+        f.set_scope_fanout(base + k, reads);
     }
     Ok(sf)
 }
@@ -816,6 +822,26 @@ fn emit_results(f: &mut Frame, head: &LoopHead, locals: &LoopLocals) -> Result<(
     }
     if head.form == "tail" {
         f.emit(format!("if ({}) break;", f.names.exit_flag(pos).text))
+    }
+    Ok(())
+}
+
+/// Whether carry `j` passes a wide input plane through unchanged: the slot is that plane, read where it lies at every trip.
+pub(crate) fn passes_an_input(f: &Frame, head: &LoopHead, j: usize) -> Result<bool, Refusal> {
+    if head.nexts[j] != head.carries[j] {
+        return Ok(false);
+    }
+    Ok(f.at(head.inits[j])
+        .is_ok_and(|p| super::linalg::is_wide_input(f, p)))
+}
+
+/// Marks each slot of the open trip that passes a wide input on as that input's proxy, read where it lies at every trip.
+pub(crate) fn mark_passed_inputs(f: &mut Frame, head: &LoopHead) -> Result<(), Refusal> {
+    for j in 0..head.carries.len() {
+        if passes_an_input(f, head, j)? {
+            let slot = f.pos_of(head.carries[j])?;
+            f.set_lazy(slot, true);
+        }
     }
     Ok(())
 }

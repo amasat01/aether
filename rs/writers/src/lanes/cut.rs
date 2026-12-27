@@ -16,7 +16,6 @@ use crate::ir::refused;
 use crate::spell::ident;
 use aether_contract::refuse::{nib, Refusal};
 use raptor_door::safe;
-use raptor_door::safe::RxCtxPtr;
 
 /// Refuses a loop the cut cannot write: one with a counter, a tape or sinks of its own.
 fn check_cut_loop(f: &Frame, lp: u32, pos: usize) -> Result<(), Refusal> {
@@ -34,13 +33,18 @@ fn check_cut_loop(f: &Frame, lp: u32, pos: usize) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Which carried slots live in a plane (no local of their own: the carry is the plane's proxy, written in place); refuses a
+/// Which carried slots live in a plane (no local of their own: the carry is the plane's proxy); refuses a
 /// planed carry under a head or middle break.
-fn planed_carries(ctx: RxCtxPtr, head: &LoopHead) -> Result<Vec<bool>, Refusal> {
-    // a carried slot that lives in a plane has no local of its own: the carry is the plane's proxy, written in place
+fn planed_carries(f: &Frame, head: &LoopHead) -> Result<Vec<bool>, Refusal> {
+    // a carried slot that lives in a plane has no local of its own: the carry is the plane's proxy, written in place, or
+    // read where it lies when the slot passes a wide input on unchanged
     let mut planed = vec![];
-    for &init in &head.inits {
-        planed.push(is_scratch(ctx, init)? || is_resident(ctx, init)?)
+    for (j, &init) in head.inits.iter().enumerate() {
+        planed.push(
+            is_scratch(f.ctx(), init)?
+                || is_resident(f.ctx(), init)?
+                || crate::body::loops::passes_an_input(f, head, j)?,
+        )
     }
     // only the tail break is written: the end values are the next values, a planed one already the
     // proxy, and the trip is never speculative
@@ -123,6 +127,7 @@ fn open_cut_scope(
             f.mutable_carries.insert(*c);
         }
     }
+    crate::body::loops::mark_passed_inputs(f, head)?;
     Ok(scope)
 }
 
@@ -351,7 +356,7 @@ fn emit_cut(f: &mut Frame, cuts: &mut Vec<CutLoop>, lp: u32) -> Result<(), Refus
     let pos = loop_pos(f, lp)?;
     check_cut_loop(f, lp, pos)?;
     let head = read_head(f, lp)?;
-    let planed = planed_carries(ctx, &head)?;
+    let planed = planed_carries(f, &head)?;
     let mut names = head.names.clone();
     for j in 0..names.len() {
         if planed[j] {

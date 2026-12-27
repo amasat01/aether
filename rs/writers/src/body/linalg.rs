@@ -345,12 +345,13 @@ pub(super) fn operand(f: &mut Frame, source: usize, arg: &str) -> Result<String,
         f.record_read(source);
         return Ok(arg.to_string());
     }
-    if class == Class::Leaf
+    if matches!(class, Class::Leaf | Class::LoopCarry)
         && rank > 0
         && f.is_lazy(source)
         && f.node(source).numel() > f.unit.build.form.rolled_fold_min as usize
     {
-        // a plane past the fold threshold bound as its proxy, a mutable one read before any store into it
+        // a plane past the fold threshold bound as its proxy, a mutable one read before any store into it, and a loop slot
+        // that passes such a plane on unchanged
         f.record_read(source);
         return Ok(arg.to_string());
     }

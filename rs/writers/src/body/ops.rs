@@ -70,8 +70,9 @@ pub fn op(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     }
 }
 
-/// The operands of an operator expression as it takes them: a wide input, which every other reader reads where it lies through
-/// its proxy, is read here as the sample's item; a component read takes the proxy as it is.
+/// The operands of an operator expression as it takes them: a proxy past the threshold (a wide input, or a loop slot that
+/// passes one on), which every other reader reads where it lies, is read here as the sample's item; a component read takes
+/// the proxy as it is.
 fn item_operands(f: &Frame, p: usize, kind: OpKind, args: Vec<String>) -> Vec<String> {
     if matches!(kind, OpKind::Component | OpKind::ComponentAt) {
         return args;
@@ -79,7 +80,7 @@ fn item_operands(f: &Frame, p: usize, kind: OpKind, args: Vec<String>) -> Vec<St
     args.into_iter()
         .zip(f.opp(p))
         .map(|(text, &q)| {
-            if linalg::is_wide_input(f, q) {
+            if f.is_lazy(q) && !is_thread_item(f, q) {
                 format!("{text}.get()")
             } else {
                 text
