@@ -62,7 +62,7 @@ pub fn op(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     if let Some(out) = whole_value(f, p, kind, &args)? {
         return Ok(out);
     }
-    let args = item_operands(f, p, kind, args);
+    let args = item_operands(f, p, kind, args)?;
     let ranks: Vec<usize> = f.opp(p).iter().map(|&q| f.node(q).rank()).collect();
     match scalar_text(f, p, kind, &args, &ranks)? {
         Some(text) => Ok(Out::Value(text, None)),
@@ -73,20 +73,36 @@ pub fn op(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
 /// The operands of an operator expression as it takes them: a proxy past the threshold (a wide input, or a loop slot that
 /// passes one on), which every other reader reads where it lies, is read here as the sample's item; a component read takes
 /// the proxy as it is.
-fn item_operands(f: &Frame, p: usize, kind: OpKind, args: Vec<String>) -> Vec<String> {
+fn item_operands(
+    f: &Frame,
+    p: usize,
+    kind: OpKind,
+    args: Vec<String>,
+) -> Result<Vec<String>, Refusal> {
     if matches!(kind, OpKind::Component | OpKind::ComponentAt) {
-        return args;
+        return Ok(args);
     }
-    args.into_iter()
-        .zip(f.opp(p))
-        .map(|(text, &q)| {
-            if f.is_lazy(q) && !is_thread_item(f, q) {
-                format!("{text}.get()")
-            } else {
-                text
-            }
-        })
-        .collect()
+    let mut operands = vec![];
+    for (text, &q) in args.into_iter().zip(f.opp(p)) {
+        if super::layout::is_held_proxy(f, &text) {
+            return Err(nib(format!(
+                "an operator expression ({kind}) over the held value {text}, which this target reads only by element or through a library call"
+            )));
+        }
+        operands.push(if f.is_lazy(q) && !is_thread_item(f, q) {
+            format!("{text}.get()")
+        } else {
+            text
+        });
+    }
+    Ok(operands)
+}
+
+/// Whether the product at `p` reads a held value that only a library call takes whole: it is rolled whatever its size.
+fn reads_held_proxy(f: &Frame, p: usize) -> bool {
+    f.opp(p)
+        .iter()
+        .any(|&q| super::layout::is_held_proxy(f, f.text(q)))
 }
 
 /// A product or a vector reduction past the fold threshold, spelled as its `aether::rt` twin; none
@@ -99,13 +115,15 @@ fn rolled_fold(f: &mut Frame, p: usize, kind: OpKind) -> Result<Option<Out>, Ref
         OpKind::Dot | OpKind::Sum | OpKind::Norm if shape(0).len() == 1 => (shape(0)[0], 1),
         _ => (0, 0),
     };
-    let rolled = fold + size > 0
-        && crate::ir::analysis::fold_rolled(
-            f.ctx(),
-            h,
-            f.unit.build.form.rolled_fold_min,
-            f.unit.build.fold_form.name(),
-        )?;
+    let held = matches!(kind, OpKind::Mv | OpKind::Mm) && reads_held_proxy(f, p);
+    let rolled = held
+        || fold + size > 0
+            && crate::ir::analysis::fold_rolled(
+                f.ctx(),
+                h,
+                f.unit.build.form.rolled_fold_min,
+                f.unit.build.fold_form.name(),
+            )?;
     if !rolled {
         return Ok(None);
     }
@@ -418,6 +436,12 @@ fn spell_tensor(
         vec![]
     };
     let source = f.opp(p).first().copied();
+    if kind == OpKind::Component {
+        let at: Vec<usize> = component.iter().map(|&k| k as usize).collect();
+        if let Some(text) = super::layout::held_component(f, &args[0], &at) {
+            return Ok(Out::Value(text, None));
+        }
+    }
     let lazy_source = if kind == OpKind::Component {
         source
             .filter(|&q| f.is_lazy(q))
@@ -648,12 +672,9 @@ fn assembled(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     let out = linalg::fresh_item(f, p)?;
     let columns = f.node(p).ty.shape[1];
     for (k, &entry) in f.opp(p).clone().iter().enumerate() {
-        let line = format!(
-            "{out}({}, {}) = {};",
-            k / columns,
-            k % columns,
-            f.text(entry)
-        );
+        let slot = super::layout::proxy_element(f, &out, &k.to_string())
+            .unwrap_or_else(|| format!("{out}({}, {})", k / columns, k % columns));
+        let line = format!("{slot} = {};", f.text(entry));
         f.emit(line);
     }
     f.set_text(p, out);
@@ -727,7 +748,8 @@ pub(super) fn is_rolled_handle(f: &Frame, h: u32) -> bool {
 /// Whether the operation at a position is a rolled product (which reads its transposed operands
 /// through them).
 pub(super) fn is_rolled_product(f: &Frame, p: usize) -> bool {
-    matches!(f.node(p).kind, Some(OpKind::Mv | OpKind::Mm)) && is_rolled_handle(f, f.node(p).h)
+    matches!(f.node(p).kind, Some(OpKind::Mv | OpKind::Mm))
+        && (is_rolled_handle(f, f.node(p).h) || reads_held_proxy(f, p))
 }
 
 /// Whether a value is read only through the operand it hides: a transpose every reader of which is

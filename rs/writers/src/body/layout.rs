@@ -15,6 +15,8 @@ pub(crate) struct HeldSlice {
     pub name: String,
     /// The binding of the held plane (`lut_hd<k>`).
     pub plane: String,
+    /// The value's shape, whose row-major order numbers its elements.
+    pub shape: Vec<usize>,
 }
 
 /// The index of the unit's own slice of a held plane, in both layouts: the sample of a unit or stage over the samples, the key
@@ -36,6 +38,8 @@ pub(super) fn held_bind(f: &mut Frame, p: usize, leaf: usize) -> Result<String, 
     let name = super::values::text_field(f.ctx(), f.node(leaf).h, "name")?;
     let plane = binding_name("lookup", 0, &name)?;
     let text = format!("hawk_{name}_{p}");
+    // the binding reads the plane and the sample index alone: the names the value's own line reads stay pending for it
+    let pending = f.table.take_reads();
     if element_major(f) {
         refuse_unshaped(f, &name)?;
         let ty = f.node(p).ty.clone();
@@ -67,9 +71,14 @@ pub(super) fn held_bind(f: &mut Frame, p: usize, leaf: usize) -> Result<String, 
             Some(&format!("aether::itemAt<{item}>({plane}.data() + {base})")),
         );
     }
+    for read in pending {
+        f.table.add_read(&read)
+    }
+    let shape = f.node(p).ty.shape.clone();
     f.held_slices.push(HeldSlice {
         name: text.clone(),
         plane,
+        shape,
     });
     Ok(text)
 }
@@ -96,6 +105,33 @@ fn refuse_unshaped(f: &Frame, name: &str) -> Result<(), Refusal> {
 /// Whether `name` is a held value `held_bind` declared.
 pub(super) fn is_held_slice(f: &Frame, name: &str) -> bool {
     f.held_slices.iter().any(|h| h.name == name)
+}
+
+/// Whether `name` is a held value that only its elements, or a library call taking the sample's proxy, can read: a held value
+/// of a writer that keeps held planes element-major, which no operator expression of the library takes.
+pub(super) fn is_held_proxy(f: &Frame, name: &str) -> bool {
+    element_major(f) && is_held_slice(f, name)
+}
+
+/// The component `component` (one index per axis) of the held value named `name` in a writer that keeps held planes
+/// element-major, read where it lies, as `held_element` reads it at the component's row-major position. None for any other
+/// value or writer: a contiguous slice is an item, whose own component reads hold.
+pub(super) fn held_component(f: &Frame, name: &str, component: &[usize]) -> Option<String> {
+    if !element_major(f) {
+        return None;
+    }
+    let held = f.held_slices.iter().find(|h| h.name == name)?;
+    let flat = component
+        .iter()
+        .zip(&held.shape)
+        .fold(0, |k, (&index, &extent)| k * extent + index);
+    held_element(f, name, &flat.to_string())
+}
+
+/// Element `k` (row-major, flat) of the held value named `name`, only in a writer that keeps held planes element-major (where
+/// the value is a proxy, which has no subscript of its own).
+pub(super) fn proxy_element(f: &Frame, name: &str, k: &str) -> Option<String> {
+    element_major(f).then(|| held_element(f, name, k)).flatten()
 }
 
 /// Element `k` (row-major, flat) of the held value named `name`, read or written where it lies: contiguous, the slice item's

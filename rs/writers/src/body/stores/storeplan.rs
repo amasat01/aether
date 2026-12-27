@@ -604,7 +604,9 @@ fn reach(group: &[Link]) -> Vec<i64> {
 
 /// Element `k` of the mutable local: an item's own subscript, or the element of a plane's proxy.
 fn at(f: &Frame, name: &str, k: &str) -> String {
-    if f.proxies.iter().any(|x| x.name == name) {
+    if let Some(held) = crate::body::layout::proxy_element(f, name, k) {
+        held
+    } else if f.proxies.iter().any(|x| x.name == name) {
         format!("{name}.at({k})")
     } else {
         format!("{name}({k})")
@@ -899,12 +901,13 @@ fn write_selects(
     let key = f.arg(first.key)?;
     f.declare_auto(Name::new(k.clone(), NameKind::Key), &key);
     for c in first.lo..=first.hi {
+        let slot = at(f, name, &c.to_string());
         let new = if first.acc {
-            format!("{name}({c}) + {value}")
+            format!("{slot} + {value}")
         } else {
             value.to_string()
         };
-        f.emit(format!("{name}({c}) = {k} == {c} ? {new} : {name}({c});"));
+        f.emit(format!("{slot} = {k} == {c} ? {new} : {slot};"));
     }
     Ok(())
 }
@@ -930,7 +933,7 @@ fn write_fused_selects(
                 chosen = format!("{k} == {} ? {v} : {chosen}", c - link.offset)
             }
         }
-        f.emit(format!("{name}({c}) += {chosen};"));
+        f.emit(format!("{} += {chosen};", at(f, name, &c.to_string())));
     }
     Ok(())
 }

@@ -74,7 +74,7 @@ pub(crate) fn store(f: &mut Frame, sink: u32) -> Result<(), Refusal> {
             f.emit(format!("{place} = {};", plane_value(f, &value)));
         } else {
             for (k, component) in flat_indices(&f.node(v).ty.shape).iter().enumerate() {
-                let part = plane_value(f, &component_of(value.clone(), component));
+                let part = plane_value(f, &component_of(f, value.clone(), component));
                 f.emit(format!(
                     "{} = {part};",
                     spell::group::lane_component(&target, k)
@@ -148,7 +148,7 @@ fn component_store(f: &mut Frame, p: usize, shape: &[usize]) -> Result<(), Refus
         }
         let store = format!(
             "{element} = {};",
-            plane_value(f, &component_of(value.clone(), &component))
+            plane_value(f, &component_of(f, value.clone(), &component))
         );
         f.emit(match test {
             Some(test) => format!("if ({test}) {store}"),
@@ -340,7 +340,7 @@ fn element_call(
     let operands = safe::operands(f.ctx(), h).map_err(refused)?;
     let compare = text_field(f.ctx(), h, "op")? == "compare_exchange";
     let held = if compare { 2 } else { 1 };
-    let mut values = vec![component_of(f.arg(operands[0])?, component)];
+    let mut values = vec![component_of(f, f.arg(operands[0])?, component)];
     if compare {
         values.insert(0, f.arg(operands[1])?);
     }
@@ -381,10 +381,14 @@ fn element_call(
     ))
 }
 
-/// The text of component `component` of the value `text` (the value itself when it has no components).
-pub(crate) fn component_of(text: String, component: &[usize]) -> String {
+/// The text of component `component` of the value `text` (the value itself when it has no components); a held value's, as
+/// the layout reads it where it lies.
+pub(crate) fn component_of(f: &Frame, text: String, component: &[usize]) -> String {
     if component.is_empty() {
         return text;
+    }
+    if let Some(held) = crate::body::layout::held_component(f, &text, component) {
+        return held;
     }
     let ks: Vec<String> = component.iter().map(usize::to_string).collect();
     format!("{text}.eval<{}>(i)", ks.join(", "))
@@ -630,7 +634,7 @@ fn accum_at(f: &mut Frame, h: u32, operands: &[u32], at: &Addend) -> Result<(), 
             }
         };
         let (element, test) = place(at.target)?;
-        let value = component_of(at.value.to_string(), &component);
+        let value = component_of(f, at.value.to_string(), &component);
         // a run state per element: the sample's other commits to this target do not flush this one's run
         let state = match at.run {
             Some(_) if at.contract != "or" => f.run_state(at.target, &element),
@@ -744,15 +748,7 @@ pub(super) fn tape_write_of(f: &mut Frame, h: u32) -> Result<(), Refusal> {
         } else {
             flat_indices(&shape)
                 .iter()
-                .map(|at| {
-                    format!(
-                        "{text}.eval<{}>(i)",
-                        at.iter()
-                            .map(|k| k.to_string())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                })
+                .map(|at| component_of(f, text.clone(), at))
                 .collect()
         };
         for part in parts {

@@ -1337,14 +1337,18 @@ fn doubled_by_element(n: i64) -> Fixture {
 
 #[test]
 fn a_held_carry_written_one_element_a_trip_is_stored_into_its_plane_and_takes_no_item() {
-    for text in written(&doubled_by_element(64)) {
+    for (device, text) in written_by_writer(&doubled_by_element(64)) {
         assert_eq!(items_on_the_stack(&text), Vec::<&str>::new(), "{text}");
-        // one element store into the carry's slice a trip (in each form the text holds), and no copy of the carry anywhere
+        // one element store into the carry's slice a trip (in each form the text holds), and no copy of the carry anywhere:
+        // the item's own subscript, or the element of the plane at the sample's index
+        let slot = if device {
+            "lut_hd0(hawk_k"
+        } else {
+            "hawk_hd0_2(hawk_k"
+        };
         let stores: Vec<&str> = text
             .lines()
-            .filter(|line| {
-                line.trim_start().starts_with("hawk_hd0_2(hawk_k") && line.contains(") = ")
-            })
+            .filter(|line| line.trim_start().starts_with(slot) && line.contains(") = "))
             .collect();
         assert!(!stores.is_empty(), "{text}");
         // the next value lies where the carry lies: the other plane the plan named is never written
@@ -3330,8 +3334,8 @@ fn a_loop_slot_that_passes_a_wide_input_on_unchanged_is_read_where_it_lies_and_g
     }
 }
 
-/// The device texts of the units that hold values, each named.
-fn held_device_texts() -> Vec<(String, String)> {
+/// The units that hold values, each named.
+fn held_fixtures() -> Vec<(String, Fixture)> {
     let units = [
         ("products", held_products(WIDE, false, "hd1")),
         ("elementwise products", held_products(WIDE, true, "hd1")),
@@ -3354,12 +3358,20 @@ fn held_device_texts() -> Vec<(String, String)> {
         ("affine steps", held_affine_steps(WIDE)),
     ];
     units
-        .iter()
+        .into_iter()
+        .map(|(name, f)| (name.to_string(), f))
+        .collect()
+}
+
+/// The device texts of the units that hold values, each named.
+fn held_device_texts() -> Vec<(String, String)> {
+    held_fixtures()
+        .into_iter()
         .map(|(name, f)| {
             let text = render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes())
                 .unwrap_or_else(|why| panic!("{name}: {}", why.reason))
                 .text;
-            (name.to_string(), text)
+            (name, text)
         })
         .collect()
 }
@@ -3443,7 +3455,7 @@ fn shared_plane() -> Fixture {
 
 /// What a device text needs to be built for this machine: the device's qualifiers spelled as nothing and the launch's
 /// coordinates as variables the driver sets before each sample's call.
-const DEVICE_ON_THE_HOST: &str = "#define __device__\n#define __global__\n#define __forceinline__ inline\nstruct HawkDim { unsigned x; };\nstatic HawkDim blockIdx, blockDim, threadIdx;\n";
+const DEVICE_ON_THE_HOST: &str = "#define __device__\n#define __global__\n#define __forceinline__ inline\nstruct HawkDim { unsigned x; };\nstatic HawkDim blockIdx, blockDim, threadIdx;\ntemplate <class T, class U> T atomicAdd(T* p, U v) { T o = *p; *p += v; return o; }\ntemplate <class T, class U> T atomicMax(T* p, U v) { T o = *p; if (v > o) *p = v; return o; }\ntemplate <class T, class U> T atomicMin(T* p, U v) { T o = *p; if (v < o) *p = v; return o; }\ninline unsigned __activemask() { return 1u; }\ntemplate <class T> T max(T a, T b) { return a < b ? b : a; }\ninline int __ffs(unsigned v) { return __builtin_ffs(static_cast<int>(v)); }\ninline int __popc(unsigned v) { return __builtin_popcount(v); }\ninline unsigned __ballot_sync(unsigned, int p) { return p ? 1u : 0u; }\ninline bool __any_sync(unsigned, int p) { return p != 0; }\ntemplate <class T> T __shfl_sync(unsigned, T v, int, int = 32) { return v; }\ntemplate <class T> T __shfl_xor_sync(unsigned, T v, int, int = 32) { return v; }\n";
 
 /// The driver of the device kernel `k_device` over the samples `base .. base + count` of `samples`: each plane of `planes`
 /// (slot order) holds the entries given, element-major (entry `k` of the sample `s` at `k * samples + s`), a lookup plane
@@ -3646,4 +3658,236 @@ fn a_team_stage_made_by_hand_that_reads_a_held_plane_is_refused_by_name_in_both_
             why.reason
         );
     }
+}
+
+/// `y = ((A B)[1, 2], (A B)[2, 1])`: components of a held `n x n` product read where it lies.
+fn held_component(n: i64) -> Fixture {
+    let (c, sq) = (kinds(), [n, n]);
+    let (a, b) = (square(c, "A", 0, n), square(c, "B", 1, n));
+    let product = held(c, typed(c, "mm", &[a, b], ""), "hd0", &sq);
+    let entries: Vec<u32> = [(1, 2), (2, 1)]
+        .iter()
+        .map(|(r, k)| {
+            let literal = format!("(('kind', 'component'), ('literal', ({r}, {k})))");
+            make(c, "Op", "f64", &[product], &literal)
+        })
+        .collect();
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::PlaneIn, "B", 1, &sq),
+        wide(Role::Mutable, "y", 2, &[2]),
+        held_slot("hd0", 3, n * n),
+    ];
+    let y = typed(c, "vec", &entries, "");
+    fixture(c, vec![assign(c, "y", y, &[2])], "Float64", slots)
+}
+
+/// `X = M M` (held) with `M[r, c] = 2 A[c, r]` built entry by entry and held, as a matrix of parts is.
+fn held_assembled(n: i64) -> Fixture {
+    let (c, sq) = (kinds(), [n, n]);
+    let a = square(c, "A", 0, n);
+    let two = make(c, "Const", "f64", &[], "(('literal', 2.0),)");
+    let entries: Vec<u32> = (0..n * n)
+        .map(|k| {
+            let literal = format!(
+                "(('kind', 'component'), ('literal', ({}, {})))",
+                k % n,
+                k / n
+            );
+            typed(c, "mul", &[make(c, "Op", "f64", &[a], &literal), two], "")
+        })
+        .collect();
+    let m = held(
+        c,
+        typed(c, "vec", &entries, &format!("({n}, {n})")),
+        "hd0",
+        &sq,
+    );
+    let product = held(c, typed(c, "mm", &[m, m], ""), "hd1", &sq);
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::Mutable, "X", 1, &sq),
+        held_slot("hd0", 2, n * n),
+        held_slot("hd1", 3, n * n),
+    ];
+    fixture(c, vec![assign(c, "X", product, &sq)], "Float64", slots)
+}
+
+/// `y = (A B) v` over `n x n` matrices with a fold of `n` under the threshold, `A B` held: the product reads the held value.
+fn held_small_product(n: i64) -> Fixture {
+    let (c, sq, line) = (kinds(), [n, n], [n]);
+    let (a, b) = (square(c, "A", 0, n), square(c, "B", 1, n));
+    let fields = "(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', 'v'), ('quantity', None), ('wire_index', 2), ('sorted', False))";
+    let v = shaped(c, "Leaf", "f64", &line, &[], fields);
+    let product = held(c, typed(c, "mm", &[a, b], ""), "hd0", &sq);
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::PlaneIn, "B", 1, &sq),
+        wide(Role::PlaneIn, "v", 2, &line),
+        wide(Role::Mutable, "y", 3, &line),
+        held_slot("hd0", 4, n * n),
+    ];
+    fixture(
+        c,
+        vec![assign(c, "y", typed(c, "mv", &[product, v], ""), &line)],
+        "Float64",
+        slots,
+    )
+}
+
+/// The printed planes of `f` run over two samples by both writers: the host unit, and the device text built for this machine
+/// by `DEVICE_ON_THE_HOST`, one call per sample.
+fn both_writers(test: &str, f: &Fixture, planes: &[(&str, bool, Vec<f64>)]) -> [Vec<f64>; 2] {
+    let host = run(test, f, &plane_driver(planes, 2));
+    let device = render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes())
+        .unwrap_or_else(|why| panic!("device: {}", why.reason));
+    let text = format!("{DEVICE_ON_THE_HOST}{}", device.text);
+    let device = build_and_run(
+        &format!("{test}_device"),
+        &text,
+        &device_driver(planes, 2, (0, 2)),
+        &[],
+    );
+    [host, device]
+}
+
+/// The entry `(r, k)` of the product `A B` of the sample `s`, over planes of `n x n` values element-major.
+fn product_entry(
+    a: &[f64],
+    b: &[f64],
+    (r, k, s): (usize, usize, usize),
+    n: usize,
+    samples: usize,
+) -> f64 {
+    (0..n)
+        .map(|j| component(a, (r, j, s), n, samples) * component(b, (j, k, s), n, samples))
+        .sum()
+}
+
+/// Oracle: the entries of the product by hand over small integers, exact; both writers read them where the value lies.
+#[test]
+fn a_component_of_a_held_value_is_read_where_it_lies_and_gives_the_entry_of_each_sample() {
+    let (n, samples) = (WIDE as usize, 2);
+    let (a, b) = (small(n * n * samples, 3), small(n * n * samples, 5));
+    let planes = [
+        ("A", false, a.clone()),
+        ("B", false, b.clone()),
+        ("y", false, vec![0.0; 2 * samples]),
+        ("hd0", true, vec![0.0; n * n * samples]),
+    ];
+    let mut want = vec![0.0; 2 * samples];
+    for s in 0..samples {
+        want[s] = product_entry(&a, &b, (1, 2, s), n, samples);
+        want[samples + s] = product_entry(&a, &b, (2, 1, s), n, samples);
+    }
+    let start = 2 * n * n * samples;
+    for got in both_writers("component", &held_component(WIDE), &planes) {
+        assert_eq!(got[start..start + 2 * samples].to_vec(), want);
+    }
+}
+
+/// Oracle: `M M` with `M = 2 A^T` by hand over small integers, exact; the matrix of parts is written entry by entry into the
+/// held plane by both writers.
+#[test]
+fn a_held_matrix_built_entry_by_entry_gives_its_product_in_each_sample() {
+    let (n, samples) = (8usize, 2);
+    let a = small(n * n * samples, 3);
+    let planes = [
+        ("A", false, a.clone()),
+        ("X", false, vec![0.0; n * n * samples]),
+        ("hd0", true, vec![0.0; n * n * samples]),
+        ("hd1", true, vec![0.0; n * n * samples]),
+    ];
+    let mut want = vec![0.0; n * n * samples];
+    for s in 0..samples {
+        let m = |r: usize, c: usize| 2.0 * component(&a, (c, r, s), n, samples);
+        for k in 0..n * n {
+            want[k * samples + s] = (0..n).map(|j| m(k / n, j) * m(j, k % n)).sum();
+        }
+    }
+    for got in both_writers("assembled", &held_assembled(n as i64), &planes) {
+        assert_eq!(got[n * n * samples..2 * n * n * samples].to_vec(), want);
+    }
+}
+
+/// Oracle: `(A B) v` by hand over small integers, exact; a product under the fold threshold reads the held value whole.
+#[test]
+fn a_product_under_the_threshold_that_reads_a_held_value_gives_the_values_of_each_sample() {
+    let (n, samples) = (3usize, 2);
+    let (a, b, v) = (
+        small(n * n * samples, 3),
+        small(n * n * samples, 5),
+        small(n * samples, 6),
+    );
+    let planes = [
+        ("A", false, a.clone()),
+        ("B", false, b.clone()),
+        ("v", false, v.clone()),
+        ("y", false, vec![0.0; n * samples]),
+        ("hd0", true, vec![0.0; n * n * samples]),
+    ];
+    let mut want = vec![0.0; n * samples];
+    for s in 0..samples {
+        for r in 0..n {
+            want[r * samples + s] = (0..n)
+                .map(|k| product_entry(&a, &b, (r, k, s), n, samples) * v[k * samples + s])
+                .sum();
+        }
+    }
+    let start = 2 * n * n * samples + n * samples;
+    for got in both_writers("small_product", &held_small_product(n as i64), &planes) {
+        assert_eq!(got[start..start + n * samples].to_vec(), want);
+    }
+}
+
+/// Every unit that holds a value: the fixtures of the device text rows and those read by component, entry and small product.
+fn every_held_fixture() -> Vec<(String, Fixture)> {
+    let mut all: Vec<(String, Fixture)> = held_fixtures();
+    all.push(("component".into(), held_component(WIDE)));
+    all.push(("assembled".into(), held_assembled(8)));
+    all.push(("small product".into(), held_small_product(3)));
+    all.push(("small step".into(), stepping(4, true)));
+    all
+}
+
+/// Oracle: the host compiler. Every device text of a unit that holds a value builds on this machine through
+/// `DEVICE_ON_THE_HOST`: a read of a held value the layout does not spell fails here, whatever its spelling.
+#[test]
+fn every_device_text_that_holds_a_value_builds_on_this_machine() {
+    let cxx =
+        std::env::var("CXX").expect("CXX names the C++ compiler the device text is checked with");
+    let eagle = std::env::var("HAWK_EAGLE_INCLUDE")
+        .expect("HAWK_EAGLE_INCLUDE names the folder holding plugin/gref_layout.h");
+    let raptor = std::env::var("RAPTOR_IR")
+        .expect("RAPTOR_IR names the raptor tree whose core headers the text includes");
+    let aether = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let dir = std::env::temp_dir().join(format!("aether_held_device_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut failed = vec![];
+    for (name, f) in every_held_fixture() {
+        let text = render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes())
+            .unwrap_or_else(|why| panic!("{name}: {}", why.reason))
+            .text;
+        let source = dir.join(format!("{}.cpp", name.replace(' ', "_")));
+        // the device's own attribute is the host's word that the host's library headers test for: dropped, not defined
+        let text = text.replace("__noinline__ ", "");
+        std::fs::write(&source, format!("{DEVICE_ON_THE_HOST}{text}")).unwrap();
+        let built = std::process::Command::new(&cxx)
+            .args(["-std=c++20", "-fsyntax-only", "-DAETHER_CPP_MODE"])
+            .arg(format!("-I{aether}"))
+            .arg(format!("-I{eagle}"))
+            .arg(format!("-I{aether}/tests/facts/cpu"))
+            .arg(format!("-I{raptor}/rs/core/include"))
+            .arg(&source)
+            .output()
+            .unwrap();
+        if !built.status.success() {
+            failed.push(format!(
+                "{name}:\n{}",
+                String::from_utf8_lossy(&built.stderr)
+            ));
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

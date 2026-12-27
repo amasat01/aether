@@ -139,7 +139,7 @@ pub(crate) fn store(f: &mut Frame, p: usize) -> Result<(), Refusal> {
         f.emit(format!(
             "{} = {};",
             scratch_cell(&name, Some(k), RANK),
-            component_of(text.clone(), &component)
+            component_of(f, text.clone(), &component)
         ));
     }
     Ok(())
