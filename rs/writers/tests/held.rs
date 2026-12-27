@@ -4699,6 +4699,18 @@ fn every_held_fixture() -> Vec<(String, Fixture)> {
         ("product of a transpose", scratch_product_of_a_transpose()),
         ("read across a store", scratch_read_across_a_store()),
         ("transcendental twice", scratch_transcendental_twice()),
+        (
+            "transpose of an input twice",
+            scratch_transpose_of_an_input_read_twice(),
+        ),
+        (
+            "transpose of a held value twice",
+            scratch_transpose_of_a_held_value_read_twice(),
+        ),
+        (
+            "transpose of a team plane twice",
+            scratch_transpose_of_a_team_plane_read_twice(),
+        ),
     ] {
         all.push((format!("scratch {name}"), unit.f));
     }
@@ -6356,7 +6368,7 @@ fn a_factorisation_the_thread_keeps_made_of_a_product_gives_the_values_of_each_s
 
 /// The order of the matrices of the scratch rows: past the thread's limit of 64 elements, and small enough to multiply out by
 /// hand over two samples.
-const SCRATCH: usize = 9;
+const SCRATCH: usize = 10;
 
 /// The fold threshold the front end sends.
 const FRONT_END_FOLD: i64 = 16;
@@ -6392,8 +6404,8 @@ fn door_class(c: RxCtxPtr, sinks: &[u32], node: u32) -> i32 {
     found
 }
 
-/// The inputs of a scratch unit: `a`, `b`, `k`, `j`, `m`.
-type Inputs = [u32; 5];
+/// The inputs of a scratch unit: `a`, `b`, `pk`, `pj`, `m` and the team plane `tm0_k`'s read.
+type Inputs = [u32; 6];
 
 /// The scratch unit whose sinks `build` makes from the inputs: each is a store `(name, value)` into the plane `name`, and the
 /// values the row names.
@@ -6406,6 +6418,7 @@ fn scratch(build: impl FnOnce(RxCtxPtr, Inputs) -> (Vec<Store>, Vec<u32>)) -> Sc
         plane_of(c, "pk", 2, &sq),
         plane_of(c, "pj", 3, &sq),
         square_of(c, "mutable", "m", 4, n),
+        team_read_of(c, "tm0_k", &sq),
     ];
     let (stores, values) = build(c, inputs);
     let mut slots = vec![
@@ -6414,6 +6427,7 @@ fn scratch(build: impl FnOnce(RxCtxPtr, Inputs) -> (Vec<Store>, Vec<u32>)) -> Sc
         wide(Role::PlaneIn, "pk", 2, &sq),
         wide(Role::PlaneIn, "pj", 3, &sq),
         wide(Role::Mutable, "m", 4, &sq),
+        held_slot("tm0_k", 5, n * n),
     ];
     let (mut outputs, mut teams, mut before) = (vec![], vec![], vec![]);
     for store in &stores {
@@ -6451,8 +6465,24 @@ fn scratch(build: impl FnOnce(RxCtxPtr, Inputs) -> (Vec<Store>, Vec<u32>)) -> Sc
     }
 }
 
-/// `a`, `b`, `k`, `j` and `m` of the scratch rows over two samples: small integers, so every product is exact.
-fn scratch_data() -> [Vec<f64>; 5] {
+/// The read of the sample's own slice of the team plane `name`, a value of `shape`.
+fn team_read_of(c: RxCtxPtr, name: &str, shape: &[i64]) -> u32 {
+    let fields = format!("(('kind', 'vocab_read'), ('role', 'lookup'), ('name', '{name}'), ('quantity', None), ('wire_index', 5), ('sorted', False))");
+    let plane = make(c, "Leaf", "f64", &[], &fields);
+    let index = make(c, "SampleIndex", "i64", &[], "()");
+    shaped(
+        c,
+        "TeamRead",
+        "f64",
+        shape,
+        &[plane, index],
+        "(('edge', 'unchecked'),)",
+    )
+}
+
+/// The planes of the scratch rows over two samples: small integers, so every product is exact; the team plane holds one slice
+/// a sample.
+fn scratch_data() -> [Vec<f64>; 6] {
     let (vector, matrix) = (SCRATCH * 2, SCRATCH * SCRATCH * 2);
     [
         small(vector, 3),
@@ -6460,16 +6490,17 @@ fn scratch_data() -> [Vec<f64>; 5] {
         small(matrix, 4),
         small(matrix, 6),
         small(matrix, 2),
+        small(matrix, 7),
     ]
 }
 
 /// The planes of the host or device run of `s` over `data`, in slot order, and the offset of each output among the printed values.
-fn scratch_planes(s: &Scratch, data: &[Vec<f64>; 5]) -> Vec<(String, bool, Vec<f64>)> {
+fn scratch_planes(s: &Scratch, data: &[Vec<f64>; 6]) -> Vec<(String, bool, Vec<f64>)> {
     let size = SCRATCH * SCRATCH * 2;
-    let mut planes: Vec<(String, bool, Vec<f64>)> = ["a", "b", "pk", "pj", "m"]
+    let mut planes: Vec<(String, bool, Vec<f64>)> = ["a", "b", "pk", "pj", "m", "tm0_k"]
         .into_iter()
         .zip(data)
-        .map(|(name, values)| (name.to_string(), false, values.clone()))
+        .map(|(name, values)| (name.to_string(), name == "tm0_k", values.clone()))
         .collect();
     planes.extend(
         s.outputs
@@ -6492,7 +6523,7 @@ fn scratch_planes(s: &Scratch, data: &[Vec<f64>; 5]) -> Vec<(String, bool, Vec<f
 /// The matrices each output holds after the run of the host text and of the device text of `s` over `data`, each a row-major
 /// matrix per sample in the plane's own order (entry `k` of sample `x` at `k * 2 + x`), as `[host, device]`; `m` is printed
 /// too, after the others.
-fn scratch_run(test: &str, s: &Scratch, data: &[Vec<f64>; 5]) -> [Vec<(String, Vec<f64>)>; 2] {
+fn scratch_run(test: &str, s: &Scratch, data: &[Vec<f64>; 6]) -> [Vec<(String, Vec<f64>)>; 2] {
     let planes = scratch_planes(s, data);
     let borrowed: Vec<(&str, bool, Vec<f64>)> = planes
         .iter()
@@ -6556,11 +6587,11 @@ fn assert_no_plane_and_loops(s: &Scratch, loops: usize) {
         for line in found {
             assert!(!line.contains(" / ") && !line.contains(" % "), "{line}");
         }
-        // a team store keeps its loops rolled on the device alone
-        let rolled = if s.teams.is_empty() || device {
-            2 * loops
-        } else {
-            0
+        // a team store keeps its loops rolled on the device alone, which marks the outer loop of a nest and not its inner one
+        let rolled = match (device, s.teams.is_empty()) {
+            (true, _) => loops,
+            (false, true) => 2 * loops,
+            (false, false) => 0,
         };
         assert_eq!(text.matches("AETHER_NO_UNROLL()").count(), rolled, "{text}");
         assert_eq!(items_on_the_stack(&text), Vec::<&str>::new(), "{text}");
@@ -6665,7 +6696,7 @@ fn a_transpose_stored_into_a_team_plane_gives_the_transposed_entries_of_each_sam
 
 /// `x = select(k < j, k, splat(0.0))`, stored whole.
 fn scratch_select_of_zeros() -> Scratch {
-    scratch(|c, [_, _, k, j, _]| {
+    scratch(|c, [_, _, k, j, _, _]| {
         let below = typed(c, "lt", &[k, j], "");
         let zero = make(c, "Const", "f64", &[], "(('literal', 0.0),)");
         let n = SCRATCH;
@@ -6718,7 +6749,7 @@ fn a_select_whose_other_arm_is_a_splat_of_zero_gives_the_entries_of_each_sample_
 
 /// `y = k * transpose(j)`, a product that reads the transpose as its view.
 fn scratch_product_of_a_transpose() -> Scratch {
-    scratch(|c, [_, _, k, j, _]| {
+    scratch(|c, [_, _, k, j, _, _]| {
         let swapped = typed(c, "transpose", &[j], "");
         let product = typed(c, "mm", &[k, swapped], "");
         (vec![Store::Plane("y", product)], vec![swapped, product])
@@ -6760,7 +6791,7 @@ fn a_product_of_a_transpose_gives_the_entries_of_each_sample_on_both_writers() {
 /// `y1 = 2 m`, then `m = k + 1`, then `y2 = 2 m + k`: the doubled `m` has two readers and a store into the plane it reads lies
 /// between them.
 fn scratch_read_across_a_store() -> Scratch {
-    scratch(|c, [_, _, k, _, m]| {
+    scratch(|c, [_, _, k, _, m, _]| {
         let two = make(c, "Const", "f64", &[], "(('literal', 2.0),)");
         let one = make(c, "Const", "f64", &[], "(('literal', 1.0),)");
         let doubled = typed(c, "mul", &[m, two], "");
@@ -7123,7 +7154,10 @@ fn a_select_over_a_value_of_the_thread_is_one_fused_select_and_past_it_reads_the
 fn a_team_store_of_a_vector_keeps_its_loop_rolled_on_the_device_and_leaves_the_host_loop_alone() {
     let s = scratch(|_, [a, ..]| (vec![Store::Team("tm0_v", a)], vec![a]));
     for (device, text) in written_by_writer(&s.f) {
-        let loops = lines_with(&text, "hawk_lk < 9; ++hawk_lk) wout_tm0_v");
+        let loops = lines_with(
+            &text,
+            &format!("hawk_lk < {SCRATCH}; ++hawk_lk) wout_tm0_v"),
+        );
         assert_eq!(loops.len(), 1, "device {device}: {text}");
         let marks = text.matches("AETHER_NO_UNROLL()").count();
         assert_eq!(marks, usize::from(device), "device {device}: {text}");
@@ -7275,4 +7309,113 @@ fn varying_factor_stepping(kind: Factor, n: i64) -> Fixture {
         slots.push(held_slot(name, slots.len() as i64, *size as i64));
     }
     fixture(c, made, "Float64", slots)
+}
+
+/// `y1 = pkT pj` and `y2 = pk + pkT`: the transpose of an input is read by a product, which takes its view, and by an
+/// elementwise value, which reads the operand at the swapped index.
+fn scratch_transpose_of_an_input_read_twice() -> Scratch {
+    scratch(|c, [_, _, k, j, ..]| {
+        let swapped = typed(c, "transpose", &[k], "");
+        let product = typed(c, "mm", &[swapped, j], "");
+        let sum = typed(c, "add", &[k, swapped], "");
+        (
+            vec![Store::Plane("y1", product), Store::Plane("y2", sum)],
+            vec![swapped],
+        )
+    })
+}
+
+/// The same, over a held value `h = pk pj`: `y1 = hT pk` and `y2 = h + hT`.
+fn scratch_transpose_of_a_held_value_read_twice() -> Scratch {
+    scratch(|c, [_, _, k, j, ..]| {
+        let held_product = typed(c, "mm", &[k, j], "");
+        let swapped = typed(c, "transpose", &[held_product], "");
+        let product = typed(c, "mm", &[swapped, k], "");
+        let sum = typed(c, "add", &[held_product, swapped], "");
+        (
+            vec![Store::Plane("y1", product), Store::Plane("y2", sum)],
+            vec![swapped],
+        )
+    })
+}
+
+/// The same, over the team plane `tm0_k`: `y1 = tT pj` and `y2 = t + tT`.
+fn scratch_transpose_of_a_team_plane_read_twice() -> Scratch {
+    scratch(|c, [_, _, _, j, _, t]| {
+        let swapped = typed(c, "transpose", &[t], "");
+        let product = typed(c, "mm", &[swapped, j], "");
+        let sum = typed(c, "add", &[t, swapped], "");
+        (
+            vec![Store::Plane("y1", product), Store::Plane("y2", sum)],
+            vec![swapped],
+        )
+    })
+}
+
+/// Both stores of a transpose read twice, from the matrices `x` and `y` of each sample as `(r, c, s)`.
+fn assert_transpose_read_twice(
+    test: &str,
+    s: &Scratch,
+    data: &[Vec<f64>; 6],
+    x: impl Fn(usize, usize, usize) -> f64,
+    y: impl Fn(usize, usize, usize) -> f64,
+) {
+    let n = SCRATCH;
+    // the product is of the transpose of `x` with `y`; the sum of `x` and its transpose
+    let product = matrix_plane(|r, c, s| (0..n).map(|i| x(i, r, s) * y(i, c, s)).sum());
+    let sum = matrix_plane(|r, c, s| x(r, c, s) + x(c, r, s));
+    for got in scratch_run(test, s, data) {
+        assert_eq!(printed_matrix(&got, "y2"), sum, "{test}");
+        assert_eq!(printed_matrix(&got, "y1"), product, "{test}");
+    }
+}
+
+#[test]
+fn the_transpose_of_an_input_read_by_a_product_and_an_elementwise_value_gives_the_values_of_each_sample_on_both_writers(
+) {
+    let (s, data) = (scratch_transpose_of_an_input_read_twice(), scratch_data());
+    let (x, y) = (
+        |r, c, s| at_matrix(&data[2], r, c, s),
+        |r, c, s| at_matrix(&data[3], r, c, s),
+    );
+    assert_transpose_read_twice("transpose_input_twice", &s, &data, x, y);
+}
+
+#[test]
+fn the_transpose_of_a_held_value_read_by_a_product_and_an_elementwise_value_gives_the_values_of_each_sample_on_both_writers(
+) {
+    let (s, data) = (
+        scratch_transpose_of_a_held_value_read_twice(),
+        scratch_data(),
+    );
+    let n = SCRATCH;
+    let held = |r: usize, c: usize, x: usize| -> f64 {
+        (0..n)
+            .map(|i| at_matrix(&data[2], r, i, x) * at_matrix(&data[3], i, c, x))
+            .sum()
+    };
+    let product = matrix_plane(|r, c, x| {
+        (0..n)
+            .map(|i| held(i, r, x) * at_matrix(&data[2], i, c, x))
+            .sum()
+    });
+    let sum = matrix_plane(|r, c, x| held(r, c, x) + held(c, r, x));
+    for got in scratch_run("transpose_held_twice", &s, &data) {
+        assert_eq!(printed_matrix(&got, "y2"), sum);
+        assert_eq!(printed_matrix(&got, "y1"), product);
+    }
+}
+
+#[test]
+fn the_transpose_of_a_team_plane_read_by_a_product_and_an_elementwise_value_gives_the_values_of_each_sample_on_both_writers(
+) {
+    let (s, data) = (
+        scratch_transpose_of_a_team_plane_read_twice(),
+        scratch_data(),
+    );
+    let n = SCRATCH;
+    // the plane holds the slice of sample `x` whole
+    let team = |r: usize, c: usize, x: usize| data[5][x * n * n + r * n + c];
+    let y = |r, c, x| at_matrix(&data[3], r, c, x);
+    assert_transpose_read_twice("transpose_team_twice", &s, &data, team, y);
 }

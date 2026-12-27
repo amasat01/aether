@@ -811,7 +811,10 @@ pub(super) fn is_absorbed(f: &Frame, p: usize) -> Result<bool, Refusal> {
     if kind == OpKind::Transpose {
         let mut through = f.users(p).len() == f.fanout(p);
         for &(u, _) in f.users(p) {
-            through &= is_rolled_product(f, u) || linalg::held_plane_of(f, u)?.is_some();
+            // an element loop reads a wide transpose through its operand
+            through &= is_rolled_product(f, u)
+                || linalg::held_plane_of(f, u)?.is_some()
+                || is_wide_transpose(f, p) && (is_written_straight(f, u)? || is_fused(f, u)?);
         }
         return Ok(through);
     }
@@ -897,6 +900,9 @@ fn is_wide_elementwise(f: &Frame, p: usize) -> bool {
 /// Whether the value at `p` is the transpose of a matrix past the thread's limit: element `k` of it is the operand's element at
 /// the swapped index. A smaller transpose keeps the forms it had.
 fn is_wide_transpose(f: &Frame, p: usize) -> bool {
+    if f.node(p).kind != Some(OpKind::Transpose) {
+        return false;
+    }
     let shape = &f.node(p).ty.shape;
     let operand = &f.node(f.opp(p)[0]).ty.shape;
     shape.len() == 2
@@ -1188,7 +1194,8 @@ impl Index {
 /// matrix whose element texts ask for a row or a column is written over rows and columns, the flat index declared in the body
 /// by one multiply-add; any other is one loop over the flat index. A loop is kept rolled (`AETHER_NO_UNROLL`): unrolling a loop
 /// with a constant trip count puts back the registers its rolled form exists to save, and unrolling the outer of two multiplies
-/// the inner. `rolled_on_host` says whether the host's text keeps it so too; the device's text always does.
+/// the inner; the device's nested loop is marked on its outer loop alone. `rolled_on_host` says whether the host's text keeps
+/// the loops so too; the device's text always does.
 pub(super) fn emit_element_loop(
     f: &mut Frame,
     shape: &[usize],
@@ -1221,7 +1228,9 @@ pub(super) fn emit_element_loop(
         "for ({counter} hawk_lr = 0; hawk_lr < {}; ++hawk_lr)",
         shape[0]
     ));
-    if marker {
+    // the device's inner loop is left to its compiler: marked, it cost a stage 21% on a card, and the outer marker keeps the
+    // rows from being unrolled over it
+    if marker && !f.wing().facts.sample_per_thread {
         f.emit_bare("AETHER_NO_UNROLL()".into());
     }
     let flat = format!("const {counter} hawk_lk = hawk_lr * {columns} + hawk_lc;");
@@ -1290,7 +1299,8 @@ pub(super) fn operand_element(f: &mut Frame, q: usize, at: &Index) -> Result<Str
     if f.node(q).kind == Some(OpKind::Splat) {
         return operand_element(f, f.opp(q)[0], at);
     }
-    if f.node(q).rank() > 0 && is_fused(f, q)? {
+    // a transpose is its operand's element at the swapped position, whatever else its other readers made of it
+    if is_wide_transpose(f, q) || f.node(q).rank() > 0 && is_fused(f, q)? {
         return element_text(f, q, at);
     }
     f.record_read(q);
