@@ -15,7 +15,7 @@ use crate::ir::analysis::{loops_flat, speculative_step};
 use crate::ir::refused;
 use crate::kind::OpKind;
 use crate::spell::ident;
-use aether_contract::refuse::{fault, nib, Refusal};
+use aether_contract::refuse::{fault, not_written, Refusal};
 use raptor_door::safe;
 use raptor_door::safe::RxCtxPtr;
 use std::collections::BTreeSet;
@@ -297,10 +297,10 @@ fn live_values(
     Ok(Some(live_ins))
 }
 
-/// The step with the views it reads bound again at its start, and those views taken out of the live values: a view of the
-/// sample's slice of a held plane, or one bound in one line from nothing the head computes (a plane at the sample), is bound
-/// from the sample index wherever the step runs, never copied.
-fn rebound_views(pre: &Buffer, step: &Buffer, live_ins: &mut Vec<(String, Ty)>) -> Buffer {
+/// The head lines of the views the step reads, which it binds again at its start, and those views taken out of the live
+/// values: a view of the sample's slice of a held plane, or one bound in one line from nothing the head computes (a plane at the
+/// sample), is bound from the sample index wherever the step runs, never copied.
+fn rebound_views(pre: &Buffer, live_ins: &mut Vec<(String, Ty)>) -> BTreeSet<usize> {
     let head = pre.declared_all();
     let views: Vec<(usize, String)> = pre
         .decls
@@ -312,7 +312,7 @@ fn rebound_views(pre: &Buffer, step: &Buffer, live_ins: &mut Vec<(String, Ty)>) 
         .map(|d| (d.line, d.name.text.clone()))
         .collect();
     live_ins.retain(|l| !views.iter().any(|view| view.1 == l.0));
-    let mut at: Vec<usize> = views.iter().map(|view| view.0).collect();
+    let mut at: BTreeSet<usize> = views.iter().map(|view| view.0).collect();
     // a sample's proxy is taken from a view of the whole plane, declared just before it in the head, and a view of a table
     // reads the table the head declares: those lines are bound again too
     for &(line, _) in &views {
@@ -322,12 +322,11 @@ fn rebound_views(pre: &Buffer, step: &Buffer, live_ins: &mut Vec<(String, Ty)>) 
                 (is_slice_view(d) || d.name.kind == NameKind::Table) && !at.contains(&d.line)
             };
             if let Some(view) = view.filter(read) {
-                at.push(view.line);
+                at.insert(view.line);
             }
         }
     }
-    at.sort_unstable();
-    bound_again(pre, step, &at)
+    at
 }
 
 /// Whether a declaration of the head is a view of the sample's own slice of a plane, or of the plane it is taken from, bound
@@ -336,42 +335,74 @@ fn is_slice_view(d: &crate::body::frame::buffer::Decl) -> bool {
     d.name.kind == NameKind::LeafView
 }
 
-/// Refuses a live value above the item limit that the step reads from the head by value: carrying it would copy it whole
-/// into the lane of every sample and back at every step. A value that reads nothing per sample is bound again instead.
+/// Whether a live value is above the item limit: a matrix that carrying would copy whole into the lane of every sample and back
+/// at every step.
+fn is_wide(f: &Frame, ty: &Ty) -> bool {
+    ty.shape.len() >= 2 && ty.shape.iter().product::<usize>() > f.thread_elements_max
+}
+
+/// A shape written as the user writes a size: `37 x 33`.
+fn sized(shape: &[usize]) -> String {
+    let sides: Vec<String> = shape.iter().map(ToString::to_string).collect();
+    sides.join(" x ")
+}
+
+/// The wide live values the head binds in one constant line from the inputs and other live values, taken out of the live values
+/// and bound again by the step, as a value that reads nothing per sample is: a wide matrix cannot ride in a lane.
+fn rebound_wide(
+    f: &Frame,
+    pre: &Buffer,
+    (at, live_ins): (&mut BTreeSet<usize>, &mut Vec<(String, Ty)>),
+    sample_free: &SampleFree,
+) {
+    let head = pre.declared_all();
+    let wide: Vec<String> = live_ins
+        .iter()
+        .filter(|(name, ty)| is_wide(f, ty) && !sample_free.names.contains(name))
+        .map(|l| l.0.clone())
+        .collect();
+    for name in wide {
+        let mut lines = BTreeSet::new();
+        if bound_from_inputs(pre, (&head, live_ins), &name, &mut lines) {
+            at.extend(lines);
+            live_ins.retain(|l| l.0 != name);
+        }
+    }
+}
+
+/// Refuses a live value above the item limit that the step reads from the head by value and the head computes in more than one
+/// line: carrying it would copy it whole into the lane of every sample and back at every step. A value that reads nothing per
+/// sample, or that is bound in one line, is bound again instead.
 fn refuse_wide_live_ins(
     f: &Frame,
     live_ins: &[(String, Ty)],
     sample_free: &SampleFree,
 ) -> Result<(), Refusal> {
-    let limit = f.thread_elements_max;
-    let wide = live_ins.iter().find(|(name, ty)| {
-        ty.shape.len() >= 2
-            && ty.shape.iter().product::<usize>() > limit
-            && !sample_free.names.contains(name)
-    });
+    let wide = live_ins
+        .iter()
+        .find(|(name, ty)| is_wide(f, ty) && !sample_free.names.contains(name));
     match wide {
-        Some((name, ty)) => Err(nib(format!(
-            "kernel '{}': each step reads the value {name} of {} elements named ahead of the loop, which no lane carries: read it inside the step",
+        Some((_, ty)) => Err(not_written(format!(
+            "kernel '{}': each step reads a {} matrix that the kernel computes before its steps in more than one line, and no step keeps more than {} values of one sample from step to step: compute the matrix inside the step",
             f.unit.name,
-            ty.shape.iter().product::<usize>()
+            sized(&ty.shape),
+            f.thread_elements_max
         ))),
         None => Ok(()),
     }
 }
 
-/// The step with each factorisation it reads made again at its start from its operand, and those factorisations taken out of
-/// the live values: a factorisation is its work struct in the thread, never copied into a lane. Its operand is reached in the
-/// step as a view bound again, a live value, or a value carried as one when it is at most `thread_elements_max`
+/// The head lines of each factorisation the step reads, made again at its start from its operand, and those factorisations
+/// taken out of the live values: a factorisation is its work struct in the thread, never copied into a lane. Its operand is
+/// reached in the step as a view bound again, a live value, or a value carried as one when it is at most `thread_elements_max`
 /// elements; any other operand is refused, as carrying it would copy it into the lane.
 fn rebound_factors(
     f: &Frame,
-    lp: u32,
-    carry_count: usize,
-    (pre, step): (&Buffer, Buffer),
-    live_ins: &mut Vec<(String, Ty)>,
-) -> Result<Buffer, Refusal> {
+    (lp, carry_count): (u32, usize),
+    pre: &Buffer,
+    (at, live_ins): (&mut BTreeSet<usize>, &mut Vec<(String, Ty)>),
+) -> Result<(), Refusal> {
     let head = pre.declared_all();
-    let mut at: BTreeSet<usize> = BTreeSet::new();
     for &free in safe::operands(f.ctx(), lp)
         .map_err(refused)?
         .iter()
@@ -399,28 +430,45 @@ fn rebound_factors(
             if *text == name || live_ins.iter().any(|l| &l.0 == text) {
                 continue;
             }
-            if bound_from_inputs(pre, (&head, live_ins), text, &mut at) {
+            if bound_from_inputs(pre, (&head, live_ins), text, at) {
                 continue;
             }
-            // a small operand the head fills by a call of its own rides with its sample
-            let small = operands.iter().find_map(|&o| {
+            // a small operand the head fills by a call of its own rides with its sample; the head names the operand by the
+            // item it declares from the operand's spelling
+            let operand = operands.iter().find_map(|&o| {
+                let spelled = f.arg(o).ok()?;
+                let made_of = |d: &&crate::body::frame::buffer::Decl| {
+                    d.one_line
+                        && pre.lines[d.line]
+                            .trim_end_matches(';')
+                            .ends_with(&format!("= {spelled}"))
+                };
+                let named = spelled == *text
+                    || pre
+                        .decls
+                        .iter()
+                        .filter(made_of)
+                        .any(|d| d.name.text == *text);
                 let ty = crate::body::ty_of(f.ctx(), o).ok()?;
-                (f.arg(o).ok()? == *text
-                    && ty.shape.iter().product::<usize>() <= f.thread_elements_max)
-                    .then_some(ty)
+                named.then_some(ty)
             });
-            match small {
-                Some(ty) => live_ins.push((text.clone(), ty)),
-                None => {
-                    return Err(nib(format!(
-                        "kernel '{}': a factorisation each step reads fills from {text}, computed ahead of the loop by more than one line, which no lane carries: compute the factorisation inside the step",
-                        f.unit.name
+            match operand {
+                Some(ty) if ty.shape.iter().product::<usize>() <= f.thread_elements_max => {
+                    live_ins.push((text.clone(), ty))
+                }
+                Some(ty) => {
+                    return Err(not_written(format!(
+                        "kernel '{}': each step reads a factorisation of a {} matrix that the kernel computes before its steps in more than one line, and no step keeps more than {} values of one sample from step to step: compute the factorisation inside the step",
+                        f.unit.name,
+                        sized(&ty.shape),
+                        f.thread_elements_max
                     )))
                 }
+                None => return Err(fault("a factorisation filled from a value no operand makes")),
             }
         }
     }
-    Ok(bound_again(pre, &step, &at.into_iter().collect::<Vec<_>>()))
+    Ok(())
 }
 
 /// The head's names that its line `k` spells, in the order they appear.
@@ -446,7 +494,8 @@ fn bound_from_inputs(
     let Some(d) = pre.decls.iter().find(|d| d.name.text == name) else {
         return false;
     };
-    if !(d.one_line && d.constant) {
+    // a mutable plane's copy keeps what the head read: the step is not to read the plane again
+    if !(d.one_line && d.constant) || d.name.kind == NameKind::RowLeaf {
         return false;
     }
     let mut lines = BTreeSet::from([d.line]);
@@ -619,10 +668,12 @@ fn assemble(
     let Some(mut live_ins) = live_values(f, lp, cut, &head)? else {
         return Ok(None);
     };
-    let step = rebound_views(&pre, &cut.step, &mut live_ins);
-    let step = rebound_factors(f, lp, carry_count, (&pre, step), &mut live_ins)?;
+    let mut at = rebound_views(&pre, &mut live_ins);
+    rebound_factors(f, (lp, carry_count), &pre, (&mut at, &mut live_ins))?;
     let sample_free = sample_free_lines(f, lp, carry_count, &live_ins, &pre)?;
+    rebound_wide(f, &pre, (&mut at, &mut live_ins), &sample_free);
     refuse_wide_live_ins(f, &live_ins, &sample_free)?;
+    let step = bound_again(&pre, &cut.step, &at.into_iter().collect::<Vec<_>>());
     let op_count = count_ops(f, lp)?;
     Ok(Some(SampleSplit {
         guard,

@@ -4,7 +4,7 @@ use crate::body::frame::needs::Need;
 use crate::body::values::{literal_of, text_field};
 use crate::body::{Class, OpKind};
 use aether_contract::names::binding_name;
-use aether_contract::refuse::{nib, Refusal};
+use aether_contract::refuse::{nib, not_written, Refusal};
 use raptor_door::safe;
 use safe::Scalar;
 
@@ -626,20 +626,18 @@ pub fn op(f: &mut Frame, p: usize, kind: OpKind) -> Result<Out, Refusal> {
     }
 }
 
-/// The refusal of a QR over a matrix past the size one sample factors in its own thread: a least-squares solve of that size
-/// is written as a team stage only.
+/// The refusal of a QR over a matrix past the size one sample factors inside a step: a least-squares solve of that size cannot
+/// be read by a step.
 fn past_one_thread(f: &Frame, p: usize) -> Refusal {
     let matrix = f.node(f.opp(p)[0]).ty.shape.clone();
     let size = match matrix[..] {
         [rows, columns] => format!(" over a {rows} x {columns} matrix"),
         _ => String::new(),
     };
-    let limit = f
-        .unit
-        .build
-        .linalg_max_dim
-        .map_or(String::new(), |max| format!(" (larger than {max})"));
-    nib(format!(
-        "a least-squares solve or QR{size}{limit} is written as a team stage only, not inside a thread's body"
+    let limit = f.unit.build.linalg_max_dim.map_or(String::new(), |max| {
+        format!(", more than the {max} a step factors in each direction")
+    });
+    not_written(format!(
+        "a least-squares solve or QR{size} cannot be read by a step{limit}: solve it before the steps, or use a smaller matrix"
     ))
 }

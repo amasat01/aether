@@ -2729,7 +2729,7 @@ fn a_step_reading_a_wide_input_where_it_lies_carries_no_copy_of_it_and_gives_the
 }
 
 #[test]
-fn a_sample_split_whose_step_reads_a_wide_mutable_plane_by_value_is_refused_naming_the_value() {
+fn a_sample_split_whose_step_reads_a_wide_mutable_plane_by_value_is_refused_naming_its_size() {
     // a mutable plane keeps its own rule: read by element inside the loop, it is the head's copy, which the step would carry
     let (c, sq, line) = (kinds(), [WIDE, WIDE], [WIDE]);
     let m = square_of(c, "mutable", "M", 0, WIDE);
@@ -2749,10 +2749,18 @@ fn a_sample_split_whose_step_reads_a_wide_mutable_plane_by_value_is_refused_nami
         panic!("the split carries a wide copy of M");
     };
     assert!(
-        why.reason.contains("kernel 'k': each step reads the value mut_M_i of 1089 elements named ahead of the loop"),
+        why.reason.contains("kernel 'k': each step reads a 33 x 33 matrix that the kernel computes before its steps"),
         "{}",
         why.reason
     );
+    assert!(
+        why.reason.ends_with("compute the matrix inside the step"),
+        "{}",
+        why.reason
+    );
+    for word in ["mut_M_i", "not in this build"] {
+        assert!(!why.reason.contains(word), "{}", why.reason);
+    }
 }
 
 /// The sinks the held plan of the door makes of `sinks` (each held value placed in its plane by a `resident`), and the name
@@ -3926,18 +3934,6 @@ fn a_least_squares_solve_in_a_stepping_kernel_gives_the_values_of_each_sample_on
         // the unknowns the fed-back form starts from
         let x0: Vec<f64> = (0..n * 2).map(|k| 8.0 * (1 + k % 3) as f64).collect();
         for (varies, feedback) in [(false, false), (true, false), (false, true)] {
-            // a step past the thread's limit that reads a value named ahead of the loop is refused by its size
-            if feedback && m * n > 64 {
-                let f = lstsq_stepping(rows, cols, (varies, feedback));
-                let why = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
-                    .expect_err("an 80-element value no lane carries")
-                    .reason;
-                assert!(
-                    why.contains("of 80 elements named ahead of the loop, which no lane carries"),
-                    "{why}"
-                );
-                continue;
-            }
             // the fed-back form runs as many trips as the word says
             for (word, trips) in [(1, 3), (if feedback { 3 } else { 0 }, 3)] {
                 let single = word == 1;
@@ -4602,6 +4598,13 @@ fn every_held_fixture() -> Vec<(String, Fixture)> {
         "least squares in a step 6 x 4".into(),
         lstsq_stepping(6, 4, (true, false)),
     ));
+    for n in GRAM_ORDERS {
+        all.push((format!("gram cholesky {n}"), gram_factor_stepping(n)));
+    }
+    all.push((
+        "least squares 10 x 8 fixed".into(),
+        lstsq_stepping(10, 8, (false, true)),
+    ));
     all.push(("component".into(), held_component(WIDE)));
     all.push(("assembled".into(), held_assembled(8)));
     all.push(("small product".into(), held_small_product(3)));
@@ -4797,7 +4800,8 @@ fn every_held_fixture_runs_clean_under_the_use_after_scope_check() {
             "scaled square stepping",
             "least squares in a step 10 x 8",
             "least squares in a step 3 x 2",
-            "least squares in a step 6 x 4"
+            "least squares in a step 6 x 4",
+            "least squares 10 x 8 fixed"
         ],
         "the device texts only scanned"
     );
@@ -4909,34 +4913,61 @@ fn held_int_slot(name: &str, index: i64, size: i64) -> Slot {
 /// (1 x))` with `V` read ahead of the loop and held in `hd3`, until `t >= 3`; a sample is finished once `e > 1/2`, so the host
 /// writes it as a sample split too.
 fn factor_stepping(kind: Factor, n: i64) -> Fixture {
-    factor_stepping_of(kind, n, true)
+    factor_stepping_of(kind, n, Operand::Input)
 }
 
 /// `factor_stepping` with the factorisation the thread keeps (`held` false): it is made of `A I`, the product of the input
 /// and the constant identity, which the head fills by a call of its own (the rolled product past the fold threshold); nothing
 /// is held.
 fn thread_factor_stepping(kind: Factor, n: i64) -> Fixture {
-    factor_stepping_of(kind, n, false)
+    factor_stepping_of(kind, n, Operand::Product)
 }
 
-fn factor_stepping_of(kind: Factor, n: i64, held_planes: bool) -> Fixture {
+/// `thread_factor_stepping` of a Cholesky factorisation of `A A^T + 4 I`, an operand the head makes in several lines, with the
+/// fold threshold the front end sends.
+fn gram_factor_stepping(n: i64) -> Fixture {
+    let mut f = factor_stepping_of(Factor::Chol, n, Operand::Gram);
+    f.unit.build.form.rolled_fold_min = 16;
+    f
+}
+
+/// What the factorisation of `factor_stepping_of` is made of.
+#[derive(Clone, Copy, PartialEq)]
+enum Operand {
+    /// The input itself, the factorisation held in planes.
+    Input,
+    /// The product of the input and the constant identity, made in one line.
+    Product,
+    /// `A A^T + 4 I`, made in several lines.
+    Gram,
+}
+
+fn factor_stepping_of(kind: Factor, n: i64, operand: Operand) -> Fixture {
+    let held_planes = operand == Operand::Input;
     let (c, sq, line) = (kinds(), [n, n], [n]);
     let input = square(c, "A", 0, n);
-    let a = if held_planes {
-        input
-    } else {
+    let identity = || {
         let entries: Vec<u32> = (0..n * n)
             .map(|k| {
                 let one = if k % (n + 1) == 0 { 1 } else { 0 };
                 make(c, "Const", "f64", &[], &format!("(('literal', {one}.0),)"))
             })
             .collect();
+        typed(c, "vec", &entries, &format!("({n}, {n})"))
+    };
+    let a = if operand == Operand::Gram {
+        let product = typed(c, "mm", &[input, typed(c, "transpose", &[input], "")], "");
+        let four = make(c, "Const", "f64", &[], "(('literal', 4.0),)");
         typed(
             c,
-            "mm",
-            &[input, typed(c, "vec", &entries, &format!("({n}, {n})"))],
+            "add",
+            &[product, typed(c, "mul", &[four, identity()], "")],
             "",
         )
+    } else if held_planes {
+        input
+    } else {
+        typed(c, "mm", &[input, identity()], "")
     };
     let op = match kind {
         Factor::Lu => "lu",
@@ -5028,6 +5059,10 @@ const STEPPED_FACTORS: [(Factor, i64); 10] = [
     (Factor::Eigh, 9),
     (Factor::Eigh, 16),
 ];
+
+/// The orders of the Cholesky factorisation of `A A^T + 4 I` that a step reads from ahead of the loop, between what the thread
+/// keeps and what is held.
+const GRAM_ORDERS: [i64; 4] = [5, 6, 7, 8];
 
 /// The samples of the factor rows: two run, `1` and `2`, between two that are never launched, whose slices are the canaries.
 const FACTOR_SAMPLES: (usize, (usize, usize)) = (4, (1, 2));
@@ -5647,7 +5682,7 @@ fn by_value_operand(form: ByValue) -> Fixture {
 }
 
 /// A least-squares solve past the largest size one sample factors in its own thread, in a step, is refused by its size and
-/// the way it is written, with the single step refused alike.
+/// what to do, in the user's words and with none of the writer's, with the single step refused alike.
 #[test]
 fn a_least_squares_solve_in_a_step_past_what_one_thread_factors_is_refused_naming_its_size() {
     for text in texts(&lstsq_stepping(48, 40, (false, false))) {
@@ -5655,15 +5690,97 @@ fn a_least_squares_solve_in_a_step_past_what_one_thread_factors_is_refused_namin
             .expect_err("a 48 x 40 solve is not written inside a thread")
             .reason;
         assert!(
-            why.contains("least-squares solve or QR over a 48 x 40 matrix (larger than 32) is written as a team stage only"),
+            why.contains(
+                "least-squares solve or QR over a 48 x 40 matrix cannot be read by a step"
+            ),
             "{why}"
         );
+        assert!(why.contains("solve it before the steps"), "{why}");
+        for word in ["not in this build", "team stage", "thread"] {
+            assert!(!why.contains(word), "{why}");
+        }
     }
 }
 
 /// The orders of a factorisation the thread keeps that a step reads: at the fold threshold (16 elements), one past it, and
 /// up to the thread's limit (64), where the head fills the product the factorisation is made of by a call of its own.
 const THREAD_FACTOR_ORDERS: [i64; 4] = [4, 5, 6, 8];
+
+/// The solution of `m y = x` by Gaussian elimination with partial pivoting, `m` row-major of order `n`.
+fn dense_solve(mut m: Vec<f64>, n: usize, mut x: Vec<f64>) -> Vec<f64> {
+    for col in 0..n {
+        let pivot = (col..n)
+            .max_by(|&a, &b| m[a * n + col].abs().total_cmp(&m[b * n + col].abs()))
+            .unwrap();
+        for k in 0..n {
+            m.swap(col * n + k, pivot * n + k);
+        }
+        x.swap(col, pivot);
+        for row in col + 1..n {
+            let ratio = m[row * n + col] / m[col * n + col];
+            for k in col..n {
+                m[row * n + k] -= ratio * m[col * n + k];
+            }
+            x[row] -= ratio * x[col];
+        }
+    }
+    for row in (0..n).rev() {
+        let tail: f64 = (row + 1..n).map(|k| m[row * n + k] * x[k]).sum();
+        x[row] = (x[row] - tail) / m[row * n + row];
+    }
+    x
+}
+
+/// Oracle: three solves against `A A^T + 4 I` per sample, in `f64`; the Cholesky factorisation of the product, made in several
+/// lines ahead of the loop, is read by each step, on both writers.
+#[test]
+fn a_factorisation_of_a_product_made_in_several_lines_gives_the_values_of_each_sample_on_both_writers(
+) {
+    let (samples, (base, count)) = FACTOR_SAMPLES;
+    for n in GRAM_ORDERS {
+        let n_ = n as usize;
+        let (mut planes, _) = factor_planes(Factor::Chol, n_, 0.0);
+        planes.truncate(5);
+        let f = gram_factor_stepping(n);
+        let test = format!("gram_factor_{n}");
+        let host = run(
+            &test,
+            &f,
+            &host_driver_with(&planes, &[], samples, (base, count)),
+        );
+        let device = render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes())
+            .unwrap_or_else(|why| panic!("{n}, device: {}", why.reason));
+        let text = format!("{DEVICE_ON_THE_HOST}{}", device.text);
+        let driver = device_driver_with(&planes, (&[], &["e", "done"]), samples, (base, count));
+        let device = build_and_run(&format!("{test}_device"), &text, &driver, &[]);
+        let mut want = planes[1].2.clone();
+        for s in base..base + count {
+            let a: Vec<f64> = (0..n_ * n_).map(|k| planes[0].2[k * samples + s]).collect();
+            let mut m = vec![0.0; n_ * n_];
+            for (r, c) in (0..n_).flat_map(|r| (0..n_).map(move |c| (r, c))) {
+                let dot: f64 = (0..n_).map(|k| a[r * n_ + k] * a[c * n_ + k]).sum();
+                m[r * n_ + c] = dot + if r == c { 4.0 } else { 0.0 };
+            }
+            let mut x: Vec<f64> = (0..n_).map(|k| want[k * samples + s]).collect();
+            for _ in 0..3 {
+                x = dense_solve(m.clone(), n_, x);
+            }
+            for k in 0..n_ {
+                want[k * samples + s] = x[k];
+            }
+        }
+        let start = n_ * n_ * samples;
+        for (got, writer) in [(&host, "host"), (&device, "device")] {
+            let got = &got[start..start + n_ * samples];
+            for (k, (g, w)) in got.iter().zip(&want).enumerate() {
+                assert!(
+                    (g - w).abs() <= 1e-9 * (1.0 + w.abs()),
+                    "{n} {writer} {k}: {g} against {w}"
+                );
+            }
+        }
+    }
+}
 
 /// Oracle: three steps of `factor_step` per sample by exact integer arithmetic, as for the held factorisations; the
 /// factorisation the thread keeps is made again in each step from the input, on both writers.
