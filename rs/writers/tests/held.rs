@@ -3841,8 +3841,8 @@ fn fused_trips(c: RxCtxPtr, wire: i64) -> u32 {
 
 /// `steps="auto"` over `x, _ = lstsq(J, r)`: the input `J` (`rows x cols`), the input `r` of `rows` and a mutable `x` of `cols`;
 /// the fused body runs three trips of `x = lstsq(J, r)` (with `varies`, `lstsq((t + 1) J, r)` at the trip `t`), the single
-/// step once (with `varies`, `lstsq(J, r)` at `t = 0`). With `feedback`, each trip is `x = 0.5 lstsq(J, J (1 x))` over the
-/// mutable `x` itself, as a step that reads what it wrote. No sample finishes before its trips are done.
+/// step once (with `varies`, `lstsq(J, r)` at `t = 0`). With `feedback`, each trip is `x = 0.5 lstsq(M, M (1 x))` over the
+/// mutable `x` itself, as a step that reads what it wrote, with `M` the trip's matrix (`J`, or `(t + 1) J` with `varies`). No sample finishes before its trips are done.
 fn lstsq_stepping(rows: i64, cols: i64, (varies, feedback): (bool, bool)) -> Fixture {
     let (c, line) = (kinds(), [cols]);
     let read = |name: &str, index: i64, shape: &[i64]| {
@@ -3864,7 +3864,12 @@ fn lstsq_stepping(rows: i64, cols: i64, (varies, feedback): (bool, bool)) -> Fix
             j
         };
         if feedback {
-            let solved = typed(c, "lstsq", &[matrix, typed(c, "mv", &[j, scaled], "")], "");
+            let solved = typed(
+                c,
+                "lstsq",
+                &[matrix, typed(c, "mv", &[matrix, scaled], "")],
+                "",
+            );
             typed(c, "mul", &[half, solved], "")
         } else {
             typed(c, "lstsq", &[matrix, r], "")
@@ -3979,7 +3984,7 @@ fn a_least_squares_solve_in_a_stepping_kernel_gives_the_values_of_each_sample_on
             .collect();
         // the unknowns the fed-back form starts from
         let x0: Vec<f64> = (0..n * 2).map(|k| 8.0 * (1 + k % 3) as f64).collect();
-        for (varies, feedback) in [(false, false), (true, false), (false, true)] {
+        for (varies, feedback) in [(false, false), (true, false), (false, true), (true, true)] {
             // the fed-back form runs as many trips as the word says
             for (word, trips) in [(1, 3), (if feedback { 3 } else { 0 }, 3)] {
                 let single = word == 1;
@@ -4059,6 +4064,10 @@ fn held_fixtures() -> Vec<(String, Fixture)> {
         (
             "least squares in a step 10 x 8",
             lstsq_stepping(10, 8, (true, false)),
+        ),
+        (
+            "least squares in a step 10 x 8 varying fed back",
+            lstsq_stepping(10, 8, (true, true)),
         ),
         ("where 10 x 8", where_by_components(10, 8)),
     ];
@@ -6641,13 +6650,16 @@ fn a_step_that_reads_its_matrix_through_an_operator_and_stores_into_it_reads_the
 }
 
 /// `X = select(s > 0, (T + Tᵀ) 0.5, A + B)` with `T = A B` over the inputs `A`, `B` of `n x n` and `s`, built at the fold
-/// threshold of 16 so that a matrix past it is written by element.
+/// threshold of 16; a product past the thread's limit of 64 elements is placed in `hd0`, as the plan places it.
 fn symmetric_select_store(n: i64) -> Fixture {
     let (c, sq) = (kinds(), [n, n]);
     let (a, b) = (square(c, "A", 0, n), square(c, "B", 1, n));
     let fields = "(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', 's'), ('quantity', None), ('wire_index', 2), ('sorted', False))";
     let s = shaped(c, "Leaf", "f64", &[], &[], fields);
-    let t = typed(c, "mm", &[a, b], "");
+    let mut t = typed(c, "mm", &[a, b], "");
+    if n * n > 64 {
+        t = held(c, t, "hd0", &sq);
+    }
     let (half, zero) = (
         make(c, "Const", "f64", &[], "(('literal', 0.5),)"),
         make(c, "Const", "f64", &[], "(('literal', 0.0),)"),
@@ -6657,31 +6669,58 @@ fn symmetric_select_store(n: i64) -> Fixture {
     let cond = typed(c, "gt", &[s, zero], "");
     let other = typed(c, "add", &[a, b], "");
     let value = shaped(c, "Select", "f64", &sq, &[cond, symmetric, other], "()");
-    let slots = vec![
+    let mut slots = vec![
         wide(Role::PlaneIn, "A", 0, &sq),
         wide(Role::PlaneIn, "B", 1, &sq),
         slot(Role::PlaneIn, "s", Dtype::F64, 2),
         wide(Role::Mutable, "X", 3, &sq),
     ];
+    if n * n > 64 {
+        slots.push(held_slot("hd0", 4, n * n));
+    }
     let mut f = fixture(c, vec![assign(c, "X", value, &sq)], "Float64", slots);
     f.unit.build.form.rolled_fold_min = 16;
     f
 }
 
-/// Oracle: the product and the select in plain arithmetic on integers, exact in `f64`. The item a library call fills is
-/// read where it lies by the loop that writes the store by element, never copied into a second item.
+/// Oracle: the product and the select in plain arithmetic on integers, exact in `f64`. A select over a value of the thread
+/// (at most 64 elements) is the library's one fused select; past the thread's limit the store is written by element and
+/// reads the item a library call fills where it lies, its transpose at the swapped index, never a copy of either.
 #[test]
-fn an_item_a_library_call_fills_is_read_in_place_by_an_elementwise_store_and_gives_the_values_of_each_sample(
+fn a_select_over_a_value_of_the_thread_is_one_fused_select_and_past_it_reads_the_product_in_place_and_gives_the_values_of_each_sample(
 ) {
     let samples = 2usize;
-    for n in [5usize, 8] {
+    for n in [5usize, 8, 9] {
         let f = symmetric_select_store(n as i64);
-        for (_, text) in written_by_writer(&f) {
-            assert_eq!(
-                lines_with(&text, " = hawk_la0;"),
-                Vec::<&str>::new(),
-                "n = {n}"
-            );
+        for (device, text) in written_by_writer(&f) {
+            let label = format!("n = {n}, device {device}");
+            if n * n <= 64 {
+                assert_eq!(
+                    lines_with(&text, "for (std::int32_t hawk_l"),
+                    Vec::<&str>::new(),
+                    "{label}"
+                );
+                // the whole value stored at once, its select over the product's item and its transpose kept as references
+                assert_eq!(lines_with(&text, "mut_X[i] = ").len(), 1, "{label}");
+                assert_eq!(
+                    lines_with(&text, &format!("const aether::Item<Real, {n}, {n}> ")),
+                    Vec::<&str>::new(),
+                    "{label}"
+                );
+            }
+            if n * n > 64 {
+                // the transpose read at the swapped index of the product's own slice
+                assert_eq!(
+                    lines_with(&text, &format!("hawk_lc * {n} + hawk_lr")).len(),
+                    1,
+                    "{label}"
+                );
+            }
+            let copies: Vec<&str> = text
+                .lines()
+                .filter(|line| line.contains("const aether::Item<") && line.contains(" = hawk_la0"))
+                .collect();
+            assert_eq!(copies, Vec::<&str>::new(), "{label}");
         }
         let a: Vec<f64> = (0..n * n * samples).map(|e| (e % 5) as f64 - 2.0).collect();
         let b: Vec<f64> = (0..n * n * samples).map(|e| (e % 3) as f64).collect();
@@ -6703,16 +6742,20 @@ fn an_item_a_library_call_fills_is_read_in_place_by_an_elementwise_store_and_giv
                 }
             }
         }
-        let planes = [
+        let mut planes = vec![
             ("A", false, a.clone()),
             ("B", false, b.clone()),
             ("s", false, selector.to_vec()),
             ("X", false, vec![0.0; n * n * samples]),
         ];
+        if n * n > 64 {
+            planes.push(("hd0", true, vec![0.0; n * n * samples]));
+        }
         let test = format!("symmetric_select_store_{n}");
+        let start = 2 * n * n * samples + samples;
         for got in both_writers_with(&test, &f, &planes, &["s"]) {
             assert_eq!(
-                got[2 * n * n * samples + samples..].to_vec(),
+                got[start..start + n * n * samples].to_vec(),
                 want,
                 "n = {n}"
             );
@@ -6728,5 +6771,20 @@ fn a_team_store_of_a_vector_keeps_its_loop_rolled_on_the_device_and_leaves_the_h
         assert_eq!(loops.len(), 1, "device {device}: {text}");
         let marks = text.matches("AETHER_NO_UNROLL()").count();
         assert_eq!(marks, usize::from(device), "device {device}: {text}");
+    }
+}
+
+/// A product in a step that reads the held matrix of `stepping` at the fold threshold of 16 takes the item a loop body made of
+/// its vector where it lies: the step's library call copies neither of its operands.
+#[test]
+fn a_product_in_a_step_reads_the_item_its_body_made_where_it_lies() {
+    let mut f = stepping(16, true);
+    f.unit.build.form.rolled_fold_min = 16;
+    for (device, text) in written_by_writer(&f) {
+        assert_eq!(
+            lines_with(&text, "const aether::Item<Real, 16> hawk_it"),
+            Vec::<&str>::new(),
+            "device {device}"
+        );
     }
 }

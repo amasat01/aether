@@ -64,6 +64,17 @@ pub fn op(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     if let Some(out) = whole_value(f, p, kind, &args)? {
         return Ok(out);
     }
+    if kind == OpKind::Transpose
+        && is_read_by_products(f, p)
+        && super::layout::is_held_proxy(f, &args[0])
+    {
+        // the plan's view of the held value, which each product reads through `product_operand`
+        f.need(Need::Rt);
+        return Ok(Out::Value(
+            format!("aether::rt::transposed({})", args[0]),
+            None,
+        ));
+    }
     let args = item_operands(f, p, kind, args)?;
     let ranks: Vec<usize> = f.opp(p).iter().map(|&q| f.node(q).rank()).collect();
     match scalar_text(f, p, kind, &args, &ranks)? {
@@ -102,11 +113,24 @@ fn item_operands(
     Ok(operands)
 }
 
-/// Whether the product at `p` reads a held value that only a library call takes whole: it is rolled whatever its size.
+/// Whether the product at `p` reads a held value that only a library call takes whole, itself or through its transpose: it is
+/// rolled whatever its size.
 fn reads_held_proxy(f: &Frame, p: usize) -> bool {
-    f.opp(p)
-        .iter()
-        .any(|&q| super::layout::is_held_proxy(f, f.text(q)))
+    f.opp(p).iter().any(|&q| {
+        let read = match f.node(q).kind {
+            Some(OpKind::Transpose) => f.opp(q)[0],
+            _ => q,
+        };
+        super::layout::is_held_proxy(f, f.text(read))
+    })
+}
+
+/// Whether every reader of the value at `p` is a product, which reads a transpose through its operand.
+fn is_read_by_products(f: &Frame, p: usize) -> bool {
+    !f.users(p).is_empty()
+        && f.users(p)
+            .iter()
+            .all(|&(u, _)| matches!(f.node(u).kind, Some(OpKind::Mv | OpKind::Mm)))
 }
 
 /// A product or a vector reduction past the fold threshold, spelled as its `aether::rt` twin; none
@@ -969,7 +993,9 @@ fn is_stored_into_team(f: &Frame, p: usize) -> bool {
 fn is_written_straight(f: &Frame, p: usize) -> Result<bool, Refusal> {
     let (planned, team) = match lives(f, p)? {
         Lives::Thread => (
-            is_wide_elementwise(f, p) && f.opp(p).iter().all(|&q| reads_by_element(f, q)),
+            by_element_in_the_thread(f, p)?
+                && is_wide_elementwise(f, p)
+                && f.opp(p).iter().all(|&q| reads_by_element(f, q)),
             false,
         ),
         Lives::Straight => (is_wide_elementwise(f, p), is_stored_into_team(f, p)),
@@ -977,6 +1003,14 @@ fn is_written_straight(f: &Frame, p: usize) -> Result<bool, Refusal> {
     };
     Ok(planned
         && (team || linalg::held_leaf(f, p)?.is_some() || linalg::direct_target(f, p)?.is_some()))
+}
+
+/// Whether a value the thread keeps is written by element at all: a vector, a matrix past the thread's limit (a loop body's
+/// own) or one the plan holds in a slice. A matrix of the thread stored whole into a plane is the library's one fused
+/// expression, which keeps its elements in registers.
+fn by_element_in_the_thread(f: &Frame, p: usize) -> Result<bool, Refusal> {
+    let n = f.node(p);
+    Ok(n.rank() < 2 || n.numel() > f.thread_elements_max || linalg::held_leaf(f, p)?.is_some())
 }
 
 /// Whether the elementwise value at `p` is computed inside the loop of the value it feeds: every reader is written by

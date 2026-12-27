@@ -301,17 +301,19 @@ fn refuse_unplanned(f: &Frame, p: usize) -> Result<(), Refusal> {
 }
 
 /// Whether an earlier declaration named `name` a materialised row or item (so a library can read it
-/// in place): a constant one, or the item a library call fills, which no later line writes again.
+/// in place): a constant item, a constant read of a plane's item, or the item a library call fills, which no later line
+/// writes again.
 fn declared_as_item(f: &Frame, name: &str) -> bool {
-    // the names a loop body gives its values are not recorded as items
     let found = f.buf.decls.iter().find(|d| {
         d.name.text == name
             && (d.name.kind == NameKind::FreshItem
                 || d.constant
-                    && d.name.kind != NameKind::BodyTemp
                     && d.value.as_ref().is_some_and(|value| {
-                        d.cty == "auto" && value.ends_with("[i].get()")
-                            || d.cty.starts_with("aether::Item<")
+                        d.cty.starts_with("aether::Item<")
+                            // a loop body's own read is not recorded as an item
+                            || d.name.kind != NameKind::BodyTemp
+                                && d.cty == "auto"
+                                && value.ends_with("[i].get()")
                     }))
     });
     found.is_some()
