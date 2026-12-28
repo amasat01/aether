@@ -264,6 +264,14 @@ impl Frame<'_> {
     pub fn wing(&self) -> WingView {
         self.wing
     }
+    /// The stage the unit's held values are planned and classed for.
+    pub fn held_stage(&self) -> raptor_door::decl::rw_held_stage {
+        crate::ir::analysis::held_stage(
+            self.wing.facts,
+            &self.unit.form,
+            self.unit.thread_box.as_ref(),
+        )
+    }
     /// The text a node's field holds, without quotes; empty when the field holds nothing.
     pub fn field_text(&self, h: u32, f: &str) -> Result<String, Refusal> {
         field_text(self.ctx(), h, f)

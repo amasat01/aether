@@ -2805,10 +2805,87 @@ fn a_sample_split_whose_step_reads_a_wide_mutable_plane_by_value_is_refused_nami
     }
 }
 
+/// The stage of a plain host unit, which the door's plan and class are asked for here.
+fn host_stage() -> raptor_door::decl::rw_held_stage {
+    use aether_writers::unit::wing::Wing;
+    aether_writers::ir::analysis::held_stage(
+        Host::FACTS,
+        &aether_contract::types::Form::Plain,
+        None,
+    )
+}
+
+/// The stage of a plain device unit, whose held planes are element-major.
+fn device_stage() -> raptor_door::decl::rw_held_stage {
+    use aether_writers::unit::wing::Wing;
+    aether_writers::ir::analysis::held_stage(
+        Device::FACTS,
+        &aether_contract::types::Form::Plain,
+        None,
+    )
+}
+
+/// Oracle: the layout is the wing's one-sample-per-thread fact on a thread stage only; a team stage and a box keep contiguous
+/// planes, a box states its axis, and a stage that runs once ranges over the run.
+#[test]
+fn a_stage_states_its_layout_from_the_wing_and_its_box_from_the_unit() {
+    use aether_contract::types::{Form, Grid, TeamStage, ThreadBox};
+    use aether_writers::ir::analysis::held_stage;
+    use aether_writers::unit::wing::Wing;
+    use raptor_door::decl::{
+        RW_HELD_CONTIGUOUS, RW_HELD_ELEMENT_MAJOR, RW_HELD_ONCE, RW_HELD_SAMPLE,
+    };
+    let team = Form::TeamStage(TeamStage {
+        grid: Grid::Chunks,
+        planes: vec![],
+        reads: vec![],
+        steps: vec![],
+        active: None,
+    });
+    let boxed = ThreadBox {
+        axis: Some(1),
+        t: 4,
+        stride: 8,
+    };
+    let stated = |facts, form: &Form, thread_box| {
+        let stage = held_stage(facts, form, thread_box);
+        (stage.unit, stage.layout, stage.box_axis)
+    };
+    let (device, host) = (Device::FACTS, Host::FACTS);
+    assert_eq!(
+        stated(device, &Form::Plain, None),
+        (RW_HELD_SAMPLE, RW_HELD_ELEMENT_MAJOR, -1)
+    );
+    assert_eq!(
+        stated(device, &Form::Once, None),
+        (RW_HELD_ONCE, RW_HELD_ELEMENT_MAJOR, -1)
+    );
+    assert_eq!(
+        stated(device, &team, None),
+        (RW_HELD_SAMPLE, RW_HELD_CONTIGUOUS, -1)
+    );
+    assert_eq!(
+        stated(device, &Form::Plain, Some(&boxed)),
+        (RW_HELD_SAMPLE, RW_HELD_CONTIGUOUS, 1)
+    );
+    assert_eq!(
+        stated(host, &Form::Plain, None),
+        (RW_HELD_SAMPLE, RW_HELD_CONTIGUOUS, -1)
+    );
+    assert_eq!(
+        stated(host, &Form::Once, None),
+        (RW_HELD_ONCE, RW_HELD_CONTIGUOUS, -1)
+    );
+}
+
 /// The sinks the held plan of the door makes of `sinks` (each held value placed in its plane by a `resident`), and the name
 /// and slice size of each plane it holds.
-fn door_plan(c: RxCtxPtr, sinks: &[u32]) -> (Vec<u32>, Vec<(String, usize)>) {
-    use raptor_door::decl::{rw_held_plan, rw_held_plane, RW_HELD_SAMPLE};
+fn door_plan(
+    c: RxCtxPtr,
+    sinks: &[u32],
+    stage: &raptor_door::decl::rw_held_stage,
+) -> (Vec<u32>, Vec<(String, usize)>) {
+    use raptor_door::decl::{rw_held_plan, rw_held_plane};
     let mut made = vec![u32::MAX; 64];
     let mut planes: Vec<rw_held_plane> = (0..16)
         .map(|_| rw_held_plane {
@@ -2825,7 +2902,7 @@ fn door_plan(c: RxCtxPtr, sinks: &[u32]) -> (Vec<u32>, Vec<(String, usize)>) {
             c.raw(),
             sinks.as_ptr(),
             sinks.len(),
-            RW_HELD_SAMPLE,
+            stage,
             c"".as_ptr(),
             made.as_mut_ptr(),
             made.len(),
@@ -2965,7 +3042,7 @@ fn run_door_plan(
     outputs: &[&str],
     inputs: ([Vec<f64>; 2], [Vec<f64>; 2], [i32; 2]),
 ) -> [Vec<Vec<f64>>; 2] {
-    let (made, planes) = door_plan(c, sinks);
+    let (made, planes) = door_plan(c, sinks, &host_stage());
     assert!(!planes.is_empty(), "the plan holds the products");
     let sq = [WIDE, WIDE];
     let mut slots = vec![
@@ -3564,7 +3641,7 @@ fn unchanged_input_slot(n: i64, by_sum: bool) -> Fixture {
         wide(Role::PlaneIn, "x0", 1, &line),
         wide(Role::Mutable, "X", 2, &line),
     ];
-    let (sinks, planes) = door_plan(c, &[assign(c, "X", value, &line)]);
+    let (sinks, planes) = door_plan(c, &[assign(c, "X", value, &line)], &host_stage());
     assert!(planes.is_empty(), "{planes:?}");
     fixture(c, sinks, "Float64", slots)
 }
@@ -3775,7 +3852,7 @@ fn where_by_components(rows: i64, columns: i64) -> Fixture {
     let halved = typed(c, "mul", &[half, j], "");
     let value = shaped(c, "Select", "f64", &shape, &[positive, j, halved], "()");
     // the plan the door makes holds the matrix of comparisons past the thread's limit, and nothing else
-    let (sinks, planes) = door_plan(c, &[assign(c, "M", value, &shape)]);
+    let (sinks, planes) = door_plan(c, &[assign(c, "M", value, &shape)], &host_stage());
     let mut slots = vec![
         wide(Role::PlaneIn, "J", 0, &shape),
         wide(Role::Mutable, "M", 1, &shape),
@@ -3938,7 +4015,11 @@ fn lstsq_unit(rows: i64, cols: i64, (varies, feedback): (bool, bool), written: b
     // the held plan of the door over the kernel's sinks and the single step's together, as the front end asks for it
     let kernel = vec![assign(c, "x", value, &line), finish(value)];
     let step = vec![assign(c, "x", single, &line), finish(single)];
-    let (made, planes) = door_plan(c, &[kernel.as_slice(), step.as_slice()].concat());
+    let (made, planes) = door_plan(
+        c,
+        &[kernel.as_slice(), step.as_slice()].concat(),
+        &host_stage(),
+    );
     let (kernel, step) = made.split_at(kernel.len());
     for (name, size) in &planes {
         slots.push(held_slot(name, slots.len() as i64, *size as i64));
@@ -4856,8 +4937,19 @@ fn every_held_fixture() -> Vec<(String, Fixture)> {
             "transpose of a team plane twice",
             scratch_transpose_of_a_team_plane_read_twice(),
         ),
+        (
+            "copy of a transposed left operand",
+            scratch_column_walked(Walked::Left),
+        ),
+        (
+            "copy of a right operand",
+            scratch_column_walked(Walked::Right),
+        ),
+        ("copy read both ways", scratch_column_walked(Walked::Both)),
+        ("plain left operand", scratch_column_walked(Walked::Plain)),
     ] {
         all.push((format!("scratch {name}"), unit.f));
+        all.push((format!("scratch {name} of the device plan"), unit.device));
     }
     all.push(("assembled".into(), held_assembled(8)));
     all.push(("small product".into(), held_small_product(3)));
@@ -5772,7 +5864,7 @@ fn read_of_stored(read: ReadOfStored, n: usize) -> Fixture {
             vec![assign(c, "x", value, &line), assign(c, "m", doubled, &line)]
         }
     };
-    let (made, planes) = door_plan(c, &sinks);
+    let (made, planes) = door_plan(c, &sinks, &host_stage());
     for (name, size) in &planes {
         slots.push(held_slot(name, slots.len() as i64, *size as i64));
     }
@@ -6650,7 +6742,11 @@ const FRONT_END_FOLD: i64 = 16;
 /// A unit of the scratch rows: the input vectors `a` and `b`, the input matrices `pk` and `pj`, and the mutable matrix `m`
 /// (slots 0 to 4), the outputs by name (slots after them, `m` being its own slot), and the planes the door's held plan makes.
 struct Scratch {
+    /// The unit of the host's plan.
     f: Fixture,
+    /// The unit of the device's plan, whose held planes are element-major, and the planes it makes.
+    device: Fixture,
+    device_planes: Vec<(String, usize)>,
     /// The sinks before the held plan, in which a value that the plan places answers HELD.
     before: Vec<u32>,
     /// The values the row names, by position.
@@ -6672,7 +6768,14 @@ fn door_class(c: RxCtxPtr, sinks: &[u32], node: u32) -> i32 {
     let mut found = -1;
     // SAFETY: the sinks and the node are live handles of the context and `found` is valid for one write.
     let status = unsafe {
-        raptor_door::decl::rw_held_class(c.raw(), sinks.as_ptr(), sinks.len(), node, &mut found)
+        raptor_door::decl::rw_held_class(
+            c.raw(),
+            sinks.as_ptr(),
+            sinks.len(),
+            &host_stage(),
+            node,
+            &mut found,
+        )
     };
     assert_eq!(status, 0, "{}", safe::last_error(c));
     found
@@ -6682,8 +6785,39 @@ fn door_class(c: RxCtxPtr, sinks: &[u32], node: u32) -> i32 {
 type Inputs = [u32; 6];
 
 /// The scratch unit whose sinks `build` makes from the inputs: each is a store `(name, value)` into the plane `name`, and the
-/// values the row names.
-fn scratch(build: impl FnOnce(RxCtxPtr, Inputs) -> (Vec<Store>, Vec<u32>)) -> Scratch {
+/// values the row names. Each writer's unit is built in a context of its own and planned for its own stage.
+fn scratch(build: impl Fn(RxCtxPtr, Inputs) -> (Vec<Store>, Vec<u32>)) -> Scratch {
+    let (host, device) = (
+        scratch_planned(&build, &host_stage()),
+        scratch_planned(&build, &device_stage()),
+    );
+    Scratch {
+        f: host.f,
+        device: device.f,
+        device_planes: device.planes,
+        before: host.before,
+        values: host.values,
+        outputs: host.outputs,
+        teams: host.teams,
+        planes: host.planes,
+    }
+}
+
+/// A scratch unit planned for one stage.
+struct Planned {
+    f: Fixture,
+    before: Vec<u32>,
+    values: Vec<u32>,
+    outputs: Vec<&'static str>,
+    teams: Vec<&'static str>,
+    planes: Vec<(String, usize)>,
+}
+
+/// The scratch unit of `build` in a new context, planned for `stage`.
+fn scratch_planned(
+    build: &impl Fn(RxCtxPtr, Inputs) -> (Vec<Store>, Vec<u32>),
+    stage: &raptor_door::decl::rw_held_stage,
+) -> Planned {
     let (c, n) = (kinds(), SCRATCH as i64);
     let (line, sq) = ([n], [n, n]);
     let inputs = [
@@ -6723,13 +6857,13 @@ fn scratch(build: impl FnOnce(RxCtxPtr, Inputs) -> (Vec<Store>, Vec<u32>)) -> Sc
             }
         }
     }
-    let (made, planes) = door_plan(c, &before);
+    let (made, planes) = door_plan(c, &before, stage);
     for (name, size) in &planes {
         slots.push(held_slot(name, slots.len() as i64, *size as i64));
     }
     let mut f = fixture(c, made, "Float64", slots);
     f.unit.build.form.rolled_fold_min = FRONT_END_FOLD;
-    Scratch {
+    Planned {
         f,
         before,
         values,
@@ -6769,7 +6903,11 @@ fn scratch_data() -> [Vec<f64>; 6] {
 }
 
 /// The planes of the host or device run of `s` over `data`, in slot order, and the offset of each output among the printed values.
-fn scratch_planes(s: &Scratch, data: &[Vec<f64>; 6]) -> Vec<(String, bool, Vec<f64>)> {
+fn scratch_planes(
+    s: &Scratch,
+    data: &[Vec<f64>; 6],
+    held: &[(String, usize)],
+) -> Vec<(String, bool, Vec<f64>)> {
     let size = SCRATCH * SCRATCH * 2;
     let mut planes: Vec<(String, bool, Vec<f64>)> = ["a", "b", "pk", "pj", "m", "tm0_k"]
         .into_iter()
@@ -6787,36 +6925,44 @@ fn scratch_planes(s: &Scratch, data: &[Vec<f64>; 6]) -> Vec<(String, bool, Vec<f
             .map(|name| (name.to_string(), false, vec![0.0; size])),
     );
     planes.extend(
-        s.planes
-            .iter()
+        held.iter()
             .map(|(name, size)| (name.clone(), true, vec![0.0; 2 * size])),
     );
     planes
+}
+
+/// The planes of a run as the drivers take them, their names borrowed.
+fn lent(planes: &[(String, bool, Vec<f64>)]) -> Vec<(&str, bool, Vec<f64>)> {
+    planes
+        .iter()
+        .map(|(name, lookup, values)| (name.as_str(), *lookup, values.clone()))
+        .collect()
 }
 
 /// The matrices each output holds after the run of the host text and of the device text of `s` over `data`, each a row-major
 /// matrix per sample in the plane's own order (entry `k` of sample `x` at `k * 2 + x`), as `[host, device]`; `m` is printed
 /// too, after the others.
 fn scratch_run(test: &str, s: &Scratch, data: &[Vec<f64>; 6]) -> [Vec<(String, Vec<f64>)>; 2] {
-    let planes = scratch_planes(s, data);
-    let borrowed: Vec<(&str, bool, Vec<f64>)> = planes
-        .iter()
-        .map(|(name, lookup, values)| (name.as_str(), *lookup, values.clone()))
-        .collect();
-    let host = run(test, &s.f, &plane_driver(&borrowed, 2));
-    let device = render_with::<Device>(s.f.ctx, s.f.walk, s.f.device_json().as_bytes())
-        .unwrap_or_else(|why| panic!("device: {}", why.reason));
+    let host_planes = scratch_planes(s, data, &s.planes);
+    let device_planes = scratch_planes(s, data, &s.device_planes);
+    let host = run(test, &s.f, &plane_driver(&lent(&host_planes), 2));
+    let device = render_with::<Device>(
+        s.device.ctx,
+        s.device.walk,
+        s.device.device_json().as_bytes(),
+    )
+    .unwrap_or_else(|why| panic!("device: {}", why.reason));
     let text = format!("{DEVICE_ON_THE_HOST}{}", device.text);
     let device = build_and_run(
         &format!("{test}_device"),
         &text,
-        &device_driver_with(&borrowed, (&[], &s.teams), 2, (0, 2)),
+        &device_driver_with(&lent(&device_planes), (&[], &s.teams), 2, (0, 2)),
         &[],
     );
-    [host, device].map(|printed| {
+    [(host, &host_planes), (device, &device_planes)].map(|(printed, planes)| {
         let mut at = 0;
         let mut found = vec![];
-        for (name, _, values) in &planes {
+        for (name, _, values) in planes {
             if name == "m" || s.outputs.contains(&name.as_str()) || s.teams.contains(&name.as_str())
             {
                 found.push((name.clone(), printed[at..at + values.len()].to_vec()));
@@ -6825,6 +6971,26 @@ fn scratch_run(test: &str, s: &Scratch, data: &[Vec<f64>; 6]) -> [Vec<(String, V
         }
         found
     })
+}
+
+/// The host's text of the scratch unit of the host's plan and the device's of the device's plan, each with whether it is the
+/// device's.
+fn scratch_texts(s: &Scratch) -> Vec<(bool, String)> {
+    let host = render_with::<Host>(s.f.ctx, s.f.walk, s.f.unit.to_json().as_bytes());
+    let device = render_with::<Device>(
+        s.device.ctx,
+        s.device.walk,
+        s.device.device_json().as_bytes(),
+    );
+    [(false, host), (true, device)]
+        .into_iter()
+        .map(|(device, text)| {
+            (
+                device,
+                text.unwrap_or_else(|why| panic!("{}", why.reason)).text,
+            )
+        })
+        .collect()
 }
 
 /// The matrix the run printed for the plane `name`.
@@ -6854,7 +7020,7 @@ fn at_matrix(m: &[f64], r: usize, c: usize, s: usize) -> f64 {
 /// elements, each rolled and finding no element by dividing.
 fn assert_no_plane_and_loops(s: &Scratch, loops: usize) {
     let end = format!("hawk_lc < {SCRATCH}");
-    for (device, text) in written_by_writer(&s.f) {
+    for (device, text) in scratch_texts(s) {
         assert!(!text.contains("hawk_hd"), "device {device}: {text}");
         let found = lines_with(&text, &end);
         assert_eq!(found.len(), loops, "device {device}: {text}");
@@ -7039,7 +7205,7 @@ fn a_product_reads_the_transpose_of_its_operand_as_a_view_and_no_plane_holds_the
     );
     // the product is held and copied, the transpose is neither
     assert_eq!(s.planes.len(), 1, "{:?}", s.planes);
-    for (device, text) in written_by_writer(&s.f) {
+    for (device, text) in scratch_texts(&s) {
         assert!(
             text.contains("aether::rt::transposed("),
             "device {device}: {text}"
@@ -7427,7 +7593,7 @@ fn a_select_over_a_value_of_the_thread_is_one_fused_select_and_past_it_reads_the
 #[test]
 fn a_team_store_of_a_vector_keeps_its_loop_rolled_on_the_device_and_leaves_the_host_loop_alone() {
     let s = scratch(|_, [a, ..]| (vec![Store::Team("tm0_v", a)], vec![a]));
-    for (device, text) in written_by_writer(&s.f) {
+    for (device, text) in scratch_texts(&s) {
         let loops = lines_with(
             &text,
             &format!("hawk_lk < {SCRATCH}; ++hawk_lk) wout_tm0_v"),
@@ -7545,7 +7711,7 @@ fn cholesky_derivative(n: i64, reverse: bool) -> Fixture {
         wide(Role::PlaneIn, "G", 1, &sq),
         wide(Role::Mutable, "X", 2, &sq),
     ];
-    let (made, planes) = door_plan(c, &[assign(c, "X", value, &sq)]);
+    let (made, planes) = door_plan(c, &[assign(c, "X", value, &sq)], &host_stage());
     for (name, size) in &planes {
         slots.push(held_slot(name, slots.len() as i64, *size as i64));
     }
@@ -7578,7 +7744,7 @@ fn varying_factor_stepping(kind: Factor, n: i64) -> Fixture {
         wide(Role::PlaneIn, "A", 0, &sq),
         wide(Role::Mutable, "x", 1, &line),
     ];
-    let (made, planes) = door_plan(c, &[assign(c, "x", value, &line)]);
+    let (made, planes) = door_plan(c, &[assign(c, "x", value, &line)], &host_stage());
     for (name, size) in &planes {
         slots.push(held_slot(name, slots.len() as i64, *size as i64));
     }
@@ -7624,6 +7790,122 @@ fn scratch_transpose_of_a_team_plane_read_twice() -> Scratch {
             vec![swapped],
         )
     })
+}
+
+/// How the products of a column-walk row read the team plane `tm0_k` as `t`; `b = pj + pj` is held in an element-major plane
+/// of its own, so the products' other operand needs no copy.
+#[derive(Clone, Copy, PartialEq)]
+enum Walked {
+    /// `y1 = tT b`: the transposed left operand, walked down its columns.
+    Left,
+    /// `y1 = b t`: the plain right operand, walked down its columns.
+    Right,
+    /// `y1 = tT b` and `y2 = b t`: one value walked down its columns by two products.
+    Both,
+    /// `y1 = t b`: the plain left operand, walked along its rows.
+    Plain,
+}
+
+/// The scratch unit whose products read the team plane `tm0_k` as `walked` says.
+fn scratch_column_walked(walked: Walked) -> Scratch {
+    scratch(|c, [_, _, _, j, _, t]| {
+        let b = typed(c, "add", &[j, j], "");
+        let left = |c| {
+            let swapped = typed(c, "transpose", &[t], "");
+            typed(c, "mm", &[swapped, b], "")
+        };
+        let stores = match walked {
+            Walked::Left => vec![Store::Plane("y1", left(c))],
+            Walked::Right => vec![Store::Plane("y1", typed(c, "mm", &[b, t], ""))],
+            Walked::Both => vec![
+                Store::Plane("y1", left(c)),
+                Store::Plane("y2", typed(c, "mm", &[b, t], "")),
+            ],
+            Walked::Plain => vec![Store::Plane("y1", typed(c, "mm", &[t, b], ""))],
+        };
+        (stores, vec![t])
+    })
+}
+
+/// The lines of a device text that fill a held plane, element-major, from the team plane's item `hawk_la<k>`.
+fn copy_fills(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|line| line.contains("(hawk_lk, i.global()) = hawk_la"))
+        .collect()
+}
+
+/// Oracle: on the device a team plane, which lies sample-major, is copied ONCE into an element-major held plane for the products
+/// that walk it down its columns (a transposed left operand, a plain right operand, both at once), filled by one element loop,
+/// and the products read the copy; a plain left operand is read where it lies; the host's plan has no copy and its text no
+/// fill. Values of each sample on both writers.
+#[test]
+fn a_team_plane_a_product_walks_down_its_columns_is_read_from_one_element_major_copy_on_the_device()
+{
+    let data = scratch_data();
+    let n = SCRATCH;
+    let team = |r: usize, c: usize, x: usize| data[5][x * n * n + r * n + c];
+    let b = |r, c, x| 2.0 * at_matrix(&data[3], r, c, x);
+    let swapped = |r, c, x| team(c, r, x);
+    let product = |a: &dyn Fn(usize, usize, usize) -> f64,
+                   b: &dyn Fn(usize, usize, usize) -> f64| {
+        matrix_plane(|r, c, x| (0..n).map(|i| a(r, i, x) * b(i, c, x)).sum())
+    };
+    for (walked, test) in [
+        (Walked::Left, "copy_left"),
+        (Walked::Right, "copy_right"),
+        (Walked::Both, "copy_both"),
+        (Walked::Plain, "copy_plain"),
+    ] {
+        let s = scratch_column_walked(walked);
+        let copies = usize::from(walked != Walked::Plain);
+        assert_eq!(
+            s.device_planes.len(),
+            s.planes.len() + copies,
+            "{test}: {:?} {:?}",
+            s.planes,
+            s.device_planes
+        );
+        for (device, text) in scratch_texts(&s) {
+            let fills = copy_fills(&text);
+            assert_eq!(
+                fills.len(),
+                usize::from(device) * copies,
+                "{test} device {device}: {text}"
+            );
+            if fills.is_empty() {
+                continue;
+            }
+            // the copy's plane `lut_hd<k>` is read by its item `hawk_hd<k>_<position>`
+            let plane = &fills[0][fills[0].find("lut_hd").unwrap()..];
+            let copy = plane[..plane.find('(').unwrap()].replace("lut_", "hawk_");
+            let products: Vec<&str> = text
+                .lines()
+                .filter(|line| line.contains("matMat("))
+                .collect();
+            assert_eq!(
+                products.len(),
+                1 + usize::from(walked == Walked::Both),
+                "{test}: {text}"
+            );
+            for line in products {
+                assert!(
+                    line.contains(&format!("{copy}_")),
+                    "{test}: the product reads the copy: {line}\n{text}"
+                );
+            }
+        }
+        let want = match walked {
+            Walked::Left | Walked::Both => product(&swapped, &b),
+            Walked::Right => product(&b, &team),
+            Walked::Plain => product(&team, &b),
+        };
+        for got in scratch_run(test, &s, &data) {
+            assert_eq!(printed_matrix(&got, "y1"), want, "{test}");
+            if walked == Walked::Both {
+                assert_eq!(printed_matrix(&got, "y2"), product(&b, &team), "{test}");
+            }
+        }
+    }
 }
 
 /// Both stores of a transpose read twice, from the matrices `x` and `y` of each sample as `(r, c, s)`.

@@ -976,7 +976,7 @@ pub(super) fn lives(f: &Frame, p: usize) -> Result<Lives, Refusal> {
     if let Some(&found) = f.lives.borrow().get(&n.h) {
         return Ok(found);
     }
-    let found = held_class(f.ctx(), f.sinks(), n.h)?;
+    let found = held_class(f.ctx(), f.sinks(), &f.held_stage(), n.h)?;
     f.lives.borrow_mut().insert(n.h, found);
     Ok(found)
 }
@@ -1331,6 +1331,19 @@ pub(super) fn operand_element(f: &mut Frame, q: usize, at: &Index) -> Result<Str
 /// or an elementwise loop already wrote; any other value is copied into the slice by element.
 fn held(f: &mut Frame, p: usize, leaf: usize) -> Result<Out, Refusal> {
     let value = f.opp(p)[0];
+    // a value read where it lies, copied for the products that walk it down its columns: its one element loop fills the copy
+    if f.node(value).rank() == 2 && lives(f, value)? == Lives::Memory {
+        let shape = f.node(value).ty.shape.clone();
+        let slice = super::layout::held_bind(f, p, leaf)?;
+        let target = slice.clone();
+        emit_element_loop(f, &shape, true, |f, at| {
+            let slot = super::team::element(f, &target, &shape, super::team::Held::Item, at);
+            let element = operand_element(f, value, at)?;
+            Ok(format!("{slot} = {element};"))
+        })?;
+        f.set_text(p, slice);
+        return Ok(Out::Bound);
+    }
     let text = f.text(value).clone();
     if linalg::is_fresh(f, &text) && linalg::held_leaf(f, value)? == Some(leaf) {
         f.set_text(p, text);

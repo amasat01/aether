@@ -28,9 +28,9 @@ pub(crate) struct HeldSlice {
 /// count. A persistent entry claims samples and a tile runs several, each binding its own `i`.
 const UNIT_INDEX: &str = "i.global()";
 
-/// Whether the frame's writer keeps held planes element-major.
+/// Whether the frame keeps held planes element-major: the layout its stage states to the held plan.
 fn element_major(f: &Frame) -> bool {
-    f.wing().facts.sample_per_thread
+    f.held_stage().layout == raptor_door::decl::RW_HELD_ELEMENT_MAJOR
 }
 
 /// Declares the value at `p` as the sample's own value in the held plane at `leaf`, written and read where it lies

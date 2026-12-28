@@ -4,7 +4,10 @@
 //! context.
 use crate::ir::refused;
 use aether_contract::refuse::{fault, nib, Refusal, RefusalKind};
-use raptor_door::decl::rx_ctx;
+use aether_contract::types::{Form, ThreadBox};
+use aether_contract::wing::WingFacts;
+use raptor_door::decl::{rw_held_stage, rx_ctx};
+use raptor_door::decl::{RW_HELD_CONTIGUOUS, RW_HELD_ELEMENT_MAJOR, RW_HELD_ONCE, RW_HELD_SAMPLE};
 use raptor_door::decl::{RX_OK, RX_TRUNC};
 use raptor_door::safe::{self, RxCtxPtr};
 use std::ffi::{c_char, c_int, CString};
@@ -134,6 +137,7 @@ extern "C" {
         ctx: *mut rx_ctx,
         sinks: *const u32,
         nsinks: usize,
+        stage: *const rw_held_stage,
         node: u32,
         class: *mut i32,
     ) -> c_int;
@@ -411,14 +415,48 @@ pub enum Lives {
     Factor,
 }
 
-/// The class the held plan gives `node` under `sinks`.
+/// The stage a unit's held values are planned and classed for, the one record both door calls take: a stage that runs once
+/// ranges over the run, every other over the samples; its held planes are element-major exactly when the wing runs one sample
+/// per thread and the unit is neither a team stage nor a box, whose axis the record states (-1: no box).
+pub fn held_stage(facts: &WingFacts, form: &Form, thread_box: Option<&ThreadBox>) -> rw_held_stage {
+    let thread_form = !matches!(form, Form::TeamStage(_)) && thread_box.is_none();
+    rw_held_stage {
+        unit: if matches!(form, Form::Once) {
+            RW_HELD_ONCE
+        } else {
+            RW_HELD_SAMPLE
+        },
+        layout: if facts.sample_per_thread && thread_form {
+            RW_HELD_ELEMENT_MAJOR
+        } else {
+            RW_HELD_CONTIGUOUS
+        },
+        box_axis: thread_box.and_then(|b| b.axis).unwrap_or(-1),
+    }
+}
+
+/// The class the held plan gives `node` under `sinks`, planned for `stage`.
 ///
 /// # Errors
 /// The wings' refusal, or a class this build does not know.
-pub fn held_class(ctx: RxCtxPtr, sinks: &[u32], node: u32) -> Result<Lives, Refusal> {
+pub fn held_class(
+    ctx: RxCtxPtr,
+    sinks: &[u32],
+    stage: &rw_held_stage,
+    node: u32,
+) -> Result<Lives, Refusal> {
     let mut class = -1;
-    // SAFETY: the context is live, `sinks` is valid for its length and `class` for one write.
-    let status = unsafe { rw_held_class(ctx.raw(), sinks.as_ptr(), sinks.len(), node, &mut class) };
+    // SAFETY: the context is live, `sinks` is valid for its length, `stage` for one read and `class` for one write.
+    let status = unsafe {
+        rw_held_class(
+            ctx.raw(),
+            sinks.as_ptr(),
+            sinks.len(),
+            stage,
+            node,
+            &mut class,
+        )
+    };
     if status != RX_OK {
         return Err(refusal(ctx, "held_class", status));
     }
