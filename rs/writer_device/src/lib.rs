@@ -46,6 +46,7 @@ impl Wing for Device {
         flat_loop_elements: 64,
         unit_image: true,
         unit_includes: Cow::Borrowed(aether_writers::unit::text::UNIT_INCLUDES),
+        stack_value_bytes: 0,
     };
 }
 

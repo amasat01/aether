@@ -11,6 +11,7 @@ use crate::lane_text::{
     host_mask_helpers, COPY_IN_NO_UNROLL, INDEPENDENT_ITERATIONS, INTERCHANGE_HELPERS,
     TRIP_ITERATIONS,
 };
+use crate::scratch;
 use aether_contract::refuse::{nib, Refusal};
 use aether_contract::types::{Caches, Unit};
 use aether_writers::body::Ty;
@@ -128,7 +129,6 @@ fn chunk_vectors(op_count: usize) -> usize {
 /// the exit-bound carry when known.
 fn compact_live(split: &SampleSplit) -> Vec<String> {
     let mut lines: Vec<String> = [
-        "    alignas(64) aether::offset_t hawk_perm[hawk_tile];",
         "    aether::offset_t hawk_nlive = 0;",
         "    for (aether::offset_t hawk_t = 0; hawk_t < hawk_tn; ++hawk_t)",
         "        if (hawk_on[hawk_t] != 0.0) hawk_perm[hawk_nlive++] = hawk_t;",
@@ -138,6 +138,13 @@ fn compact_live(split: &SampleSplit) -> Vec<String> {
     .iter()
     .map(|l| l.to_string())
     .collect();
+    lines.insert(
+        0,
+        format!(
+            "    {}",
+            scratch::array("aether::offset_t", "hawk_perm", "hawk_tile", false)
+        ),
+    );
     if let Some((carry, descending)) = split.exit_order {
         lines.extend([
             "#if defined(__aarch64__)".to_string(),
@@ -221,21 +228,29 @@ fn tile_header(
     ];
     for k in 0..guards.len() {
         lines.push(format!(
-            "    alignas(64) HAWK_LANE_T hawk_tg{k}[hawk_tile];"
+            "    {}",
+            scratch::array("HAWK_LANE_T", &format!("hawk_tg{k}"), "hawk_tile", false)
         ))
     }
-    lines.push("    alignas(64) HAWK_LANE_T hawk_on[hawk_tile] = {};".into());
+    lines.push(format!(
+        "    {}",
+        scratch::array("HAWK_LANE_T", "hawk_on", "hawk_tile", true)
+    ));
     if split.count.is_some() {
         lines.push(format!(
-            "    alignas(64) {} hawk_cnt[hawk_tile] = {{}};",
-            split.index_type
+            "    {}",
+            scratch::array(&split.index_type, "hawk_cnt", "hawk_tile", true)
         ))
     }
     for (arr, _, ty) in rows {
         lines.push(format!(
-            "    alignas(64) {} {arr}[{} * hawk_tile] = {{}};",
-            lane_elem(ty)?,
-            width(ty)
+            "    {}",
+            scratch::array(
+                &lane_elem(ty)?,
+                arr,
+                &format!("{} * hawk_tile", width(ty)),
+                true
+            )
         ))
     }
     lines.extend(TILE_LOOP_HEAD.iter().map(|l| l.to_string()));
@@ -270,7 +285,10 @@ fn lane_puts(split: &SampleSplit, rows: &[Row]) -> Result<Vec<String>, Declines>
         let value = if ty.shape.is_empty() {
             format!("static_cast<{lt}>({init})")
         } else {
-            format!("{lt}({init})")
+            // an item is built in a slot of the thread's scratch
+            let held = format!("hawk_pv_{arr}");
+            puts.extend(scratch::item(&lt, &held, init));
+            held
         };
         puts.push(format!(
             "hawk_abi::lane_put<hawk_tile>({arr}, hawk_t, {value});"
@@ -279,8 +297,10 @@ fn lane_puts(split: &SampleSplit, rows: &[Row]) -> Result<Vec<String>, Declines>
     for (arr, name, ty) in rows.iter().skip(ncar) {
         let lt = lane_type(ty)?;
         if !ty.shape.is_empty() {
+            let held = format!("hawk_pv_{arr}");
+            puts.extend(scratch::item(&lt, &held, name));
             puts.push(format!(
-                "hawk_abi::lane_put<hawk_tile>({arr}, hawk_t, {lt}({name}));"
+                "hawk_abi::lane_put<hawk_tile>({arr}, hawk_t, {held});"
             ));
         } else {
             let same = format!("std::is_same_v<std::remove_cv_t<decltype({name})>, {lt}>");
@@ -339,9 +359,11 @@ fn sample_tails(split: &SampleSplit, rows: &[Row], on_k: usize) -> Result<Vec<St
     }
     for (arr, name, ty) in rows.iter().take(ncar) {
         let lt = lane_type(ty)?;
-        lines.push(format!(
-            "{pad}const {lt} {name} = hawk_abi::lane_get<{lt}, hawk_tile>({arr}, hawk_t);"
-        ));
+        let load = format!("hawk_abi::lane_get<{lt}, hawk_tile>({arr}, hawk_t)");
+        match scratch::item(&lt, name, &load) {
+            Some(slot) => lines.push(format!("{pad}{slot}")),
+            None => lines.push(format!("{pad}const {lt} {name} = {load};")),
+        }
     }
     if !split.post.is_empty() {
         lines.push(split.post.text())
@@ -433,9 +455,11 @@ fn chunk_lines<'a>(
     let mut trip_loads = vec![];
     for ChunkRow { mine, ty, name, .. } in &mine_rows {
         let lt = lane_type(ty)?;
-        trip_loads.push(format!(
-            "        const {lt} {name} = hawk_abi::lane_get<{lt}, hawk_w>({mine}, hawk_l);"
-        ));
+        let load = format!("hawk_abi::lane_get<{lt}, hawk_w>({mine}, hawk_l)");
+        trip_loads.push(match scratch::item(&lt, name, &load) {
+            Some(slot) => format!("        {slot}"),
+            None => format!("        const {lt} {name} = {load};"),
+        });
     }
     let lane_count = match &split.count {
         Some(_) => "hawk_cnt[hawk_t]".to_string(),
@@ -507,22 +531,25 @@ fn chunk_open(
     ]);
     for ChunkRow { mine, ty, .. } in mine_rows {
         lines.push(format!(
-            "    alignas(64) {} {mine}[{} * hawk_w];",
-            lane_elem(ty)?,
-            width(ty)
+            "    {}",
+            scratch::array(
+                &lane_elem(ty)?,
+                mine,
+                &format!("{} * hawk_w", width(ty)),
+                false
+            )
         ))
     }
+    let position = aether_writers::spell::position_type();
+    for (ty, name) in [
+        ("HAWK_LANE_T", "hawk_ron"),
+        (position.as_str(), "hawk_rcnt"),
+        ("aether::offset_t", "hawk_rt"),
+        (position.as_str(), "hawk_rk0"),
+    ] {
+        lines.push(format!("    {}", scratch::array(ty, name, "hawk_w", false)));
+    }
     lines.extend([
-        "    alignas(64) HAWK_LANE_T hawk_ron[hawk_w];".to_string(),
-        format!(
-            "    alignas(64) {} hawk_rcnt[hawk_w];",
-            aether_writers::spell::position_type()
-        ),
-        "    alignas(64) aether::offset_t hawk_rt[hawk_w];".into(),
-        format!(
-            "    alignas(64) {} hawk_rk0[hawk_w];",
-            aether_writers::spell::position_type()
-        ),
         INDEPENDENT_ITERATIONS.to_string(),
         COPY_IN_NO_UNROLL.to_string(),
         "    for (aether::offset_t hawk_l = 0; hawk_l < hawk_w; ++hawk_l) {".into(),
@@ -703,56 +730,6 @@ pub struct SplitRequest<'a> {
     pub count: &'a str,
     /// The bytes of one real.
     pub real_bytes: i64,
-    /// The stack arrays the body outside the split's text declares (frame arrays, factor structs, a group's scratch).
-    pub others: &'a [(String, usize)],
-    /// The bytes the split's arrays must shed from what the tile rule chose, because the whole function was found over the build's
-    /// stack at that tile (zero when it was not tried).
-    pub shed: i64,
-}
-
-/// Lowers the tile, after the tile rule, until every stack array the split spells and the body declares fits the bytes the build
-/// allows one host body: in steps of `GUARD_BLOCK` down to one block, then in whole chunks (`chunk` samples, the one thing the text
-/// needs of a tile: it holds whole chunks) down to one chunk. The arrays are counted as the text states them (`stack::arrays`): a
-/// fixed part and a part per sample of the tile, found from the text at two tiles. A split that does not fit at one chunk keeps it;
-/// the refusal by name is the render's, over the whole function.
-fn lowered_tile(
-    unit: &Unit,
-    rule: &mut TileRule,
-    (chunk, others, shed): (i64, &[(String, usize)], i64),
-    text_at: &dyn Fn(i64) -> Result<String, Refusal>,
-    real_bytes: i64,
-) -> Result<(), Refusal> {
-    let Some(limit) = unit.build.form.host_stack_bytes.filter(|bytes| *bytes > 0) else {
-        return Ok(());
-    };
-    let sym = crate::stack::Symbols::of(unit.machine.vector_isa.as_deref(), real_bytes);
-    let bytes = |tile: i64| -> Result<i64, Refusal> {
-        let mut found = crate::stack::arrays(&text_at(tile)?, &sym);
-        for (name, size) in others {
-            if !found.iter().any(|a| &a.0 == name) {
-                found.push((name.clone(), *size as i64));
-            }
-        }
-        Ok(found.iter().map(|a| a.1).sum())
-    };
-    let at_rule = bytes(rule.tile)?;
-    let limit = limit.min(at_rule - shed);
-    if at_rule <= limit {
-        return Ok(());
-    }
-    let floor = chunk.max(1).min(rule.tile);
-    let (low, high) = (GUARD_BLOCK, 2 * GUARD_BLOCK);
-    let (at_low, at_high) = (bytes(low)?, bytes(high)?);
-    let per_sample = ((at_high - at_low) / (high - low)).max(1);
-    let fixed = at_low - per_sample * low;
-    let fits = (limit - fixed).max(0) / per_sample;
-    let step = if fits >= GUARD_BLOCK {
-        GUARD_BLOCK
-    } else {
-        floor
-    };
-    rule.tile = (fits - fits % step).max(floor).min(rule.tile);
-    Ok(())
 }
 
 /// The sample split of a finishing kernel as a unit's pieces, or `None` when the body is not of
@@ -770,8 +747,6 @@ pub fn split_unit(
         finish,
         count,
         real_bytes,
-        others,
-        shed,
     } = *request;
     let Some((split, needs)) = aether_writers::lanes::sample_split(
         ctx,
@@ -788,22 +763,13 @@ pub fn split_unit(
         .lanes
         .tile
         .ok_or_else(|| nib("a spec without the tile bounds"))?;
-    let mut rule = tile_rule(
+    let rule = tile_rule(
         lane_bytes(&split, guards.len(), real_bytes),
         split.op_count,
         split.stop,
         unit.machine.caches.as_ref(),
         bounds,
     );
-    // the text holds whole chunks of a tile: `kHostChunk` lanes of `kHostChunkVectors` vectors of the target, times the step's own
-    let chunk = crate::stack::Symbols::of(unit.machine.vector_isa.as_deref(), real_bytes)
-        .chunk_base
-        * chunk_vectors(split.op_count) as i64;
-    let spelled = |tile: i64| {
-        interchange_text(&split, guards, finish, tile)
-            .map_err(|_| nib("a lane row of an unspelled type"))
-    };
-    lowered_tile(unit, &mut rule, (chunk, others, shed), &spelled, real_bytes)?;
     let text = interchange_text(&split, guards, finish, rule.tile)
         .map_err(|_| nib("a lane row of an unspelled type"))?;
     let masks = host_mask_helpers(Some(count)).replacen(
@@ -862,8 +828,8 @@ mod tests {
         chunk_trip(&split, &[], &cl, "            ", &mut lines);
         let text = lines.join("\n");
         for line in [
-            "alignas(64) std::int64_t hawk_rcnt[hawk_w];",
-            "alignas(64) std::int64_t hawk_rk0[hawk_w];",
+            "#pragma hawk_slot array|none|std::int64_t|hawk_rcnt|hawk_w|",
+            "#pragma hawk_slot array|none|std::int64_t|hawk_rk0|hawk_w|",
             "for (std::int64_t hawk_trip = 0;; ++hawk_trip) {",
             "const std::int32_t k = static_cast<std::int32_t>(hawk_trip - hawk_rk0[hawk_l]);",
         ] {

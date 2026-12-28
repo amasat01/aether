@@ -14,8 +14,8 @@ pub mod group;
 pub mod interchange;
 pub mod lane_text;
 pub mod render;
+pub mod scratch;
 pub mod split;
-pub mod stack;
 pub mod text;
 
 use aether_contract::refuse::Refusal;
@@ -42,6 +42,7 @@ impl Wing for Host {
         flat_loop_elements: 0,
         unit_image: false,
         unit_includes: Cow::Borrowed(aether_writers::unit::text::UNIT_INCLUDES),
+        stack_value_bytes: 256,
     };
 }
 

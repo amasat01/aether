@@ -16,7 +16,6 @@ use aether_contract::refuse::Refusal;
 use aether_contract::types::Unit;
 use aether_writers::body::frame::needs::{Needs, Rendered};
 use aether_writers::body::{render_phase_with_needs, PhaseForm};
-use aether_writers::spell::group::element_bytes;
 use aether_writers::spell::group::{
     group_calls, group_function_open, key_runs_declarations, lane_pointer_declarations,
     scratch_declare, scratch_slice, work_declare, work_slice,
@@ -138,7 +137,6 @@ pub fn group_body(ctx: RxCtxPtr, walk: u32, unit: &Unit, group: u32) -> Result<R
         Lanes::Axes(_) | Lanes::Key(_) => "hawk_g".to_string(),
     };
     let (mut scratch, mut slices) = (vec![], vec![]);
-    let mut stack: Vec<(String, usize)> = vec![];
     for combine in &plan.combines {
         if combine.planed {
             slices.push(work_slice(
@@ -148,10 +146,6 @@ pub fn group_body(ctx: RxCtxPtr, walk: u32, unit: &Unit, group: u32) -> Result<R
             )?);
         } else {
             scratch.push(work_declare(combine.node, &combine.dtype, combine.bound)?);
-            stack.push((
-                format!("work array of node {}", combine.node),
-                element_bytes(&combine.dtype) * combine.bound.max(0) as usize,
-            ));
         }
     }
     for plane in &plan.scratch {
@@ -169,12 +163,6 @@ pub fn group_body(ctx: RxCtxPtr, walk: u32, unit: &Unit, group: u32) -> Result<R
                 &plane.shape,
                 plane.bound,
             )?);
-            stack.push((
-                format!("scratch {}", plane.name),
-                element_bytes(&plane.dtype)
-                    * plane.shape.iter().product::<usize>()
-                    * plane.bound.max(0) as usize,
-            ));
         }
     }
     let lane = lane_expression(&plan.lanes);
@@ -193,7 +181,6 @@ pub fn group_body(ctx: RxCtxPtr, walk: u32, unit: &Unit, group: u32) -> Result<R
         combines: &plan.combines,
     };
     let mut needs = Needs::default();
-    needs.stack_arrays.extend(stack);
     let mut per_group: Vec<String> = vec![];
     for (run_index, run) in plan.runs.iter().enumerate() {
         per_group.push(chunk_text(
@@ -243,7 +230,6 @@ pub fn group_body(ctx: RxCtxPtr, walk: u32, unit: &Unit, group: u32) -> Result<R
                         .iter()
                         .map(|line| format!("{GROUP_INDENT}{line}")),
                 );
-                needs.stack_arrays.push((array.name.clone(), array.bytes));
             }
             text.extend(per_group);
             text.push("    }".to_string());

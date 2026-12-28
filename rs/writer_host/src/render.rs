@@ -97,7 +97,13 @@ fn contiguous_loop(guards: &[String], finish: Option<&FinishLanes>) -> String {
     let mut l: Vec<String> = vec!["#if HAWK_HOST_LANE_GUARDS".into()];
     for k in 0..guards.len() {
         l.push(format!(
-            "    alignas(64) HAWK_LANE_T hawk_lanes{k}[hawk_abi::kHostLaneBlock];"
+            "    {}",
+            crate::scratch::array(
+                "HAWK_LANE_T",
+                &format!("hawk_lanes{k}"),
+                "hawk_abi::kHostLaneBlock",
+                false
+            )
         ))
     }
     l.push("    for (aether::offset_t hawk_blo = hawk_lo; hawk_blo < hawk_hi;".into());
@@ -376,7 +382,7 @@ fn extra_prelude(
     } else {
         String::new()
     };
-    if let Some(split) = &interchange.split {
+    let rest = if let Some(split) = &interchange.split {
         format!("{BLEND_HELPERS}\n{}", split.prelude)
     } else if interchange.text.is_some() {
         format!(
@@ -390,7 +396,8 @@ fn extra_prelude(
             String::new()
         };
         format!("{blend_helpers}{mask_helpers}")
-    }
+    };
+    format!("{SCRATCH_HELPER}\n{rest}")
 }
 
 /// Whether the unit's frame is the plain one, so the interchanged forms may apply: the unit's own
@@ -410,7 +417,7 @@ fn is_plain_frame(unit: &Unit, scanned: &BodyNeeds, sums: &[u32]) -> bool {
 fn sample_split_form(
     ctx: RxCtxPtr,
     walk: u32,
-    (unit, others, shed): (&Unit, &[(String, usize)], i64),
+    unit: &Unit,
     shape: &EntryShape,
     fin: &FinishLanes,
     m: &Mode,
@@ -427,8 +434,6 @@ fn sample_split_form(
             finish: &finish,
             count: &fin.count,
             real_bytes,
-            others,
-            shed,
         },
     )?;
     Ok(split.map(|split| Interchange {
@@ -447,7 +452,7 @@ fn sample_split_form(
 fn interchange_of(
     ctx: RxCtxPtr,
     walk: u32,
-    (input, shed): (&Render, i64),
+    input: &Render,
     shape: &EntryShape,
     sums: &[u32],
 ) -> Result<Interchange, Refusal> {
@@ -467,8 +472,7 @@ fn interchange_of(
     }
     if let Some(fin) = &shape.lane.finish {
         let m = mode_of(unit.scalar);
-        let others = input.needs.stack_arrays.clone();
-        if let Some(found) = sample_split_form(ctx, walk, (unit, &others, shed), shape, fin, &m)? {
+        if let Some(found) = sample_split_form(ctx, walk, unit, shape, fin, &m)? {
             return Ok(found);
         }
     }
@@ -484,25 +488,7 @@ fn interchange_of(
         "        ",
         &cut,
     )?;
-    let others: Vec<(String, usize)> = input
-        .needs
-        .stack_arrays
-        .iter()
-        .chain(&needs.stack_arrays)
-        .cloned()
-        .collect();
-    let bound = interchange::StackBound {
-        limit: unit.build.form.host_stack_bytes.filter(|bytes| *bytes > 0),
-        others: &others,
-        tile_min: unit.build.lanes.tile.map_or(8, |tile| tile.0).max(1),
-        real_bytes: if mode_of(unit.scalar).real == "float" {
-            4
-        } else {
-            8
-        },
-        vector_bytes: crate::stack::vector_bytes(unit.machine.vector_isa.as_deref()),
-    };
-    let text = interchange::loop_interchange_text(&segments, (&unit.name, &bound), &mut needs)?;
+    let text = interchange::loop_interchange_text(&segments, &mut needs)?;
     Ok(Interchange {
         text: Some(text),
         needs,
@@ -633,17 +619,6 @@ fn companion_folds(
 /// The text of the unit and its facts, from the unit, the body written for it and the contract the
 /// frame reads.
 pub fn render(ctx: RxCtxPtr, walk: u32, input: &Render) -> Result<Written, Refusal> {
-    render_shedding(ctx, walk, input, 0)
-}
-
-/// `render`, the sample split's tile chosen so that its arrays shed `shed` bytes: zero at first, then the bytes by which the whole
-/// function was found over the build's stack.
-fn render_shedding(
-    ctx: RxCtxPtr,
-    walk: u32,
-    input: &Render,
-    shed: i64,
-) -> Result<Written, Refusal> {
     let unit = input.unit;
     let name = unit.name.clone();
     let m = mode_of(unit.scalar);
@@ -682,7 +657,7 @@ fn render_shedding(
         boxed: unit.thread_box.as_ref().map(|b| (b.t, b.stride)),
         two_path,
     };
-    let interchange = interchange_of(ctx, walk, (input, shed), &shape, &sums)?;
+    let interchange = interchange_of(ctx, walk, input, &shape, &sums)?;
     let needs = needs_of_unit(
         input,
         &shape,
@@ -720,19 +695,16 @@ fn render_shedding(
     let mut text = aether_writers::body::function::resume_lines(&parts.join("\n"))
         .replace("HAWK_LANE_T", m.real);
     let real_bytes = if m.real == "float" { 4 } else { 8 };
-    if let Some(over) = check_stack(
-        unit,
-        &text,
-        real_bytes,
-        shed == 0 && interchange.split.is_some(),
-    )? {
-        return render_shedding(ctx, walk, input, over);
-    }
     // a loop whose body declares an array of the frame carries no promise of independent iterations
-    if text.contains("alignas(64) Real hawk_fr") {
+    if text.contains("|hawk_fr") {
         text = text.replace(INDEPENDENT_ITERATIONS, FRAME_ITERATIONS);
         text = text.replace(TRIP_ITERATIONS, FRAME_TRIP_ITERATIONS);
     }
+    let (text, scratch_bytes) = crate::scratch::lay_out(
+        &text,
+        &exported(&name),
+        &crate::scratch::Model::of(unit.machine.vector_isa.as_deref(), real_bytes),
+    )?;
     Ok(Written {
         text,
         body: input.body.clone(),
@@ -743,62 +715,11 @@ fn render_shedding(
             vectorised,
             thread_box: unit.thread_box.clone(),
         },
-        facts: Facts::default(),
+        facts: Facts {
+            host_scratch_bytes: Some(scratch_bytes),
+            ..Facts::default()
+        },
     })
-}
-
-/// Refuses by name a host function whose stack arrays pass the bytes the build allows one host body, and every host function under a
-/// build that states none. Every array and work struct the text spells counts, each at its full size, with no reuse of one
-/// by another, so the sum holds at every optimisation level. The tile rule and the interchange tile have lowered the tiles first,
-/// so a function refused here does not fit at the smallest tile: the refusal names its largest arrays.
-fn check_stack(
-    unit: &Unit,
-    text: &str,
-    real_bytes: i64,
-    split_may_lower: bool,
-) -> Result<Option<i64>, Refusal> {
-    let limit = unit.build.form.host_stack_bytes.unwrap_or(0);
-    let found = crate::stack::arrays(
-        text,
-        &crate::stack::Symbols::of(unit.machine.vector_isa.as_deref(), real_bytes),
-    );
-    if limit <= 0 {
-        // a host form states the bound: a build that gives none (absent, zero or negative) gets no host text, whatever the function declares
-        let named: Vec<String> = found
-            .iter()
-            .filter(|(name, _)| name.starts_with("hawk_fr"))
-            .map(|(name, bytes)| format!("{name} {bytes} bytes"))
-            .collect();
-        let frame = if named.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", named.join(", "))
-        };
-        return Err(nib(format!(
-            "{}: the build states no bound of one thread's stack for a host body (`host_stack_bytes`), so the host text is not written{frame}",
-            unit.name
-        )));
-    }
-    let sum: i64 = found.iter().map(|a| a.1).sum();
-    if sum <= limit {
-        return Ok(None);
-    }
-    // the sample split's tile is the one term the rule chose: it is lowered by what the whole function is over
-    if split_may_lower {
-        return Ok(Some(sum - limit));
-    }
-    Err(crate::stack::refuse(
-        &unit.name,
-        &found,
-        limit,
-        &format!(
-            "at the smallest tile of {} samples",
-            crate::stack::tile(
-                text,
-                &crate::stack::Symbols::of(unit.machine.vector_isa.as_deref(), real_bytes)
-            )
-        ),
-    ))
 }
 
 /// The lane form of a walk: whether the host loop runs its lanes side by side, the lane-guard names
@@ -1219,7 +1140,7 @@ pub(crate) fn exported(name: &str) -> String {
 /// The signature of the host entry named `name`.
 fn signature(name: &str) -> String {
     let symbol = exported(name);
-    format!("extern \"C\" void {symbol}(void* const* params,\n    std::int64_t base,\n    std::int64_t count,\n    std::int64_t nSamples)")
+    format!("extern \"C\" void {symbol}(void* const* params,\n    std::int64_t base,\n    std::int64_t count,\n    std::int64_t nSamples,\n    void* __restrict hawk_scratch)")
 }
 
 #[cfg(test)]

@@ -214,6 +214,7 @@ fn facts_of<A: BodyWing>(
         range_gate: source.facts.range_gate.clone(),
         fault_slot: fault_slot(unit),
         team,
+        host_scratch_bytes: source.facts.host_scratch_bytes,
     })
 }
 

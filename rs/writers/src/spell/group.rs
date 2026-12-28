@@ -118,7 +118,8 @@ pub fn scratch_type(dtype: &str) -> Result<String, Refusal> {
     }
 }
 
-/// The declarations of the arrays of the scratch plane `name` for a group of at most `bound` lanes: one per component of a value.
+/// The slot lines of the arrays of the scratch plane `name` for a group of at most `bound` lanes: one per component of a value.
+/// The host keeps them in the thread's scratch.
 pub fn scratch_declare(
     name: &str,
     dtype: &str,
@@ -130,7 +131,7 @@ pub fn scratch_declare(
     Ok((0..components)
         .map(|k| {
             let array = scratch_array(name, (!shape.is_empty()).then_some(k));
-            format!("{element} {array}[{bound}];")
+            slot_array(&element, &array, bound)
         })
         .collect())
 }
@@ -223,11 +224,20 @@ pub fn scan_value(node: u32) -> String {
 
 /// The declaration of the work array of `node` for a group of at most `bound` lanes.
 pub fn work_declare(node: u32, dtype: &str, bound: i64) -> Result<String, Refusal> {
-    Ok(format!(
-        "{} {}[{bound}];",
-        scratch_type(dtype)?,
-        work_array(node)
-    ))
+    Ok(slot_array(&scratch_type(dtype)?, &work_array(node), bound))
+}
+
+/// The slot line of an array of `bound` elements of `element`, unset.
+fn slot_array(element: &str, name: &str, bound: i64) -> String {
+    use super::slot::{Init, Slot};
+    Slot {
+        array: true,
+        ty: element.to_string(),
+        name: name.to_string(),
+        count: bound.to_string(),
+        init: Init::None,
+    }
+    .line()
 }
 
 /// The declaration of the work array of `node` held by the runtime, for a group of at most `bound` lanes: the same name and
@@ -461,14 +471,14 @@ mod tests {
     fn a_local_scratch_is_one_array_per_component_of_the_bound() {
         assert_eq!(
             scratch_declare("t", "f64", &[], 8).unwrap(),
-            vec!["Real scr_t[8];"]
+            vec!["#pragma hawk_slot array|none|Real|scr_t|8|"]
         );
         assert_eq!(
             scratch_declare("v", "i32", &[3], 8).unwrap(),
             vec![
-                "std::int32_t scr_v_0[8];",
-                "std::int32_t scr_v_1[8];",
-                "std::int32_t scr_v_2[8];"
+                "#pragma hawk_slot array|none|std::int32_t|scr_v_0|8|",
+                "#pragma hawk_slot array|none|std::int32_t|scr_v_1|8|",
+                "#pragma hawk_slot array|none|std::int32_t|scr_v_2|8|"
             ]
         );
     }
@@ -490,7 +500,10 @@ mod tests {
     /// of group `g` in the runtime's plane, which starts `g * 8` elements in; the loops that reduce and scan it name it alike.
     #[test]
     fn a_planed_work_array_is_the_same_array_at_the_slice_of_its_group() {
-        assert_eq!(work_declare(5, "f64", 8).unwrap(), "Real hawk_work_5[8];");
+        assert_eq!(
+            work_declare(5, "f64", 8).unwrap(),
+            "#pragma hawk_slot array|none|Real|hawk_work_5|8|"
+        );
         assert_eq!(
             work_slice(5, "f64", (8, "hawk_g")).unwrap(),
             "Real* __restrict hawk_work_5 = reinterpret_cast<Real*>(lut_group_scratch_hawk_work_5.data()) + hawk_g * 8 + 0;"

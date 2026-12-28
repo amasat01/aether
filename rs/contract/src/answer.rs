@@ -124,13 +124,16 @@ pub struct Facts {
     pub fault_slot: Option<i64>,
     /// The launch of a unit whose form is the warp stage; none for any other unit.
     pub team: Option<TeamAnswer>,
+    /// The bytes of per-thread scratch every host function of the text needs at most (the text exports the same number as
+    /// `<entry>_scratch_bytes`); none for a text that keeps nothing in scratch (a device or plain-C text).
+    pub host_scratch_bytes: Option<i64>,
 }
 
 impl Facts {
     /// The facts as the members of the JSON object a written unit answers with: `symbol`, `row_planes` (each `{cell, slot}`),
     /// `companions` (each `{plane, target, fold_entry}`), `mix_planes` (each `{group, plane}`), `step` (`{ops, entry_counts}`
-    /// or null), `persist_function`, `persist_gate`, `range_function`, `range_gate`, `fault_slot` (null when none) and `team`
-    /// (`{block, threads, lanes, warps}` or null).
+    /// or null), `persist_function`, `persist_gate`, `range_function`, `range_gate`, `fault_slot` (null when none), `team`
+    /// (`{block, threads, lanes, warps}` or null), and for a host text `host_scratch_bytes`.
     #[must_use]
     pub fn members(&self) -> Vec<(String, Json)> {
         let text = |t: &Option<String>| t.clone().map_or(Json::Null, Json::Str);
@@ -183,7 +186,7 @@ impl Facts {
                 .to_vec(),
             )
         });
-        vec![
+        let mut members = vec![
             ("symbol".into(), Json::Str(self.symbol.clone())),
             ("row_planes".into(), Json::Arr(rows)),
             ("companions".into(), Json::Arr(companions)),
@@ -199,7 +202,12 @@ impl Facts {
                     .map_or(Json::Null, |n| Json::Num(n.to_string())),
             ),
             ("team".into(), team),
-        ]
+        ];
+        // only a host text keeps scratch: a text of another writer states no such member
+        if let Some(bytes) = self.host_scratch_bytes {
+            members.push(("host_scratch_bytes".into(), Json::Num(bytes.to_string())));
+        }
+        members
     }
 }
 
@@ -240,6 +248,7 @@ pub fn read_render_facts(text: &str) -> Result<(Meta, Facts), Refusal> {
         range_gate: Option::get(&mut f, "range_gate")?,
         fault_slot: Option::get(&mut f, "fault_slot")?,
         team: f.opt("team").map(read_team).transpose()?,
+        host_scratch_bytes: Option::get(&mut f, "host_scratch_bytes")?,
     };
     f.done()?;
     Ok((meta, facts))
@@ -377,6 +386,7 @@ mod tests {
                 lanes: 2,
                 warps: 1,
             }),
+            host_scratch_bytes: Some(2_599_072),
         };
         (meta, facts)
     }

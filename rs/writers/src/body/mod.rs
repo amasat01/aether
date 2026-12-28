@@ -222,8 +222,6 @@ pub struct Frame<'e> {
     /// The elements of the largest matrix the thread keeps as an item of its own (the core's `held.THREAD_ELEMENTS_MAX`); a
     /// larger one is held. Rolling reads its own number, `rolled_fold_min`.
     pub thread_elements_max: usize,
-    /// The arrays of the host function's stack the text declares (frame arrays, factor structs), each with its name and bytes.
-    pub(crate) stack_arrays: Vec<(String, usize)>,
     /// The arrays a key's phases hold for the whole key iteration (declared at its top), each with its name, bytes and lines.
     pub(crate) key_arrays: Vec<frame::needs::KeyArray>,
     /// The index of the phase this frame writes, in a group (0 elsewhere).
@@ -373,7 +371,6 @@ impl Frame<'_> {
     pub fn recorded_needs(&self) -> frame::needs::Needs {
         let mut all = self.needs.borrow().clone();
         all.merge(&self.table.read_needs());
-        all.stack_arrays.clone_from(&self.stack_arrays);
         all.key_arrays.clone_from(&self.key_arrays);
         all
     }
@@ -396,6 +393,21 @@ impl Frame<'_> {
         name.text
     }
 
+    /// Binds a text of `bytes` (as the IR types it) to a fresh named local ahead of the current line: in a slot of the thread's
+    /// scratch when the wing keeps no value that wide on the stack.
+    pub fn hoist_sized(&mut self, text: String, bytes: usize) -> String {
+        if self.wing().facts.stack_value_bytes > 0
+            && bytes as i64 > self.wing().facts.stack_value_bytes
+        {
+            let name = self.names.hoist();
+            let held = name.text.clone();
+            self.place_modelled(name, &text, bytes, ("auto", true));
+            self.add_read(&held);
+            return held;
+        }
+        self.hoist(text)
+    }
+
     /// The text `text` of the operand at `q` as a node of the library takes it: the library keeps an operand that is an item
     /// (or a view, or a constant) by reference, so an operand of rank >= 1 that is not a name (an item made by a read, a brace
     /// list, a call, an expression) is held first in a local of its own, and a node bound for a later line keeps no
@@ -410,7 +422,10 @@ impl Frame<'_> {
         if self.node(q).rank() == 0 || is_name {
             return text;
         }
-        self.hoist(text)
+        let ty = &self.node(q).ty;
+        let bytes =
+            ty.shape.iter().product::<usize>() * crate::spell::group::element_bytes(&ty.dtype);
+        self.hoist_sized(text, bytes)
     }
 }
 

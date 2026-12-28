@@ -443,10 +443,7 @@ fn rebound_factors(
             let operand = operands.iter().find_map(|&o| {
                 let spelled = f.arg(o).ok()?;
                 let made_of = |d: &&crate::body::frame::buffer::Decl| {
-                    d.one_line
-                        && pre.lines[d.line]
-                            .trim_end_matches(';')
-                            .ends_with(&format!("= {spelled}"))
+                    d.one_line && d.value.as_deref() == Some(spelled.as_str())
                 };
                 let named = spelled == *text
                     || pre

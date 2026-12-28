@@ -4,6 +4,8 @@
 //! The units are written from built graphs.
 
 // the IR core and the wing analyses the door declares resolve against these crates in this test binary
+#[path = "common/scratch.rs"]
+mod scratch;
 use raptor_ir as _;
 use raptor_wings as _;
 
@@ -49,7 +51,7 @@ extern "C" {
 /// A unit as the contract writes it, of the scalar given (`Float64`, `Float32`).
 fn unit_json(scalar: &str) -> String {
     format!(
-        r#"{{"v":3,"name":"k","scalar":"{scalar}","kind":{{"guard":{{"Masks":[]}},"samples":false,"sink":"Plain"}},"form":"Plain","sinks":[],"segment":null,"thread_box":null,"planed_scratch":[],"rows":1,"team":null,"build":{{"form":{{"lazy_leaf_width":8,"rolled_fold_min":4,"host_stack_bytes":2097152,"uniform_run":2}},"fold_form":"Auto","lanes":{{"run_max":8,"tile":[4,64]}},"cells_row":0,"blend":true,"warps":1}},"machine":{{"isa":"Arm64","vector_isa":"neon","exact_libm":true,"routed_pow":false,"caches":{{"l1d_bytes":65536,"l2_bytes":4194304}},"select_weight":{{"float64":1.5}}}},"exports":{{"Sizes":[1,2,3,4,5]}},"literal_table":false}}"#
+        r#"{{"v":3,"name":"k","scalar":"{scalar}","kind":{{"guard":{{"Masks":[]}},"samples":false,"sink":"Plain"}},"form":"Plain","sinks":[],"segment":null,"thread_box":null,"planed_scratch":[],"rows":1,"team":null,"build":{{"form":{{"lazy_leaf_width":8,"rolled_fold_min":4,"uniform_run":2}},"fold_form":"Auto","lanes":{{"run_max":8,"tile":[4,64]}},"cells_row":0,"blend":true,"warps":1}},"machine":{{"isa":"Arm64","vector_isa":"neon","exact_libm":true,"routed_pow":false,"caches":{{"l1d_bytes":65536,"l2_bytes":4194304}},"select_weight":{{"float64":1.5}}}},"exports":{{"Sizes":[1,2,3,4,5]}},"literal_table":false}}"#
     )
 }
 
@@ -381,7 +383,11 @@ fn run_host_with(test: &str, f: &Fixture, main: &str, defines: &[&str]) -> Strin
     let source = dir.join("k.cpp");
     std::fs::write(
         &source,
-        format!("{}\n#include <cmath>\n#include <cstdio>\n{main}", host.text),
+        format!(
+            "{}\n#include <cmath>\n#include <cstdio>\n{}",
+            host.text,
+            scratch::with_scratch(main)
+        ),
     )
     .unwrap();
     let exe = dir.join("run");

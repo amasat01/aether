@@ -369,8 +369,6 @@ pub(super) fn held_element(f: &Frame, name: &str, k: &str) -> Option<String> {
     })
 }
 
-use crate::spell::group::element_bytes;
-
 /// An array of the body's frame holds the held value at `p`, which no resident, leaf or plane holds: declares
 /// `alignas(64) E hawk_fr<k>[size];` where the value's item would be declared (the scope of one run of the body: the sample's
 /// iteration, a lambda, a segment, a lane iteration), and `name` as the item over it, a slice a library call fills or a copy
@@ -402,7 +400,20 @@ pub(super) fn frame_item(f: &mut Frame, p: usize, name: super::Name) -> Result<S
     };
     let item = super::linalg::item_type(f, p)?;
     let pending = f.table.take_reads();
-    let mut lines = vec![format!("alignas(64) {element} {array}[{size}];")];
+    // the host keeps the array in the thread's scratch (its layout is the host writer's); any other wing declares it
+    let in_scratch = f.wing().facts.stack_value_bytes > 0;
+    let mut lines = vec![if in_scratch {
+        crate::spell::slot::Slot {
+            array: true,
+            ty: element.clone(),
+            name: array.clone(),
+            count: size.to_string(),
+            init: crate::spell::slot::Init::None,
+        }
+        .line()
+    } else {
+        format!("alignas(64) {element} {array}[{size}];")
+    }];
     let fill = if ty.dtype.starts_with('f') {
         "static_cast<%E>(__builtin_nan(\"\"))"
     } else {
@@ -410,21 +421,22 @@ pub(super) fn frame_item(f: &mut Frame, p: usize, name: super::Name) -> Result<S
     }
     .replace("%E", &element);
     lines.push("#ifdef HAWK_FRAME_POISON".to_string());
-    lines.push(format!("for (auto& hawk_p : {array}) hawk_p = {fill};"));
+    lines.push(if in_scratch {
+        format!("for (std::size_t hawk_z = 0; hawk_z < {size}; ++hawk_z) {array}[hawk_z] = {fill};")
+    } else {
+        format!("for (auto& hawk_p : {array}) hawk_p = {fill};")
+    });
     lines.push("#endif".to_string());
-    let bytes = size * element_bytes(&ty.dtype);
     if in_key {
         // the value is made in a phase's lane loop, but the array is the key's: declared at the top of the key iteration
         f.key_arrays.push(super::frame::needs::KeyArray {
             name: array.clone(),
-            bytes,
             lines,
         });
     } else {
         for line in lines {
             f.emit(line);
         }
-        f.stack_arrays.push((array.clone(), bytes));
     }
     let text = name.text.clone();
     f.declare_var(

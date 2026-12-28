@@ -188,6 +188,8 @@ pub fn tokens(text: &str) -> impl Iterator<Item = &str> {
         .filter(|w| !w.is_empty())
 }
 
+use crate::spell::slot::{Init, Slot};
+
 impl Frame<'_> {
     /// Whether the unit's scalar mode is the banded one.
     pub(crate) fn banded(&self) -> bool {
@@ -234,6 +236,22 @@ impl Frame<'_> {
         };
         let line = spell::declare(&name.text, dtype, shape, value, held, mode)?;
         let cty = spell::declared_type(dtype, shape, held, mode)?;
+        if self.place_wide(&name, &cty, Some(value)) {
+            return Ok(());
+        }
+        // a value of the IR type wider than the wing keeps on the stack is built in a slot the IR type sizes; the compiler holds the
+        // value's own type to it
+        let limit = self.wing().facts.stack_value_bytes;
+        let bytes = shape.iter().product::<usize>() * spell::group::element_bytes(dtype);
+        if limit > 0
+            && !shape.is_empty()
+            && !held
+            && mode == spell::Mode::Plain
+            && bytes as i64 > limit
+        {
+            self.place_modelled(name, value, bytes, (&cty, true));
+            return Ok(());
+        }
         self.record(name, cty, Some(value.to_string()), line, true);
         Ok(())
     }
@@ -246,6 +264,9 @@ impl Frame<'_> {
     /// Declares a local of the given C++ type (unset when `value` is none) and records it: a constant when it is set, a
     /// variable a later line fills when it is not.
     pub(crate) fn declare_as(&mut self, name: Name, cty: String, value: Option<&str>) {
+        if self.place_wide(&name, &cty, value) {
+            return;
+        }
         let line = match value {
             Some(value) => format!("const {cty} {} = {value};", name.text),
             None => format!("{cty} {};", name.text),
@@ -266,9 +287,101 @@ impl Frame<'_> {
         self.record(name, cty, Some(value), line, true);
     }
 
+    /// Declares an object the host keeps in the thread's scratch: its line is a slot line the host writer lays out.
+    pub(crate) fn declare_slot(&mut self, name: Name, slot: &crate::spell::slot::Slot) {
+        let value = match &slot.init {
+            crate::spell::slot::Init::From(value) => Some(value.clone()),
+            _ => None,
+        };
+        let constant = value.is_some();
+        self.record(name, slot.ty.clone(), value, slot.line(), constant);
+    }
+
+    /// `declare_slot` for a value other code reads by the type `cty` it was declared with: the slot's type is the one the value's
+    /// text has (`decl_type`), and `constant` says whether a later line may rebind it.
+    fn declare_slot_as(
+        &mut self,
+        name: Name,
+        slot: &crate::spell::slot::Slot,
+        (cty, constant): (&str, bool),
+    ) {
+        let value = match &slot.init {
+            crate::spell::slot::Init::From(value) => Some(value.clone()),
+            _ => None,
+        };
+        self.record(name, cty.to_string(), value, slot.line(), constant);
+    }
+
+    /// The bytes of the matrix item the C++ type `cty` spells, when it is one the thread would keep by value; none for any other
+    /// type (a reference, a pointer, a scalar, a table).
+    fn item_bytes(&self, cty: &str) -> Option<usize> {
+        let args = cty.strip_prefix("aether::Item<")?.strip_suffix('>')?;
+        let mut parts = args.split(',').map(str::trim);
+        let element = match parts.next()? {
+            "Real" => {
+                if self.unit.scalar == aether_contract::types::Scalar::Float32 {
+                    4
+                } else {
+                    8
+                }
+            }
+            "float" | "std::int32_t" => 4,
+            "bool" => 1,
+            _ => 8,
+        };
+        let mut count = 1usize;
+        for dim in parts {
+            count *= dim.parse::<usize>().ok()?;
+        }
+        Some(element * count)
+    }
+
+    /// Declares the value of the text `value`, which the IR types as `bytes` wide, in a slot those bytes size; the compiler holds the
+    /// type the text really has to the slot.
+    pub(crate) fn place_modelled(
+        &mut self,
+        name: Name,
+        value: &str,
+        bytes: usize,
+        decl: (&str, bool),
+    ) {
+        let slot = Slot {
+            array: false,
+            ty: format!("std::remove_cvref_t<decltype({value})>"),
+            name: name.text.clone(),
+            count: bytes.to_string(),
+            init: Init::From(value.to_string()),
+        };
+        self.declare_slot_as(name, &slot, decl);
+    }
+
+    /// Declares the value as a slot when the wing keeps wide values off the stack and the value is a matrix item wider than that;
+    /// whether it did.
+    fn place_wide(&mut self, name: &Name, cty: &str, value: Option<&str>) -> bool {
+        let limit = self.wing().facts.stack_value_bytes;
+        if limit <= 0 || cty.contains('&') {
+            return false;
+        }
+        let Some(bytes) = self.item_bytes(cty).filter(|b| *b as i64 > limit) else {
+            return false;
+        };
+        let slot = Slot {
+            array: false,
+            ty: cty.to_string(),
+            name: name.text.clone(),
+            count: bytes.to_string(),
+            init: value.map_or(Init::None, |v| Init::From(v.to_string())),
+        };
+        self.declare_slot_as(name.clone(), &slot, (cty, value.is_some()));
+        true
+    }
+
     /// Declares a variable (not a constant) of the given C++ type, set from `value` when there is
     /// one.
     pub(crate) fn declare_var(&mut self, name: Name, cty: String, value: Option<&str>) {
+        if self.place_wide(&name, &cty, value) {
+            return;
+        }
         let line = match value {
             Some(value) => format!("{cty} {} = {value};", name.text),
             None => format!("{cty} {};", name.text),
@@ -291,6 +404,17 @@ impl Frame<'_> {
         line: String,
         constant: bool,
     ) {
+        let limit = self.wing().facts.stack_value_bytes;
+        // a value that stays on the stack is checked against the wing's bound by the compiler: a wide one the writer did not place
+        // is a compile error naming it
+        let line = if limit > 0 && owns_stack(&cty, &line) {
+            format!(
+                "{line} static_assert(sizeof({0}) <= {limit}, \"host stack: {0} is wide\");",
+                name.text
+            )
+        } else {
+            line
+        };
         let decl = Decl {
             name,
             cty,
@@ -307,4 +431,11 @@ impl Frame<'_> {
         }
         self.buf.decls.push(decl);
     }
+}
+
+/// Whether the declaration `line` of type `cty` holds a value of a type the writer cannot size by its spelling (`auto`) or a
+/// matrix item, in the function's own frame: not a reference, a pointer, a static table or a slot.
+fn owns_stack(cty: &str, line: &str) -> bool {
+    (cty == "auto" || cty.starts_with("aether::Item<"))
+        && !(cty.contains('&') || line.starts_with("static ") || line.starts_with("#pragma "))
 }

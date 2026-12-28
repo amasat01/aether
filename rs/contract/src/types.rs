@@ -383,14 +383,8 @@ pub struct FormSettings {
     /// The bytes of one host thread's stack a body's frame arrays and factor structs may take: a held value whose life stays
     /// inside one run of the body lives in the body's own array within it. None or zero: the build gives no frame. The bytes the
     /// held plan reports for its frame are a lower bound of what the writer declares (a copy of a held operand takes an array of
-    /// its own), so they are not checked against the writer's sum: the sum of `host_stack_bytes` is the bound that holds.
+    /// its own), so they are not checked against the writer's sum.
     pub held_frame_bytes: Option<i64>,
-    /// The bytes of one host thread's stack every array of one host function may take together, counted by the writer over the
-    /// text it spells, with no reuse of one array by another: frame arrays, local matrices, factor structs at their full size, the
-    /// loops' lane, chunk and sum rows and a group's local scratch. Past it the writer lowers its tile, then refuses the unit by name
-    /// (the compiler adds scalars, callee frames and spills, which the sum does not bound: the build leaves them the rest of the
-    /// thread's stack). None or zero: no bound is stated, and a function that declares a frame array is refused.
-    pub host_stack_bytes: Option<i64>,
     /// The bytes of local scratch a group of lanes declares, at most, when the build states them.
     pub group_local_scratch_bytes: Option<i64>,
 }

@@ -1,4 +1,16 @@
 //! Fixed text only the host unit carries, and the host wings of the helpers.
+/// The helper that places an object at a byte offset of the scratch a host function is given.
+pub const SCRATCH_HELPER: &str = r####"#include <cstddef>
+#include <new>
+#include <type_traits>
+namespace hawk_abi {
+static inline void* scratch_at(void* base, std::size_t offset)
+{
+    return static_cast<char*>(base) + offset;
+}
+}  // namespace hawk_abi
+"####;
+
 /// The blend helpers of the host text.
 pub const BLEND_HELPERS: &str = r####"#include <bit>
 #include <type_traits>

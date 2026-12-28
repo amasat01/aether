@@ -6,6 +6,7 @@
 use crate::lane_text::{
     INDEPENDENT_ITERATIONS, INTERCHANGE_HELPERS, LANE_ROW_HELPER, LOOP_HELPERS, LOOP_PRELUDE,
 };
+use crate::scratch;
 use aether_contract::refuse::{nib, Refusal};
 use aether_writers::body::frame::namer::NameKind;
 use aether_writers::body::Ty;
@@ -73,19 +74,26 @@ pub(super) fn lane_type(ty: &Ty) -> Result<String, Declines> {
 fn row_put(row: &str, name: &str, ty: &Ty, value: Option<&str>) -> Result<Vec<String>, Declines> {
     let lane = lane_type(ty)?;
     if let Some(v) = value {
+        let held = format!("hawk_pv_{row}");
+        let mut lines = vec![];
         let cast = if ty.shape.is_empty() {
             format!("static_cast<{lane}>({v})")
         } else {
-            format!("{lane}({v})")
+            lines.extend(scratch::item(&lane, &held, v));
+            held
         };
-        return Ok(vec![format!(
+        lines.push(format!(
             "hawk_abi::lane_put<hawk_tile>({row}, hawk_t, {cast});"
-        )]);
+        ));
+        return Ok(lines);
     }
     if !ty.shape.is_empty() {
-        return Ok(vec![format!(
-            "hawk_abi::lane_put<hawk_tile>({row}, hawk_t, {lane}({name}));"
-        )]);
+        let held = format!("hawk_pv_{row}");
+        let mut lines: Vec<String> = scratch::item(&lane, &held, name).into_iter().collect();
+        lines.push(format!(
+            "hawk_abi::lane_put<hawk_tile>({row}, hawk_t, {held});"
+        ));
+        return Ok(lines);
     }
     let same = format!("std::is_same_v<std::remove_cv_t<decltype({name})>, {lane}>");
     Ok(vec![
@@ -110,9 +118,9 @@ impl Rows {
             .iter()
             .map(|x| {
                 let lt = lane_type(&self.map[**x].0)?;
-                Ok(format!(
-                    "const {lt} {x} = hawk_abi::lane_get<{lt}, hawk_tile>(hawk_r_{x}, {lane});"
-                ))
+                let load = format!("hawk_abi::lane_get<{lt}, hawk_tile>(hawk_r_{x}, {lane})");
+                Ok(scratch::item(&lt, x, &load)
+                    .unwrap_or_else(|| format!("const {lt} {x} = {load};")))
             })
             .collect()
     }
@@ -139,14 +147,13 @@ fn unspelled(_: Declines) -> Refusal {
 /// has no recorded type or a lane row has no spelling: the old rule for keeping the per-sample loop there is not written.
 pub fn loop_interchange_text(
     segs: &SampleSegments,
-    (unit, bound): (&str, &StackBound),
     needs: &mut aether_writers::body::frame::needs::Needs,
 ) -> Result<String, Refusal> {
     // the lane proxies read their rows through the tile-lane helper
     if !segs.proxies.is_empty() {
         needs.record(aether_writers::body::frame::needs::Need::TileLane)
     }
-    build(segs, (unit, bound), needs)
+    build(segs)
 }
 
 /// What the cut body says about its names: those each segment declares, the plane views, and the names each segment and each
@@ -238,128 +245,31 @@ fn crossing_rows(segs: &SampleSegments, names: &CutNames) -> Result<Rows, Refusa
     Ok(rows)
 }
 
-/// What bounds the tile of the interchanged loops by the stack: the bytes the build allows one thread's stack (none when it states
-/// none), those the function's other stack arrays take, the smallest tile it may lower to, and the bytes of a real.
-pub struct StackBound<'a> {
-    /// The build's bytes of one thread's stack.
-    pub limit: Option<i64>,
-    /// The other stack arrays of the function: the body's frame arrays and factor structs.
-    pub others: &'a [(String, usize)],
-    /// The smallest tile the loops are lowered to.
-    pub tile_min: i64,
-    /// The bytes of the unit's real.
-    pub real_bytes: i64,
-    /// The bytes of one vector register of the target the host text is built for.
-    pub vector_bytes: i64,
-}
-
-/// The most samples a tile holds: `kHostLoopRegisters` vectors of the widest the host spells (64 bytes), over the lane's bytes.
-fn widest_tile(vector_bytes: i64, real_bytes: i64) -> i64 {
-    crate::stack::widest_loop_tile(vector_bytes, real_bytes)
-}
-
-/// The bytes of one lane of a value of the type: the lane's element, as many times as the value has entries.
-fn tile_row_bytes(ty: &Ty, real_bytes: i64) -> i64 {
-    // the row is declared with the element the lane spelling names, so it takes what that element takes
-    let element = lane_elem(ty)
-        .ok()
-        .and_then(|spelled| crate::stack::element_bytes(&spelled, real_bytes))
-        .unwrap_or_else(|| aether_writers::spell::group::element_bytes(&ty.dtype) as i64);
-    element * width(ty) as i64
-}
-
-/// The arrays the tile loop declares, each with its name and the bytes of one sample of the tile.
-fn tile_rows(segs: &SampleSegments, rows: &Rows, real_bytes: i64) -> Vec<(String, i64)> {
-    let mut out = vec![
-        ("hawk_on".to_string(), real_bytes),
-        ("hawk_ron".to_string(), real_bytes),
-    ];
-    for (x, (t, _)) in &rows.map {
-        out.push((format!("hawk_r_{x}"), tile_row_bytes(t, real_bytes)));
-    }
-    let mut planes: Vec<(&String, usize)> = segs.proxies.iter().map(|x| (&x.1, x.2)).collect();
-    planes.sort();
-    planes.dedup();
-    for (plane, wide) in planes {
-        out.push((format!("hawk_row_{plane}"), wide as i64 * real_bytes));
-    }
-    for (k, lp) in segs.loops.iter().enumerate() {
-        if let Some(b) = &lp.bounds {
-            let bytes = aether_writers::spell::group::element_bytes(&b.0) as i64;
-            out.push((format!("hawk_b{k}"), bytes));
-            out.push((format!("hawk_e{k}"), bytes));
-        }
-    }
-    out
-}
-
-/// The tile cap the loops need, if any, and the bytes each tile row takes at the widest tile the cap allows.
-type TileChoice = (Option<i64>, Vec<(String, usize)>);
-
-/// The tile the loops run at: the host's constant, lowered to the most samples that keep the function's stack arrays (the lane rows
-/// at that tile and `bound.others`) within the build's bytes, down to `bound.tile_min`; refused by name when that still passes
-/// them. Returns the cap, if the constant needs one, and the bytes each row takes at the widest tile the cap allows.
-fn bounded_tile(
-    unit: &str,
-    rows: &[(String, i64)],
-    bound: &StackBound,
-) -> Result<TileChoice, Refusal> {
-    let widest = widest_tile(bound.vector_bytes, bound.real_bytes);
-    let per_sample: i64 = rows.iter().map(|r| r.1).sum();
-    let others: i64 = bound.others.iter().map(|a| a.1 as i64).sum();
-    let at = |tile: i64| -> Vec<(String, usize)> {
-        rows.iter()
-            .map(|(name, bytes)| (name.clone(), (bytes * tile) as usize))
-            .collect()
-    };
-    let Some(limit) = bound.limit else {
-        return Ok((None, at(widest)));
-    };
-    if others + per_sample * widest <= limit {
-        return Ok((None, at(widest)));
-    }
-    let fits = (limit - others).max(0) / per_sample.max(1);
-    let cap = fits.max(bound.tile_min).min(widest);
-    if others + per_sample * cap > limit {
-        let mut found: Vec<(String, i64)> = bound
-            .others
-            .iter()
-            .map(|(name, bytes)| (name.clone(), *bytes as i64))
-            .collect();
-        found.extend(rows.iter().map(|(name, bytes)| (name.clone(), bytes * cap)));
-        return Err(crate::stack::refuse(
-            unit,
-            &found,
-            limit,
-            &format!("at the smallest interchange tile of {cap} samples"),
-        ));
-    }
-    Ok((Some(cap), at(cap)))
-}
-
 /// The declarations ahead of the tile loop: the tile bounds, the lane rows, the plane rows and the runtime bounds' arrays.
-fn tile_decls(
-    segs: &SampleSegments,
-    rows: &Rows,
-    cap: Option<i64>,
-) -> Result<Vec<String>, Refusal> {
-    let tile = match cap {
-        Some(cap) => format!("hawk_abi::kHostLoopTile < {cap} ? hawk_abi::kHostLoopTile : {cap}"),
-        None => "hawk_abi::kHostLoopTile".to_string(),
-    };
+fn tile_decls(segs: &SampleSegments, rows: &Rows) -> Result<Vec<String>, Refusal> {
     let mut lines: Vec<String> = vec![
-        format!("    constexpr aether::offset_t hawk_tile = {tile};"),
+        "    constexpr aether::offset_t hawk_tile = hawk_abi::kHostLoopTile;".to_string(),
         "    const aether::offset_t hawk_lo = static_cast<aether::offset_t>(base);".into(),
         "    const aether::offset_t hawk_hi =".into(),
         "        static_cast<aether::offset_t>(base + count);".into(),
-        "    alignas(64) HAWK_LANE_T hawk_on[hawk_tile] = {};".into(),
-        "    alignas(64) HAWK_LANE_T hawk_ron[hawk_tile] = {};".into(),
+        format!(
+            "    {}",
+            scratch::array("HAWK_LANE_T", "hawk_on", "hawk_tile", true)
+        ),
+        format!(
+            "    {}",
+            scratch::array("HAWK_LANE_T", "hawk_ron", "hawk_tile", true)
+        ),
     ];
     for (x, (t, _)) in &rows.map {
         lines.push(format!(
-            "    alignas(64) {} hawk_r_{x}[{} * hawk_tile] = {{}};",
-            lane_elem(t).map_err(unspelled)?,
-            width(t)
+            "    {}",
+            scratch::array(
+                &lane_elem(t).map_err(unspelled)?,
+                &format!("hawk_r_{x}"),
+                &format!("{} * hawk_tile", width(t)),
+                true
+            )
         ))
     }
     let mut planes: Vec<(&String, usize)> = segs.proxies.iter().map(|x| (&x.1, x.2)).collect();
@@ -367,19 +277,23 @@ fn tile_decls(
     planes.dedup();
     for (plane, wide) in planes {
         lines.push(format!(
-            "    alignas(64) Real hawk_row_{plane}[{wide} * hawk_tile];"
+            "    {}",
+            scratch::array(
+                "Real",
+                &format!("hawk_row_{plane}"),
+                &format!("{wide} * hawk_tile"),
+                false
+            )
         ))
     }
     for (k, lp) in segs.loops.iter().enumerate() {
         if let Some(b) = &lp.bounds {
-            lines.push(format!(
-                "    alignas(64) {} hawk_b{k}[hawk_tile] = {{}};",
-                b.0
-            ));
-            lines.push(format!(
-                "    alignas(64) {} hawk_e{k}[hawk_tile] = {{}};",
-                b.0
-            ));
+            for prefix in ["b", "e"] {
+                lines.push(format!(
+                    "    {}",
+                    scratch::array(&b.0, &format!("hawk_{prefix}{k}"), "hawk_tile", true)
+                ));
+            }
         }
     }
     lines.extend(TILE_LOOP_HEAD.iter().map(|l| l.to_string()));
@@ -499,17 +413,11 @@ fn segment_body(
 }
 
 /// The text of the interchanged loops.
-fn build(
-    segs: &SampleSegments,
-    (unit, bound): (&str, &StackBound),
-    needs: &mut aether_writers::body::frame::needs::Needs,
-) -> Result<String, Refusal> {
+fn build(segs: &SampleSegments) -> Result<String, Refusal> {
     let n = segs.loops.len();
     let names = cut_names(segs);
     let rows = crossing_rows(segs, &names)?;
-    let (cap, bytes) = bounded_tile(unit, &tile_rows(segs, &rows, bound.real_bytes), bound)?;
-    needs.stack_arrays.extend(bytes);
-    let mut lines = tile_decls(segs, &rows, cap)?;
+    let mut lines = tile_decls(segs, &rows)?;
     let mut proxies = segs.proxies.clone();
     proxies.sort();
     let proxy_lines: Vec<String> = proxies.iter().map(|p| proxy_line(p, "hawk_t")).collect();

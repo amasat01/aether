@@ -181,9 +181,9 @@ fn a_choice_on_a_choice_of_truth_values_computes_the_program_in_the_host_text() 
     call += "    for (int j = 0; j < 5; j++) { h[j].data = data[j]; h[j].samples = 4; params[j] = &h[j]; }\n";
     call += "    k_host(params, 0, 4, 4);\n";
     let main = format!(
-        "{}\n#include <cmath>\n#include <cstdio>\nint main() {{\n{}{call}{PRINT}",
+        "{}\n#include <cmath>\n#include <cstdio>\n{}",
         host.text,
-        planes()
+        common::with_scratch(&format!("int main() {{\n{}{call}{PRINT}", planes()))
     );
     std::fs::write(dir.join("k.cpp"), &main).unwrap();
     assert_eq!(

@@ -241,6 +241,7 @@ pub fn select(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
         f.node(p).ty.dtype.clone(),
         f.node(p).ty.shape.clone(),
     );
+    let bytes = shape.iter().product::<usize>() * crate::spell::group::element_bytes(&dtype);
     let mut used = vec![];
     let text = spell::select(
         &mut used,
@@ -249,7 +250,7 @@ pub fn select(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
         &dtype,
         &shape,
         &args,
-        &mut |t| f.hoist(t),
+        &mut |t| f.hoist_sized(t, bytes),
     )?;
     f.hold_needs(p, &used);
     Ok(Out::Value(text, None))

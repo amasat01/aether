@@ -133,7 +133,8 @@ fn held_products(elementwise: bool) -> Fixture {
 }
 
 fn read_back(source: &Written) -> Vec<u8> {
-    let facts = format!("{:?}", source.facts);
+    // the member a host text states is new; a text that states none reads as it did before the member existed
+    let facts = format!("{:?}", source.facts).replace(", host_scratch_bytes: None", "");
     let meta = aether_contract::json::Json::Obj(source.meta.members()).to_text();
     let mut bytes = vec![];
     for part in [

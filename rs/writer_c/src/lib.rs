@@ -40,6 +40,7 @@ impl Wing for C {
         flat_loop_elements: 0,
         unit_image: false,
         unit_includes: Cow::Borrowed(c::UNIT_INCLUDES),
+        stack_value_bytes: 0,
     };
 }
 

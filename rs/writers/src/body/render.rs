@@ -434,7 +434,6 @@ fn new_frame<'e>(
         block_fold,
         thread_elements_max,
         stage,
-        stack_arrays: vec![],
         key_arrays: vec![],
         phase_index: 0,
         keyed: false,

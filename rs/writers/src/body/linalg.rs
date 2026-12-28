@@ -522,21 +522,16 @@ fn factorisation(f: &mut Frame, p: usize, kind: OpKind) -> Result<Out, Refusal> 
         None => {
             let factor = f.names.factor();
             let name = factor.text.clone();
-            // the struct at its full size: its parts and its status words
-            let element = if f.node(f.opp(p)[0]).ty.dtype == "f32" {
-                4
+            if f.wing().facts.stack_value_bytes > 0 {
+                factor_in_scratch(f, factor, (structure, elem, n), p)?
             } else {
-                8
-            };
-            let bytes = crate::spell::group::factor_struct_bytes(structure, n, element)
-                .ok_or_else(|| nib(format!("the work struct {structure}")))?;
-            f.stack_arrays.push((name.clone(), bytes));
-            f.declare_var(
-                factor,
-                format!("aether::linalg::{structure}<{elem}, {n}>"),
-                None,
-            );
-            (name, None)
+                f.declare_var(
+                    factor,
+                    format!("aether::linalg::{structure}<{elem}, {n}>"),
+                    None,
+                );
+                (name, None)
+            }
         }
     };
     let matrix = f.opp(p)[0];
@@ -550,6 +545,47 @@ fn factorisation(f: &mut Frame, p: usize, kind: OpKind) -> Result<Out, Refusal> 
     f.emit(format!("{};", call(function, &[n], &args)));
     f.set_text(p, name);
     Ok(Out::Bound)
+}
+
+/// The work struct of a factorisation the host keeps in the thread's scratch, and for an eigendecomposition its `n x n` work part
+/// (the library's own form would take it on the stack): the struct's name and the work part's, if it has one.
+fn factor_in_scratch(
+    f: &mut Frame,
+    factor: super::Name,
+    (structure, elem, n): (&str, &str, usize),
+    p: usize,
+) -> Result<(String, Option<String>), Refusal> {
+    use crate::spell::slot::{Init, Slot};
+    let element = if f.node(f.opp(p)[0]).ty.dtype == "f32" {
+        4
+    } else {
+        8
+    };
+    // the compiler checks this model against the type at the slot
+    let bytes = crate::spell::group::factor_struct_bytes(structure, n, element)
+        .ok_or_else(|| nib(format!("the work struct {structure}")))?;
+    let name = factor.text.clone();
+    let slot = Slot {
+        array: false,
+        ty: format!("aether::linalg::{structure}<{elem}, {n}>"),
+        name: name.clone(),
+        count: bytes.to_string(),
+        init: Init::None,
+    };
+    f.declare_slot(factor, &slot);
+    if !matches!(structure, "Eigh" | "EighValues") {
+        return Ok((name, None));
+    }
+    let work = format!("{name}_s");
+    let part = Slot {
+        array: false,
+        ty: format!("aether::Item<{elem}, {n}, {n}>"),
+        name: work.clone(),
+        count: (n * n * element).to_string(),
+        init: Init::None,
+    };
+    f.declare_slot(super::Name::new(work.clone(), NameKind::Local), &part);
+    Ok((name, Some(work)))
 }
 
 /// A factorisation whose matrix the plan has written straight into its storage: the loop over the matrix's elements writes each

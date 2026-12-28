@@ -56,6 +56,10 @@ pub struct WingFacts {
     pub unit_image: bool,
     /// The include lines every unit the wing writes starts with, as the unit's text carries them.
     pub unit_includes: Cow<'static, str>,
+    /// The most bytes one value of a function the wing writes may keep on the thread's stack: a wider value is built in the
+    /// thread's scratch, and every value that stays is checked against this number by the compiler. 0: the wing keeps no such
+    /// rule and its text states no check.
+    pub stack_value_bytes: i64,
 }
 
 impl WingFacts {
@@ -63,7 +67,7 @@ impl WingFacts {
     #[must_use]
     pub fn to_json(&self) -> String {
         format!(
-            "{{\"name\":{},\"meta_word\":{},\"sample_per_thread\":{},\"writes_emulated\":{},\"cell_bytes\":{},\"partial_bytes\":{},\"partial_compensated\":{},\"sums_ordered\":{},\"writes_warp_form\":{},\"box_lanes_max\":{},\"flat_loop_elements\":{},\"unit_image\":{},\"unit_includes\":{}}}",
+            "{{\"name\":{},\"meta_word\":{},\"sample_per_thread\":{},\"writes_emulated\":{},\"cell_bytes\":{},\"partial_bytes\":{},\"partial_compensated\":{},\"sums_ordered\":{},\"writes_warp_form\":{},\"box_lanes_max\":{},\"flat_loop_elements\":{},\"unit_image\":{},\"unit_includes\":{},\"stack_value_bytes\":{}}}",
             quoted(&self.name),
             quoted(&self.meta_word),
             self.sample_per_thread,
@@ -76,7 +80,8 @@ impl WingFacts {
             self.box_lanes_max,
             self.flat_loop_elements,
             self.unit_image,
-            quoted(&self.unit_includes)
+            quoted(&self.unit_includes),
+            self.stack_value_bytes
         )
     }
 }
@@ -106,6 +111,7 @@ impl WingFacts {
             flat_loop_elements: i64::get(&mut f, "flat_loop_elements")?,
             unit_image: bool::get(&mut f, "unit_image")?,
             unit_includes: Cow::Owned(String::get(&mut f, "unit_includes")?),
+            stack_value_bytes: i64::get(&mut f, "stack_value_bytes")?,
         };
         f.done()?;
         Ok(facts)
@@ -138,10 +144,11 @@ mod tests {
             flat_loop_elements: 64,
             unit_image: false,
             unit_includes: Cow::Borrowed("#include <a.h>\n#include \"b.h\"\n"),
+            stack_value_bytes: 256,
         };
         assert_eq!(
             facts.to_json(),
-            r##"{"name":"host","meta_word":"host","sample_per_thread":false,"writes_emulated":true,"cell_bytes":8,"partial_bytes":16,"partial_compensated":true,"sums_ordered":true,"writes_warp_form":false,"box_lanes_max":16,"flat_loop_elements":64,"unit_image":false,"unit_includes":"#include <a.h>\n#include \"b.h\"\n"}"##
+            r##"{"name":"host","meta_word":"host","sample_per_thread":false,"writes_emulated":true,"cell_bytes":8,"partial_bytes":16,"partial_compensated":true,"sums_ordered":true,"writes_warp_form":false,"box_lanes_max":16,"flat_loop_elements":64,"unit_image":false,"unit_includes":"#include <a.h>\n#include \"b.h\"\n","stack_value_bytes":256}"##
         );
         assert_eq!(WingFacts::from_json(&facts.to_json()), Ok(facts));
     }
@@ -149,7 +156,7 @@ mod tests {
     /// Oracle: the reader's refusals name the member: one the record does not hold, one that is missing, one of the wrong kind.
     #[test]
     fn a_wing_record_with_an_unknown_a_missing_or_a_mistyped_member_is_refused_by_name() {
-        let good = r#"{"name":"c","meta_word":"host","sample_per_thread":false,"writes_emulated":false,"cell_bytes":8,"partial_bytes":16,"partial_compensated":true,"sums_ordered":true,"writes_warp_form":false,"box_lanes_max":0,"flat_loop_elements":0,"unit_image":true,"unit_includes":""}"#;
+        let good = r#"{"name":"c","meta_word":"host","sample_per_thread":false,"writes_emulated":false,"cell_bytes":8,"partial_bytes":16,"partial_compensated":true,"sums_ordered":true,"writes_warp_form":false,"box_lanes_max":0,"flat_loop_elements":0,"unit_image":true,"unit_includes":"","stack_value_bytes":0}"#;
         assert!(WingFacts::from_json(good).is_ok());
         let extra = good.replacen('{', r#"{"lanes":4,"#, 1);
         assert_eq!(

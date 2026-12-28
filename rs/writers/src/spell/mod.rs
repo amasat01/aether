@@ -5,6 +5,7 @@ mod band;
 pub mod group;
 pub mod integers;
 pub mod nesting;
+pub mod slot;
 pub mod vocabulary;
 use crate::kind::OpKind;
 use aether_contract::names::binding_name;
