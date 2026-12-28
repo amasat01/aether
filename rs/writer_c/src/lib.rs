@@ -37,6 +37,7 @@ impl Wing for C {
         emulated: aether_contract::wing::EMULATED,
         writes_warp_form: false,
         box_lanes_max: 0,
+        flat_loop_elements: 0,
         unit_image: false,
         unit_includes: Cow::Borrowed(c::UNIT_INCLUDES),
     };

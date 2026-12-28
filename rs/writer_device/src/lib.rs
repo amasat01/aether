@@ -43,6 +43,7 @@ impl Wing for Device {
         emulated: aether_contract::wing::EMULATED,
         writes_warp_form: true,
         box_lanes_max: 16,
+        flat_loop_elements: 64,
         unit_image: true,
         unit_includes: Cow::Borrowed(aether_writers::unit::text::UNIT_INCLUDES),
     };

@@ -177,6 +177,12 @@ fn written(f: &Fixture) -> Vec<String> {
         .collect()
 }
 
+/// The texts of the wings that write a value the thread keeps flat past the rolling threshold (the wings whose fact
+/// `flat_loop_elements` is above 0): the device's.
+fn written_flat(f: &Fixture) -> Vec<String> {
+    written(f).split_off(1)
+}
+
 /// Both texts of the unit, each with whether it is the device's (whose held planes are element-major).
 fn written_by_writer(f: &Fixture) -> Vec<(bool, String)> {
     [false, true].into_iter().zip(written(f)).collect()
@@ -1997,9 +2003,11 @@ fn held_outer(n: i64) -> Fixture {
 
 #[test]
 fn a_held_outer_product_is_written_into_its_slice_by_element() {
-    for (n, items) in [(65, 0), (8, 1), (4, 1)] {
+    for (n, flat_items, rolled_items) in [(65, 0, 0), (8, 1, 0), (4, 1, 1)] {
         for (device, text) in written_by_writer(&held_outer(n)) {
-            // a doubled vector of at most `thread_elements_max` elements is its own item, read by element
+            // a doubled vector of at most the wing's flat limit (`thread_elements_max` on the device, `rolled_fold_min` on the
+            // others) is its own item, read by element
+            let items = if device { flat_items } else { rolled_items };
             assert_eq!(items_on_the_stack(&text).len(), items, "{text}");
             let loops = element_loops(&text, &written_into(device, "hd0"));
             assert_eq!(loops.len(), 1, "{text}");
@@ -10211,10 +10219,10 @@ fn has_no_element_loop(text: &str) -> bool {
 
 #[test]
 fn a_value_of_64_elements_in_the_thread_is_written_flat() {
-    for text in written(&elementwise(8)) {
+    for text in written_flat(&elementwise(8)) {
         assert!(has_no_element_loop(&text), "{text}");
     }
-    for text in written(&pair_sum(64)) {
+    for text in written_flat(&pair_sum(64)) {
         assert!(has_no_element_loop(&text), "{text}");
     }
 }
@@ -10287,33 +10295,33 @@ fn product_of_rows(rows: i64) -> Fixture {
 
 #[test]
 fn a_matrix_sum_of_25_computed_elements_is_not_rolled() {
-    for text in written(&sum_of_a_computed_matrix(5)) {
+    for text in written_flat(&sum_of_a_computed_matrix(5)) {
         assert!(!text.contains("aether::rt::sum("), "{text}");
     }
 }
 
 #[test]
 fn a_constant_table_of_25_elements_is_inline_and_of_81_is_static() {
-    for text in written(&table(5)) {
+    for text in written_flat(&table(5)) {
         assert!(!text.contains("static const Real hawk_tb"), "{text}");
     }
-    for text in written(&table(9)) {
+    for text in written_flat(&table(9)) {
         assert!(text.contains("static const Real hawk_tb"), "{text}");
     }
-    for text in written(&lower_select(5)) {
+    for text in written_flat(&lower_select(5)) {
         assert!(!text.contains("hawk_tb"), "{text}");
     }
-    for text in written(&lower_select(9)) {
+    for text in written_flat(&lower_select(9)) {
         assert!(text.contains("static const bool hawk_tb"), "{text}");
     }
 }
 
 #[test]
 fn a_product_of_25_elements_is_flat_and_one_over_an_operand_of_80_is_rolled() {
-    for text in written(&small_matrix_product(5)) {
+    for text in written_flat(&small_matrix_product(5)) {
         assert!(!text.contains("aether::rt::mat"), "{text}");
     }
-    for text in written(&product_of_rows(10)) {
+    for text in written_flat(&product_of_rows(10)) {
         assert!(text.contains("aether::rt::matVecItems("), "{text}");
     }
 }
@@ -10409,25 +10417,25 @@ fn product_of_a_transpose(n: i64) -> Fixture {
 
 #[test]
 fn a_library_result_read_twice_is_stored_flat_at_25_elements() {
-    for text in written(&solve_read_twice(5)) {
+    for text in written_flat(&solve_read_twice(5)) {
         assert!(!text.contains("aether::rt::store("), "{text}");
     }
 }
 
 #[test]
 fn a_truth_table_of_20_elements_a_held_select_reads_is_inline() {
-    for text in written(&select_of_a_held_value(20)) {
+    for text in written_flat(&select_of_a_held_value(20)) {
         assert!(text.contains(".data()[hawk_lk] ? "), "{text}");
         assert!(!text.contains("hawk_tb"), "{text}");
     }
-    for text in written(&select_of_a_held_value(65)) {
+    for text in written_flat(&select_of_a_held_value(65)) {
         assert!(text.contains("static const bool hawk_tb"), "{text}");
     }
 }
 
 #[test]
 fn the_transpose_a_flat_product_reads_is_a_value_of_its_own() {
-    for text in written(&product_of_a_transpose(5)) {
+    for text in written_flat(&product_of_a_transpose(5)) {
         assert!(!text.contains("= ;"), "{text}");
         assert!(!text.contains("aether::rt::mat"), "{text}");
     }
@@ -10435,10 +10443,10 @@ fn the_transpose_a_flat_product_reads_is_a_value_of_its_own() {
 
 #[test]
 fn a_constant_vector_of_65_is_a_static_table_and_one_of_64_is_inline() {
-    for text in written(&sum_with_a_constant_vector(65)) {
+    for text in written_flat(&sum_with_a_constant_vector(65)) {
         assert!(text.contains("static const Real hawk_tb"), "{text}");
     }
-    for text in written(&sum_with_a_constant_vector(64)) {
+    for text in written_flat(&sum_with_a_constant_vector(64)) {
         assert!(!text.contains("static const Real hawk_tb"), "{text}");
     }
 }
@@ -10468,5 +10476,49 @@ fn a_matrix_of_25_is_one_expression_in_the_thread_and_a_loop_when_held() {
     }
     for text in written(&held_outer(5)) {
         assert!(!has_no_element_loop(&text), "{text}");
+    }
+}
+
+/// The host texts the flat loops once moved, by the FNV-1a digest of the text the host wrote before they came.
+const HOST_TEXTS_BEFORE_THE_FLAT_LOOPS: [(&str, u64); 19] = [
+    ("outer", 0xfdd2ce3c45ae0dcf),
+    ("spread", 0x09fdd262bc2e73e6),
+    ("least squares in a step 10 x 8", 0x58836daad9550776),
+    ("where 5 x 5", 0x9231a05e4d1c8ed9),
+    ("where 6 x 4", 0xdde3ba1cbb81453b),
+    ("least squares in a step 6 x 4", 0x3d78895c1dcb5eef),
+    ("gram cholesky 5", 0xdd635e1b2078ffc6),
+    ("gram cholesky 6", 0xe8c3dec5dca189f3),
+    ("gram cholesky 7", 0xab4e434bba5a3557),
+    ("gram cholesky 8", 0x4a9174dc6b459283),
+    ("table stepping 5 false", 0xd7cf5122bf904dea),
+    ("table stepping 8 false", 0x8d6df9571d537db1),
+    ("table stepping 8 true", 0x0627a128b3087ac9),
+    ("cholesky reverse 5", 0x5f9f96b18b6a8d75),
+    ("cholesky forward 5", 0xb5177efdf47f05a4),
+    ("cholesky reverse 8", 0x29070b179d7536bc),
+    ("cholesky forward 8", 0x26062c897fdf43d5),
+    ("truth select 5", 0x98132908a59a9337),
+    ("truth select 8", 0xbb9cc3c793aa5f08),
+];
+
+/// Oracle: the text of the host wing before the flat loops: the host states no flat limit, so a value the thread keeps rolls from
+/// the rolling threshold as it did, and the host text of each kernel the flat loops moved has the digest it had.
+#[test]
+fn the_host_text_of_the_kernels_the_flat_loops_moved_is_the_text_it_was_before() {
+    let fnv = |text: &str| {
+        text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    };
+    let fixtures = every_held_fixture();
+    for (name, digest) in HOST_TEXTS_BEFORE_THE_FLAT_LOOPS {
+        let (_, f) = fixtures.iter().find(|(n, _)| n == name).expect(name);
+        let [host, _] = texts(f);
+        assert_eq!(
+            fnv(&host.unwrap_or_else(|why| panic!("{name}: {}", why.reason))),
+            digest,
+            "{name}"
+        );
     }
 }

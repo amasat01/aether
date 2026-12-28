@@ -110,9 +110,10 @@ fn item_operands(
                 "an operator expression ({kind}) over the held value {text}, which this target reads only by element or through a library call"
             )));
         }
-        // a plane read through its proxy is made an item for an operator expression, whatever its size: an operation that does
-        // not roll takes its operands whole
-        let text = if f.is_lazy(q) {
+        // a plane read through its proxy is made an item for an operator expression, whatever its size, on a wing that writes
+        // such values flat (an operation that does not roll takes its operands whole); on another only past the thread's limit
+        let whole = f.wing().facts.flat_loop_elements > 0 || !is_thread_item(f, q);
+        let text = if f.is_lazy(q) && whole {
             format!("{text}.get()")
         } else {
             text
@@ -976,7 +977,8 @@ pub(super) fn is_thread_item(f: &Frame, q: usize) -> bool {
 /// The elements above which an element loop over the value at `p` is rolled, the one rule every site asks. A value the thread
 /// keeps (the plan puts it in no plane) is written flat, one statement per element, up to `thread_elements_max`; a value that
 /// lies in a plane (an input, a team read, a resident, a carry), that the plan holds, or that reads an operand of more than
-/// `thread_elements_max` elements rolls from `rolled_fold_min`.
+/// `thread_elements_max` elements rolls from `rolled_fold_min`. How far a value the thread keeps is written flat is the wing's
+/// fact `flat_loop_elements`; a wing that states 0 rolls from `rolled_fold_min` alone.
 pub(super) fn roll_above(f: &Frame, p: usize) -> usize {
     let fold_min = f.unit.build.form.rolled_fold_min as usize;
     let in_plane = matches!(
@@ -991,7 +993,7 @@ pub(super) fn roll_above(f: &Frame, p: usize) -> usize {
     if in_plane || reads_wide || tied_to_held(f, p) {
         fold_min
     } else {
-        fold_min.max(f.thread_elements_max)
+        fold_min.max(usize::try_from(f.wing().facts.flat_loop_elements).unwrap_or(0))
     }
 }
 
