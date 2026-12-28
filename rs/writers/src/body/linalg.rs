@@ -2,7 +2,7 @@
 use super::{Frame, NameKind, Out};
 use crate::body::frame::needs::Need;
 use crate::body::values::{literal_of, text_field};
-use crate::body::{Class, OpKind};
+use crate::body::{Class, Node, OpKind};
 use aether_contract::names::binding_name;
 use aether_contract::refuse::{fault, nib, not_written, Refusal};
 use raptor_door::safe;
@@ -120,33 +120,68 @@ pub(super) fn is_wide_input(f: &Frame, p: usize) -> bool {
             .is_ok_and(|role| matches!(role.as_str(), "plane_in" | "lookup"))
 }
 
+/// What the walk's own nodes and sinks state about its planes, which no write during the render changes: the walk's rows are
+/// fixed once built.
+#[derive(Default)]
+pub(crate) struct WalkReads {
+    /// The mutable planes some node of the walk reads.
+    read_planes: Vec<String>,
+    /// The pairs (correction plane, plane it corrects) the walk states.
+    stated: Vec<(String, String)>,
+    /// The planes the compensated accumulates among the sinks write; each needs its correction plane stated.
+    accumulated: Vec<String>,
+    /// Whether a loop is a node of the walk.
+    has_loop: bool,
+}
+
+impl WalkReads {
+    /// What the frame's walk and sinks state.
+    pub(crate) fn of(f: &Frame) -> Result<Self, Refusal> {
+        let stated = crate::ir::analysis::companions(f.ctx(), f.walk())?;
+        let mut accumulated = vec![];
+        for &s in f.sinks() {
+            let sink = &f.node(f.at(s)?);
+            if sink.class == Class::AccumUpdate {
+                accumulated.push(text_field(f.ctx(), sink.h, "name")?)
+            }
+        }
+        Ok(WalkReads {
+            read_planes: mutable_leaves(f, f.walk_nodes())?,
+            stated,
+            accumulated,
+            has_loop: f.walk_nodes().iter().any(|n| n.class == Class::Loop),
+        })
+    }
+}
+
+/// The names of the mutable planes the leaves among `nodes` read.
+fn mutable_leaves(f: &Frame, nodes: &[Node]) -> Result<Vec<String>, Refusal> {
+    let mut names = vec![];
+    for n in nodes.iter().filter(|n| n.class == Class::Leaf) {
+        if text_field(f.ctx(), n.h, "role")? == "mutable" {
+            names.push(text_field(f.ctx(), n.h, "name")?)
+        }
+    }
+    Ok(names)
+}
+
 /// The plane target a library result is written into directly: the own-column store of the only reader. A value the plan writes
 /// straight is settled by the plan; any other needs a kernel without a loop and a plane no node reads. None when the result goes to a fresh local.
 pub(super) fn direct_target(f: &Frame, p: usize) -> Result<Option<String>, Refusal> {
     // a value the plan writes straight is settled against the loops of the kernel; the writer's own rule for a value the plan
     // does not place keeps the kernel without a loop
     let planned = super::ops::lives(f, p)? == crate::ir::analysis::Lives::Straight;
-    if f.fanout(p) != 1 || (!planned && f.nodes().any(|n| n.class == Class::Loop)) {
+    let walk = &f.walk_reads;
+    // an open loop scope only exists inside a loop of the walk, and a loop body holds no leaf (a leaf depends on no carry), so
+    // the walk's own nodes say all there is to know about loops and planes read
+    if f.fanout(p) != 1 || (!planned && walk.has_loop) {
         return Ok(None);
     }
     // the plan settles the plane a value it writes straight is stored into; any other value is the writer's own to place, and it
     // is never stored in place into a plane some node of the kernel reads
-    let mut read_planes = vec![];
-    for n in f.nodes().filter(|n| n.class == Class::Leaf) {
-        if text_field(f.ctx(), n.h, "role")? == "mutable" {
-            read_planes.push(text_field(f.ctx(), n.h, "name")?)
-        }
-    }
-    let stated = crate::ir::analysis::companions(f.ctx(), f.walk())?;
     let mut companions = vec![];
-    for &s in f.sinks() {
-        let sink = &f.node(f.at(s)?);
-        if sink.class == Class::AccumUpdate {
-            companions.push(crate::ir::analysis::correction_plane(
-                &stated,
-                &text_field(f.ctx(), sink.h, "name")?,
-            )?)
-        }
+    for plane in &walk.accumulated {
+        companions.push(crate::ir::analysis::correction_plane(&walk.stated, plane)?)
     }
     for &s in f.sinks() {
         let sp = f.at(s)?;
@@ -155,7 +190,7 @@ pub(super) fn direct_target(f: &Frame, p: usize) -> Result<Option<String>, Refus
             continue;
         }
         let name = text_field(f.ctx(), sink.h, "name")?;
-        if (!planned && read_planes.contains(&name)) || companions.contains(&name) {
+        if (!planned && walk.read_planes.contains(&name)) || companions.contains(&name) {
             return Ok(None);
         }
         return Ok(Some(format!(

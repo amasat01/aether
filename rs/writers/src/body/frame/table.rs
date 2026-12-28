@@ -315,6 +315,11 @@ impl Positions {
         }
     }
 
+    /// The nodes of the walk itself: fixed once the table is built, so what is read off them once holds for the whole render.
+    pub fn walk_nodes(&self) -> &[Node] {
+        &self.table.nodes
+    }
+
     /// Every node of the table, in position order.
     pub fn nodes(&self) -> impl Iterator<Item = &Node> {
         self.table.nodes.iter().chain(&self.scope.nodes)

@@ -20,8 +20,6 @@ pub(crate) struct HeldSlice {
     pub shape: Vec<usize>,
     /// The value's first element in the sample's slice: zero, or a part's place among the parts of a held factorisation.
     pub offset: usize,
-    /// The sample whose slice holds the value, as an `aether::SampleIndex` (`slice_sample`).
-    pub sample: String,
 }
 
 /// The unit's own slice of a held plane, in both layouts: the sample of a unit or stage over the samples, the key of a stage
@@ -29,52 +27,6 @@ pub(crate) struct HeldSlice {
 /// binds the sample zero itself) and a stage over keys over `(0, keys)`, so the index stays below the plane's slice count. A
 /// persistent entry claims samples and a tile runs several, each binding its own `i`.
 const UNIT_SAMPLE: &str = "i";
-
-/// Whether a held `resident` op of the frame's unit names its sample as its last operand: on every stage but one that runs
-/// once, which has no sample (its planes have one slice) and so places its values by the value and its planes alone.
-fn names_its_sample(f: &Frame) -> bool {
-    !matches!(f.unit.form, aether_contract::types::Form::Once)
-}
-
-/// The sample whose slice the held `resident` op at `resident` writes and reads, from its own last operand and nowhere else:
-/// the unit's sample `i`, or the `k`-th sample of a thread box, `i + k * stride` (the box's copy of the sample index),
-/// spelled as a box store spells its sample. A value every sample of the box shares keeps the first copy's resident, so it
-/// names `i`. A stage that runs once reads its one slice at `i`, as its entry binds it.
-fn slice_sample(f: &Frame, resident: usize) -> Result<String, Refusal> {
-    if !names_its_sample(f) {
-        return Ok(UNIT_SAMPLE.into());
-    }
-    let index = *f
-        .opp(resident)
-        .last()
-        .ok_or_else(|| fault("a held resident with no operands"))?;
-    let node = f.node(index);
-    if node.class == super::Class::SampleIndex {
-        return Ok(UNIT_SAMPLE.into());
-    }
-    let boxed_sample = match f.opp(index).as_slice() {
-        [sample, step]
-            if node.kind == Some(super::OpKind::Add)
-                && f.node(*sample).class == super::Class::SampleIndex
-                && f.node(*step).class == super::Class::Const =>
-        {
-            let offset = super::values::literal_of(f.ctx(), f.node(*step).h)?;
-            let raptor_door::safe::Scalar::Int(offset) = offset else {
-                return Err(nib("a thread box's sample offset that is not an integer"));
-            };
-            format!("{} + {offset}", crate::spell::sample_index(&f.node(*sample).ty.dtype)?)
-        }
-        _ => {
-            return Err(nib(format!(
-                "a held resident whose last operand, node {}, is neither the sample index nor a thread box's sample",
-                node.h
-            )))
-        }
-    };
-    Ok(format!(
-        "aether::SampleIndex::make(static_cast<std::size_t>({boxed_sample}))"
-    ))
-}
 
 /// Whether the frame keeps held planes element-major: the layout its stage states to the held plan.
 fn element_major(f: &Frame) -> bool {
@@ -86,16 +38,7 @@ fn element_major(f: &Frame) -> bool {
 /// the plane in the value's shape and then its proxy at the sample (a proxy holds its view by reference, so the view is a
 /// named local declared first, never a temporary).
 pub(super) fn held_bind(f: &mut Frame, p: usize, resident: usize) -> Result<String, Refusal> {
-    let operands = 2 + usize::from(names_its_sample(f));
-    if f.opp(resident).len() != operands {
-        return Err(nib(format!(
-            "a held resident, node {}, of {} operands where its stage gives {operands} (the value, its plane{})",
-            f.node(resident).h,
-            f.opp(resident).len(),
-            if operands == 3 { " and its sample" } else { "" }
-        )));
-    }
-    let (leaf, sample) = (f.opp(resident)[1], slice_sample(f, resident)?);
+    let (leaf, sample) = (f.opp(resident)[1], UNIT_SAMPLE);
     let name = super::values::text_field(f.ctx(), f.node(leaf).h, "name")?;
     let plane = binding_name("lookup", 0, &name)?;
     let text = format!("hawk_{name}_{p}");
@@ -144,7 +87,6 @@ pub(super) fn held_bind(f: &mut Frame, p: usize, resident: usize) -> Result<Stri
         plane,
         shape,
         offset: 0,
-        sample,
     });
     Ok(text)
 }
@@ -282,9 +224,8 @@ pub(super) fn held_factor_bind(
     (row, structure, n, elem): (&str, &str, usize, &str),
     resident: usize,
 ) -> Result<(String, Option<String>), Refusal> {
-    let sample = slice_sample(f, resident)?;
-    let operands = f.opp(resident);
-    let leaves = operands[1..operands.len() - usize::from(names_its_sample(f))].to_vec();
+    let sample = UNIT_SAMPLE;
+    let leaves = f.opp(resident)[1..].to_vec();
     let name = f.names.factor().text;
     let pending = f.table.take_reads();
     let (mut types, mut values, mut work) = (vec![], vec![], None);
@@ -343,7 +284,6 @@ pub(super) fn held_factor_bind(
             plane,
             shape: part.shape,
             offset: part.offset,
-            sample: sample.clone(),
         });
     }
     let value = format!(
@@ -419,11 +359,11 @@ pub(super) fn held_element(f: &Frame, name: &str, k: &str) -> Option<String> {
     let held = f.held_slices.iter().find(|h| h.name == name)?;
     Some(if element_major(f) && held.offset > 0 {
         format!(
-            "{}({} + {k}, {}.global())",
-            held.plane, held.offset, held.sample
+            "{}({} + {k}, {UNIT_SAMPLE}.global())",
+            held.plane, held.offset
         )
     } else if element_major(f) {
-        format!("{}({k}, {}.global())", held.plane, held.sample)
+        format!("{}({k}, {UNIT_SAMPLE}.global())", held.plane)
     } else {
         format!("{name}.data()[{k}]")
     })

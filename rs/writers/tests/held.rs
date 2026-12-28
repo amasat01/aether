@@ -466,27 +466,11 @@ fn held_slot_of(dtype: Dtype, name: &str, index: i64, size: i64) -> Slot {
     }
 }
 
-/// `value` placed in the held plane `name` at the unit's sample, as the held plan places it.
+/// `value` placed in the held plane `name`, as the held plan places it.
 fn held(c: RxCtxPtr, value: u32, name: &str, shape: &[i64]) -> u32 {
-    held_in(c, value, name, shape, false)
-}
-
-/// `value` placed in the held plane `name`, as the held plan places it: at the unit's sample, or with `once` by the value and
-/// its plane alone, as in a stage that runs once.
-fn held_in(c: RxCtxPtr, value: u32, name: &str, shape: &[i64], once: bool) -> u32 {
     let plane = held_plane(c, name);
     let fields = format!("(('kind', 'resident'), ('literal', '{name}'))");
-    let operands = if once {
-        vec![value, plane]
-    } else {
-        vec![value, plane, unit_sample(c)]
-    };
-    shaped(c, "Op", "f64", shape, &operands, &fields)
-}
-
-/// The sample index of the unit, the last operand of a held resident placed at the unit's own sample.
-fn unit_sample(c: RxCtxPtr) -> u32 {
-    make(c, "SampleIndex", "i32", &[], "()")
+    shaped(c, "Op", "f64", shape, &[value, plane], &fields)
 }
 
 /// `X = (A B) (A B)` with `A B` held in `hd0` and the product read by the store held in `second`, as the held plan places
@@ -506,9 +490,9 @@ fn held_products_in(n: i64, (elementwise, second): (bool, &str), once: bool) -> 
     } else {
         typed(c, "mm", &[a, b], "")
     };
-    let first = held_in(c, first, "hd0", &sq, once);
+    let first = held(c, first, "hd0", &sq);
     let product = typed(c, "mm", &[first, first], "");
-    let second = held_in(c, product, second, &sq, once);
+    let second = held(c, product, second, &sq);
     let slots = vec![
         wide(Role::PlaneIn, "A", 0, &sq),
         wide(Role::PlaneIn, "B", 1, &sq),
@@ -552,7 +536,7 @@ fn a_held_product_is_written_into_its_slice_and_read_where_it_lies() {
         assert_eq!(items_on_the_stack(&text), Vec::<&str>::new(), "{text}");
         for (plane, writes) in [
             ("hd0", "(hawk_hd0_2, mtx_A_i, mtx_B_i);"),
-            ("hd1", "(hawk_hd1_6, hawk_hd0_2, hawk_hd0_2);"),
+            ("hd1", "(hawk_hd1_5, hawk_hd0_2, hawk_hd0_2);"),
         ] {
             let slice = if device {
                 format!("_v = aether::View<Real, aether::extents<33, 33, aether::dyn>, aether::layout_right>(lut_{plane}.data(), ")
@@ -593,14 +577,14 @@ fn a_matrix_transposed_in_place_is_held_then_copied_and_its_plane_is_read_where_
         assert_eq!(
             lines_with(
                 &text,
-                "aether::rt::store(hawk_hd0_4, aether::rt::transposed(mut_A_i));"
+                "aether::rt::store(hawk_hd0_3, aether::rt::transposed(mut_A_i));"
             )
             .len(),
             1,
             "{text}"
         );
         assert_eq!(
-            lines_with(&text, "aether::rt::store(mut_A[i], hawk_hd0_4);").len(),
+            lines_with(&text, "aether::rt::store(mut_A[i], hawk_hd0_3);").len(),
             1,
             "{text}"
         );
@@ -944,7 +928,7 @@ fn a_held_carry_lives_in_its_plane_across_trips_and_takes_each_next_value_from_t
         } else {
             (
                 ".data()[hawk_lk] = hawk_hd1_",
-                "++hawk_lk) hawk_hd0_3.data()[hawk_lk] = ",
+                "++hawk_lk) hawk_hd0_2.data()[hawk_lk] = ",
             )
         };
         let copies = lines_with(&text, from);
@@ -1524,7 +1508,7 @@ fn a_held_carry_written_one_element_a_trip_is_stored_into_its_plane_and_takes_no
         let slot = if device {
             "lut_hd0(hawk_k"
         } else {
-            "hawk_hd0_3(hawk_k"
+            "hawk_hd0_2(hawk_k"
         };
         let stores: Vec<&str> = text
             .lines()
@@ -2898,28 +2882,20 @@ fn a_sample_split_whose_step_reads_a_wide_mutable_plane_by_value_is_refused_nami
 /// The stage of a plain host unit, which the door's plan and class are asked for here.
 fn host_stage() -> raptor_door::decl::rw_held_stage {
     use aether_writers::unit::wing::Wing;
-    aether_writers::ir::analysis::held_stage(
-        Host::FACTS,
-        &aether_contract::types::Form::Plain,
-        None,
-    )
+    aether_writers::ir::analysis::held_stage(Host::FACTS, &aether_contract::types::Form::Plain)
 }
 
 /// The stage of a plain device unit, whose held planes are element-major.
 fn device_stage() -> raptor_door::decl::rw_held_stage {
     use aether_writers::unit::wing::Wing;
-    aether_writers::ir::analysis::held_stage(
-        Device::FACTS,
-        &aether_contract::types::Form::Plain,
-        None,
-    )
+    aether_writers::ir::analysis::held_stage(Device::FACTS, &aether_contract::types::Form::Plain)
 }
 
-/// Oracle: the layout is the wing's one-sample-per-thread fact on a thread stage only; a team stage and a box keep contiguous
-/// planes, a box states its axis, and a stage that runs once ranges over the run.
+/// Oracle: the layout is the wing's one-sample-per-thread fact on a thread stage only; a team stage keeps contiguous planes, and
+/// a stage that runs once ranges over the run.
 #[test]
-fn a_stage_states_its_layout_from_the_wing_and_its_box_from_the_unit() {
-    use aether_contract::types::{Form, Grid, TeamStage, ThreadBox};
+fn a_stage_states_its_layout_from_the_wing_and_its_range_from_the_unit() {
+    use aether_contract::types::{Form, Grid, TeamStage};
     use aether_writers::ir::analysis::held_stage;
     use aether_writers::unit::wing::Wing;
     use raptor_door::decl::{
@@ -2932,39 +2908,27 @@ fn a_stage_states_its_layout_from_the_wing_and_its_box_from_the_unit() {
         steps: vec![],
         active: None,
     });
-    let boxed = ThreadBox {
-        axis: Some(1),
-        t: 4,
-        stride: 8,
-    };
-    let stated = |facts, form: &Form, thread_box| {
-        let stage = held_stage(facts, form, thread_box);
-        (stage.unit, stage.layout, stage.box_axis)
+    let stated = |facts, form: &Form| {
+        let stage = held_stage(facts, form);
+        (stage.unit, stage.layout)
     };
     let (device, host) = (Device::FACTS, Host::FACTS);
     assert_eq!(
-        stated(device, &Form::Plain, None),
-        (RW_HELD_SAMPLE, RW_HELD_ELEMENT_MAJOR, -1)
+        stated(device, &Form::Plain),
+        (RW_HELD_SAMPLE, RW_HELD_ELEMENT_MAJOR)
     );
     assert_eq!(
-        stated(device, &Form::Once, None),
-        (RW_HELD_ONCE, RW_HELD_ELEMENT_MAJOR, -1)
+        stated(device, &Form::Once),
+        (RW_HELD_ONCE, RW_HELD_ELEMENT_MAJOR)
+    );
+    assert_eq!(stated(device, &team), (RW_HELD_SAMPLE, RW_HELD_CONTIGUOUS));
+    assert_eq!(
+        stated(host, &Form::Plain),
+        (RW_HELD_SAMPLE, RW_HELD_CONTIGUOUS)
     );
     assert_eq!(
-        stated(device, &team, None),
-        (RW_HELD_SAMPLE, RW_HELD_CONTIGUOUS, -1)
-    );
-    assert_eq!(
-        stated(device, &Form::Plain, Some(&boxed)),
-        (RW_HELD_SAMPLE, RW_HELD_CONTIGUOUS, 1)
-    );
-    assert_eq!(
-        stated(host, &Form::Plain, None),
-        (RW_HELD_SAMPLE, RW_HELD_CONTIGUOUS, -1)
-    );
-    assert_eq!(
-        stated(host, &Form::Once, None),
-        (RW_HELD_ONCE, RW_HELD_CONTIGUOUS, -1)
+        stated(host, &Form::Once),
+        (RW_HELD_ONCE, RW_HELD_CONTIGUOUS)
     );
 }
 
@@ -3798,7 +3762,7 @@ fn masked(rows: i64, columns: i64, flags: &str, (held_mask, held_flags): (bool, 
             "Op",
             dtype,
             &shape,
-            &[value, held_plane(c, name), unit_sample(c)],
+            &[value, held_plane(c, name)],
             &fields,
         )
     };
@@ -4624,19 +4588,22 @@ fn products_in(a: &[f64], b: &[f64], (n, samples): (usize, usize), columns: &[us
     x
 }
 
-/// The values of `X` of `held_products(5)` in both arms, over a launch of `count` units from zero, each held plane of `slices`
-/// slices of 25 and followed by its canary, the input planes of `samples` samples; host and device, in that order.
-fn products_launched(once: bool, (slices, samples, count): (usize, usize, usize)) -> [Vec<f64>; 2] {
-    let size = 25 * samples;
+/// The values of `X` of `held_products(n)` in both arms, over a launch of `count` units from zero, each held plane of `slices`
+/// slices of `n * n` and followed by its canary, the input planes of `samples` samples; host and device, in that order.
+fn products_launched(
+    (once, n): (bool, usize),
+    (slices, samples, count): (usize, usize, usize),
+) -> [Vec<f64>; 2] {
+    let size = n * n * samples;
     let (a, b) = (small(size, 3), small(size, 5));
     let planes = [
         ("A", false, a),
         ("B", false, b),
         ("X", false, vec![0.0; size]),
-        ("hd0", true, vec![0.0; 25 * slices]),
-        ("hd1", true, vec![0.0; 25 * slices]),
+        ("hd0", true, vec![0.0; n * n * slices]),
+        ("hd1", true, vec![0.0; n * n * slices]),
     ];
-    let f = held_products_in(5, (false, "hd1"), once);
+    let f = held_products_in(n as i64, (false, "hd1"), once);
     let test = if once { "once" } else { "keys" };
     let host = run(test, &f, &host_driver(&planes, samples, (0, count)));
     let device = render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes())
@@ -4651,59 +4618,41 @@ fn products_launched(once: bool, (slices, samples, count): (usize, usize, usize)
     [host, device].map(|got| got[2 * size..3 * size].to_vec())
 }
 
-/// Oracle: the products by hand at the unit's own index. A stage that runs once is launched over `(0, 1)` whatever the sample
-/// count and its held planes have one slice: it writes that slice and no other, in both arms (the canary past it is kept).
+/// Oracle: the products by hand at the unit's own index, for a matrix of 5 x 5 (the thread's own) and of 9 x 9 (past what it
+/// keeps). A stage that runs once is launched over `(0, 1)` whatever the sample count and its held planes have one slice: it
+/// writes that slice and no other, in both arms (the canary past it is kept).
 #[test]
 fn a_once_stage_holds_its_values_in_the_one_slice_of_its_planes_in_both_layouts() {
     let samples = 5;
-    let want = products_in(
-        &small(25 * samples, 3),
-        &small(25 * samples, 5),
-        (5, samples),
-        &[0],
-    );
-    for got in products_launched(true, (1, samples, 1)) {
-        assert_eq!(got, want);
-    }
-}
-
-/// Oracle: the stage's own form: a resident names its sample on every stage but one that runs once, so a resident whose
-/// operand count does not match its unit's form is refused by name in both arms.
-#[test]
-fn a_held_resident_whose_operands_do_not_match_its_stage_is_refused_by_name() {
-    for (form_once, resident_once) in [(true, false), (false, true)] {
-        let mut f = held_products_in(5, (false, "hd1"), resident_once);
-        f.unit.form = if form_once {
-            aether_contract::types::Form::Once
-        } else {
-            aether_contract::types::Form::Plain
-        };
-        let host = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes());
-        let device = render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes());
-        for got in [host.map(|r| r.text), device.map(|r| r.text)] {
-            let why = got.expect_err("a resident that does not match its stage");
-            assert!(
-                why.reason.contains("operands where its stage gives"),
-                "{}",
-                why.reason
-            );
+    for n in [5, 9] {
+        let want = products_in(
+            &small(n * n * samples, 3),
+            &small(n * n * samples, 5),
+            (n, samples),
+            &[0],
+        );
+        for got in products_launched((true, n), (1, samples, 1)) {
+            assert_eq!(got, want, "{n} x {n}");
         }
     }
 }
 
-/// Oracle: the products by hand at each key. A stage over keys is launched over `(0, keys)` and its held planes have a slice per
-/// key: each key writes its own, in both arms, and nothing past the last (the canary is kept).
+/// Oracle: the products by hand at each key, for a matrix of 5 x 5 and of 9 x 9. A stage over keys is launched over `(0, keys)`
+/// and its held planes have a slice per key: the entry binds the key as the unit's index `i`, the writer takes each key's slice
+/// at it, so each key writes its own, in both arms, and nothing past the last (the canary is kept).
 #[test]
 fn a_stage_over_keys_holds_each_key_s_values_in_its_own_slice_in_both_layouts() {
     let keys = 3;
-    let want = products_in(
-        &small(25 * keys, 3),
-        &small(25 * keys, 5),
-        (5, keys),
-        &[0, 1, 2],
-    );
-    for got in products_launched(false, (keys, keys, keys)) {
-        assert_eq!(got, want);
+    for n in [5, 9] {
+        let want = products_in(
+            &small(n * n * keys, 3),
+            &small(n * n * keys, 5),
+            (n, keys),
+            &[0, 1, 2],
+        );
+        for got in products_launched((false, n), (keys, keys, keys)) {
+            assert_eq!(got, want, "{n} x {n}");
+        }
     }
 }
 
@@ -4720,7 +4669,7 @@ fn a_team_stage_made_by_hand_that_reads_a_held_plane_is_refused_by_name_in_both_
         "Op",
         "f64",
         &sq,
-        &[typed(c, "mm", &[a, a], ""), plane, unit_sample(c)],
+        &[typed(c, "mm", &[a, a], ""), plane],
         fields,
     );
     let slots = vec![
@@ -5404,7 +5353,7 @@ enum Factor {
     Eigh,
 }
 
-/// `factor` placed by its parts in the held planes `planes` (real, int32, then work) at the unit's sample, as the held plan
+/// `factor` placed by its parts in the held planes `planes` (real, int32, then work) as the held plan
 /// places a factorisation a loop reads.
 fn held_factor(c: RxCtxPtr, factor: u32, planes: &[(&str, &str)]) -> u32 {
     let mut ops = vec![factor];
@@ -5412,7 +5361,6 @@ fn held_factor(c: RxCtxPtr, factor: u32, planes: &[(&str, &str)]) -> u32 {
         let fields = format!("(('kind', 'table_read'), ('role', 'lookup'), ('name', '{name}'))");
         ops.push(make(c, "Leaf", dtype, &[], &fields));
     }
-    ops.push(unit_sample(c));
     let ty = safe::ttype_of(c, factor).unwrap();
     let fields = format!("(('kind', 'resident'), ('literal', '{}'))", planes[0].0);
     tagged(
@@ -8110,12 +8058,12 @@ fn the_transpose_of_a_team_plane_read_by_a_product_and_an_elementwise_value_give
     assert_transpose_read_twice("transpose_team_twice", &s, &data, team, y);
 }
 
-/// The samples a thread runs in the boxed rows.
+/// The samples a thread box holds in the refusal row.
 const BOX_SAMPLES: i64 = 4;
-/// The order of the boxed rows' matrices, above the elements the thread keeps.
-const BOX_ORDER: i64 = 9;
+/// The order of the matrices the rows that hold values use, above the elements the thread keeps.
+const HELD_ORDER: i64 = 9;
 
-/// The box of the boxed rows along the samples, `stride` samples between two of a thread's samples.
+/// A box along the samples, `stride` samples between two of a thread's samples.
 fn sample_box(stride: i64) -> aether_contract::types::ThreadBox {
     aether_contract::types::ThreadBox {
         axis: Some(0),
@@ -8124,13 +8072,11 @@ fn sample_box(stride: i64) -> aether_contract::types::ThreadBox {
     }
 }
 
-/// The unit of the boxed rows, its held values planned for the box `boxed` (or unboxed): over the sample `s` (as a real),
-/// `B` the `n x n` matrix of `s` everywhere, the value every sample of a box shares `A = C C` of the matrix `C` of ones, and the stores
+/// The unit that holds values: over the sample `s` (as a real),
+/// `B` the `n x n` matrix of `s` everywhere, a value no sample's own `A = C C` of the matrix `C` of ones, and the stores
 /// `y = sum(B B + B + A)` and `z = sum(A B)`.
-fn boxed_holding(
-    boxed: Option<aether_contract::types::ThreadBox>,
-) -> (Fixture, Vec<(String, usize)>) {
-    let (c, n) = (kinds(), BOX_ORDER);
+fn holding_values() -> (Fixture, Vec<(String, usize)>) {
+    let (c, n) = (kinds(), HELD_ORDER);
     let sq = [n, n];
     let b = sample_matrix(c);
     let one = make(c, "Const", "f64", &[], "(('literal', 1.0),)");
@@ -8147,26 +8093,18 @@ fn boxed_holding(
     let d = typed(c, "add", &[typed(c, "add", &[squared, b], ""), a], "");
     let y = typed(c, "sum", &[d], "");
     let z = typed(c, "sum", &[typed(c, "mm", &[a, b], "")], "");
-    boxed_unit(c, &[("y", y), ("z", z)], boxed)
+    holding_unit(c, &[("y", y), ("z", z)])
 }
 
-/// The unit storing each scalar `(name, value)` of `stores` into its plane, its held values planned for the box `boxed` (or
-/// unboxed), and the held planes the plan makes.
-fn boxed_unit(
-    c: RxCtxPtr,
-    stores: &[(&str, u32)],
-    boxed: Option<aether_contract::types::ThreadBox>,
-) -> (Fixture, Vec<(String, usize)>) {
+/// The unit storing each scalar `(name, value)` of `stores` into its plane, and the held planes its plan makes.
+fn holding_unit(c: RxCtxPtr, stores: &[(&str, u32)]) -> (Fixture, Vec<(String, usize)>) {
     use aether_writers::unit::wing::Wing;
     let sinks: Vec<u32> = stores
         .iter()
         .map(|&(name, value)| assign(c, name, value, &[]))
         .collect();
-    let stage = aether_writers::ir::analysis::held_stage(
-        Host::FACTS,
-        &aether_contract::types::Form::Plain,
-        boxed.as_ref(),
-    );
+    let stage =
+        aether_writers::ir::analysis::held_stage(Host::FACTS, &aether_contract::types::Form::Plain);
     let (made, planes) = door_plan(c, &sinks, &stage);
     let mut slots: Vec<Slot> = stores
         .iter()
@@ -8176,9 +8114,7 @@ fn boxed_unit(
     for (name, size) in &planes {
         slots.push(held_slot(name, slots.len() as i64, *size as i64));
     }
-    let mut f = fixture(c, made, "Float64", slots);
-    f.unit.thread_box = boxed;
-    (f, planes)
+    (fixture(c, made, "Float64", slots), planes)
 }
 
 /// The `n x n` matrix of the sample `s` (as a real) everywhere.
@@ -8189,27 +8125,25 @@ fn sample_matrix(c: RxCtxPtr) -> u32 {
         c,
         "Op",
         "f64",
-        &[BOX_ORDER, BOX_ORDER],
+        &[HELD_ORDER, HELD_ORDER],
         &[s],
         "(('kind', 'splat'), ('literal', None))",
     )
 }
 
-/// The unit of the boxed loop rows, planned for the box `boxed` (or unboxed): `w = sum(M)` of the loop `M = M + B` of three
-/// trips from `M = B`, `B` the matrix of the sample everywhere, its carry held.
-fn boxed_looping(
-    boxed: Option<aether_contract::types::ThreadBox>,
-) -> (Fixture, Vec<(String, usize)>) {
+/// The unit of the loop rows: `w = sum(M)` of the loop `M = M + B` of three trips from `M = B`, `B` the matrix of the sample
+/// everywhere, its carry held.
+fn holding_loop() -> (Fixture, Vec<(String, usize)>) {
     let c = kinds();
     let b = sample_matrix(c);
     let w = typed(c, "sum", &[three_trips(c, b, b)], "");
-    boxed_unit(c, &[("w", w)], boxed)
+    holding_unit(c, &[("w", w)])
 }
 
 /// The value of the loop `M = M + step` of three trips from `M = start` (a counted loop, with no exit test: a loop the box
 /// fuses), its carry a matrix of the start's shape beside a scalar carry `t` counting the trips.
 fn three_trips(c: RxCtxPtr, start: u32, step: u32) -> u32 {
-    let shape = [BOX_ORDER, BOX_ORDER];
+    let shape = [HELD_ORDER, HELD_ORDER];
     let index = make(
         c,
         "LoopIndex",
@@ -8270,18 +8204,14 @@ fn three_trips(c: RxCtxPtr, start: u32, step: u32) -> u32 {
     shaped(c, "LoopValue", "f64", &shape, &[lp], "(('literal', 0),)")
 }
 
-/// The host run of the boxed rows' unit over `samples` samples: `y` and `z` of each sample.
-fn boxed_holding_run(
-    test: &str,
-    boxed: Option<aether_contract::types::ThreadBox>,
-    samples: usize,
-) -> [Vec<f64>; 2] {
-    let printed = boxed_run(test, boxed_holding(boxed), &["y", "z"], samples);
+/// The host run of the unit that holds values over `samples` samples: `y` and `z` of each sample.
+fn holding_values_run(test: &str, samples: usize) -> [Vec<f64>; 2] {
+    let printed = holding_run(test, holding_values(), &["y", "z"], samples);
     [0, 1].map(|k| printed[k * samples..(k + 1) * samples].to_vec())
 }
 
 /// The host run of the unit `(f, planes)` over `samples` samples, its stores `names` first: everything it prints.
-fn boxed_run(
+fn holding_run(
     test: &str,
     (f, planes): (Fixture, Vec<(String, usize)>),
     names: &[&str],
@@ -8299,132 +8229,196 @@ fn boxed_run(
     run(test, &f, &plane_driver(&lent(&driven), samples))
 }
 
-/// Oracle: the held plan's own record: a unit that holds values was planned for its box (contiguous planes, the box's axis),
-/// so a box its text cannot hold (a compensated sum, a terminated flag) cannot be dropped after the plan: without the box a
-/// device frame keeps held planes element-major, which is not the layout the plan placed. The writer refuses it by name in
-/// both arms, so the box is decided before the plan.
+/// Oracle: a unit that holds a value is never boxed, so a box that reaches a writer on such a unit is refused by name, in both
+/// writers, before any text.
 #[test]
-fn a_holding_unit_with_a_box_its_text_cannot_hold_is_refused_by_name() {
-    let compensated = aether_contract::types::SinkPolicy::Compensated {
-        plane: "y_correction".into(),
-        output_slot: Some("y".into()),
-        output_names: vec![],
-    };
-    for terminated in [false, true] {
-        let (mut f, _) = boxed_holding(Some(sample_box(1)));
-        if terminated {
-            let walk = f.unit.walk.as_mut().expect("the unit's slots");
-            let index = walk.slots.len() as i64;
-            walk.slots
-                .push(slot(Role::Terminated, "done", Dtype::F64, index));
-        } else {
-            f.unit.kind.sink = compensated.clone();
-        }
-        let host = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes());
-        let device = render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes());
-        for got in [host.map(|r| r.text), device.map(|r| r.text)] {
-            let why = got.expect_err("a holding unit with a box its text cannot hold");
-            assert!(
-                why.reason
-                    .contains("holds values and a thread box its text cannot hold"),
-                "{}",
-                why.reason
-            );
-        }
-    }
-}
-
-/// Oracle: the sums by hand, every entry of `B B + B + A` being `n s^2 + s + n` and of `A B` being `n^2 s`: a boxed unit that holds values gives each sample its own values on the host build, at strides 1 and 2,
-/// for a launch below one box, of one box, one sample above and with a last partial box. The value every sample of a box
-/// shares is written once and read by all of them; each sample's values lie in its own slices.
-#[test]
-fn a_boxed_unit_that_holds_values_gives_each_sample_its_values_at_every_launch_size() {
-    let n = BOX_ORDER as f64;
-    for (stride, launches) in [(1, [3, 4, 5, 22]), (2, [7, 8, 9, 22])] {
-        for samples in launches {
-            let test = format!("boxed_holding_{stride}_{samples}");
-            let [y, z] = boxed_holding_run(&test, Some(sample_box(stride)), samples);
-            let want_y: Vec<f64> = (0..samples)
-                .map(|s| n * n * (n * (s * s) as f64 + s as f64 + n))
-                .collect();
-            let want_z: Vec<f64> = (0..samples).map(|s| n * n * n * n * s as f64).collect();
-            assert_eq!(y, want_y, "{test}: y");
-            assert_eq!(z, want_z, "{test}: z");
-        }
-    }
-}
-
-/// Oracle: the unboxed text of the same kernel, and the sum by hand (every entry of `M` after its three trips is `4 s`): a
-/// boxed loop whose matrix carry is held gives each sample its own carry on the host build, at strides 1 and 2, for a launch
-/// below one box, of one box, one sample above and with a last partial box; every trip writes each copy's carry into its own
-/// sample's slice and reads it back there.
-#[test]
-fn a_boxed_loop_carrying_a_held_matrix_gives_each_sample_its_own_carry_at_every_launch_size() {
-    let n = BOX_ORDER as f64;
-    for (stride, launches) in [(1, [3, 4, 5, 22]), (2, [7, 8, 9, 22])] {
-        for samples in launches {
-            let test = format!("boxed_looping_{stride}_{samples}");
-            let boxed = boxed_run(
-                &test,
-                boxed_looping(Some(sample_box(stride))),
-                &["w"],
-                samples,
-            );
-            let unboxed = boxed_run(
-                &format!("{test}_unboxed"),
-                boxed_looping(None),
-                &["w"],
-                samples,
-            );
-            let want: Vec<f64> = (0..samples).map(|s| n * n * 4.0 * s as f64).collect();
-            assert_eq!(unboxed[..samples], want[..], "{test}: unboxed");
-            assert_eq!(
-                boxed[..samples],
-                unboxed[..samples],
-                "{test}: boxed against unboxed"
-            );
-        }
-    }
-}
-
-/// Oracle: the box's own rule: in a boxed unit that holds values, each copy's held value is bound at the copy's sample (the
-/// first at the thread's own `i`, the `k`-th at `i + k * stride`), every binding beside the first copy's names its sample, and
-/// the value every copy shares is bound at the first copy's sample alone.
-#[test]
-fn a_boxed_unit_binds_each_copy_s_held_values_at_the_copy_s_sample() {
-    let stride = 2;
-    let (f, _) = boxed_holding(Some(sample_box(stride)));
-    let text = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
-        .unwrap_or_else(|why| panic!("{}", why.reason))
-        .text;
-    let boxed = &text[text
-        .find("} else if (hawk_box_own")
-        .expect("the holding unit's branch over its own samples")..];
-    let boxed = &boxed[..boxed.find("} else {").expect("the plain tail")];
-    let bindings: Vec<&str> = boxed
-        .lines()
-        .filter(|line| line.contains("aether::itemAt<") && line.contains("lut_hd"))
-        .collect();
-    for k in 1..BOX_SAMPLES {
-        let copy = format!("static_cast<std::int32_t>(hawk_i) + {})", k * stride);
+fn a_unit_that_holds_a_value_is_refused_a_thread_box_by_name() {
+    let (mut f, _) = holding_values();
+    f.unit.thread_box = Some(sample_box(1));
+    let host = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes());
+    let device = render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes());
+    for got in [host.map(|r| r.text), device.map(|r| r.text)] {
+        let why = got.expect_err("a unit that holds a value, boxed");
         assert!(
-            bindings.iter().any(|line| line.contains(&copy)),
-            "copy {k}: {boxed}"
+            why.reason
+                .contains("a unit that holds a value is not boxed"),
+            "{}",
+            why.reason
         );
     }
-    let at_own: Vec<&&str> = bindings
-        .iter()
-        .filter(|line| line.contains("i.global()"))
-        .collect();
-    // the first copy's values and the shared `A` are bound at `i`; the other copies' never are
+}
+
+/// Oracle: a box its text cannot hold (a terminated flag) is dropped before any wing renders, also on a unit that holds a
+/// value: the text is the unboxed one.
+#[test]
+fn a_holding_unit_whose_box_its_text_cannot_hold_is_written_unboxed() {
+    let (mut f, _) = holding_values();
+    f.unit.thread_box = Some(sample_box(1));
+    let walk = f.unit.walk.as_mut().expect("the unit's slots");
+    let index = walk.slots.len() as i64;
+    walk.slots
+        .push(slot(Role::Terminated, "done", Dtype::F64, index));
+    for text in texts(&f) {
+        let text = text.unwrap_or_else(|why| panic!("{}", why.reason));
+        assert!(!text.contains("hawk_box_own"), "{text}");
+    }
+}
+
+/// Oracle: the sums by hand, every entry of `B B + B + A` being `n s^2 + s + n` and of `A B` being `n^2 s`: a unit that holds
+/// values gives each sample its own values on the host build, for a launch below one tile, of one, one sample above and with
+/// a last partial tile. A value no sample's own is written by every sample and read by all of them; each sample's values lie
+/// in its own slices.
+#[test]
+fn a_unit_that_holds_values_gives_each_sample_its_values_at_every_launch_size() {
+    let n = HELD_ORDER as f64;
+    for samples in [3, 4, 5, 7, 8, 9, 22] {
+        let test = format!("holding_values_{samples}");
+        let [y, z] = holding_values_run(&test, samples);
+        let want_y: Vec<f64> = (0..samples)
+            .map(|s| n * n * (n * (s * s) as f64 + s as f64 + n))
+            .collect();
+        let want_z: Vec<f64> = (0..samples).map(|s| n * n * n * n * s as f64).collect();
+        assert_eq!(y, want_y, "{test}: y");
+        assert_eq!(z, want_z, "{test}: z");
+    }
+}
+
+/// Oracle: the sum by hand (every entry of `M` after its three trips is `4 s`): a loop whose matrix carry is held gives each
+/// sample its own carry on the host build, for a launch below one tile, of one, one sample above and with a last partial tile;
+/// every trip writes the carry into the sample's own slice and reads it back there.
+#[test]
+fn a_loop_carrying_a_held_matrix_gives_each_sample_its_own_carry_at_every_launch_size() {
+    let n = HELD_ORDER as f64;
+    for samples in [3, 4, 5, 7, 8, 9, 22] {
+        let test = format!("holding_loop_{samples}");
+        let got = holding_run(&test, holding_loop(), &["w"], samples);
+        let want: Vec<f64> = (0..samples).map(|s| n * n * 4.0 * s as f64).collect();
+        assert_eq!(got[..samples], want[..], "{test}");
+    }
+}
+
+/// Oracle: a held value is bound at the unit's own sample `i`, in every binding of its slice: the text names no other sample.
+#[test]
+fn a_held_value_is_bound_at_the_unit_s_own_sample() {
+    let (f, _) = holding_values();
+    // the host keeps held planes contiguous, each slice an item bound at the sample; the device's element-major views are
+    // indexed by the sample in the line of each element
+    for text in written(&f).into_iter().take(1) {
+        let bindings: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("aether::itemAt<") && line.contains("lut_hd"))
+            .collect();
+        assert!(!bindings.is_empty(), "{text}");
+        for line in bindings {
+            assert!(line.contains("i.global()"), "{line}");
+        }
+        assert!(!text.contains("hawk_box_own"), "{text}");
+    }
+}
+
+fn chain(depth: usize) -> Fixture {
+    let (c, line) = (kinds(), [512i64]);
+    let fields = |name: &str, i: i64| {
+        format!("(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', '{name}'), ('quantity', None), ('wire_index', {i}), ('sorted', False))")
+    };
+    let a = shaped(c, "Leaf", "f64", &[], &[], &fields("a", 0));
+    let x = shaped(c, "Leaf", "f64", &line, &[], &fields("x", 1));
+    let mut acc = x;
+    for _ in 0..depth {
+        let m = typed(c, "mul", &[acc, a], "");
+        acc = typed(c, "add", &[m, x], "");
+    }
+    let slots = vec![
+        slot(Role::PlaneIn, "a", Dtype::F64, 0),
+        wide(Role::PlaneIn, "x", 1, &line),
+        wide(Role::Mutable, "y", 2, &line),
+    ];
+    fixture(c, vec![assign(c, "y", acc, &line)], "Float64", slots)
+}
+
+/// The fastest of five host renders of the chain of `depth`.
+fn fastest_chain_render(depth: usize) -> std::time::Duration {
+    let f = chain(depth);
+    (0..5)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+                .unwrap_or_else(|why| panic!("{}", why.reason));
+            start.elapsed()
+        })
+        .min()
+        .unwrap()
+}
+
+/// Oracle: the writer asks the plan about each value of a chain once, so a render grows with the depth. Four times the depth costs
+/// 4 times the time when it does and 16 times when each value's answer is worked out again down its readers to the store; the bound
+/// sits between at 10. The tests see no count of the questions asked, so the clock is the witness, at depths where a render is a
+/// few milliseconds.
+#[test]
+fn a_deep_chain_is_written_in_time_that_grows_in_proportion_to_its_depth() {
+    let (shallow, deep) = (fastest_chain_render(300), fastest_chain_render(1200));
     assert!(
-        !at_own.is_empty() && at_own.len() < bindings.len(),
-        "{boxed}"
+        deep < shallow * 10,
+        "depth 300 took {shallow:?} and depth 1200 took {deep:?}"
     );
-    for line in &bindings {
+}
+
+/// `y = L1 + L2` of two step loops over the vector `x` of `n`: the first squares each element at every step, the second takes a
+/// library product `B x`. The two bodies are slots of one scope in turn, at the same positions.
+fn sibling_loops(n: i64) -> Fixture {
+    let (c, line) = (kinds(), [n]);
+    let b = square(c, "B", 0, n);
+    let first = steps_until_three(c, (n, None), |scaled, _| {
+        typed(c, "mul", &[scaled, scaled], "")
+    });
+    let second = steps_until_three(c, (n, None), |scaled, _| typed(c, "mv", &[b, scaled], ""));
+    let both = typed(c, "add", &[first, second], "");
+    let slots = vec![
+        wide(Role::PlaneIn, "B", 0, &[n, n]),
+        wide(Role::Mutable, "x", 1, &line),
+        wide(Role::Mutable, "y", 2, &line),
+    ];
+    fixture(c, vec![assign(c, "y", both, &line)], "Float64", slots)
+}
+
+/// Each loop of two siblings is written from its own body: the product of the second is a library call in its step, the square
+/// of the first is not.
+#[test]
+fn two_sibling_loops_are_each_written_from_their_own_body() {
+    for text in written(&sibling_loops(WIDE)) {
+        assert!(text.contains("aether::rt::matVecItems("), "{text}");
+    }
+}
+
+/// `Y = W + H B` with `H = A A` held, `B` an input and `W = A * B` made before them, all of `n x n`: the second product is a
+/// matrix of more than 64 elements that no plane holds.
+fn product_held_nowhere(n: i64) -> Fixture {
+    let (c, sq) = (kinds(), [n, n]);
+    let a = square(c, "A", 0, n);
+    let b = square(c, "B", 1, n);
+    let w = typed(c, "mul", &[a, b], "");
+    let held_product = held(c, typed(c, "mm", &[a, a], ""), "hd0", &sq);
+    let q = typed(c, "mm", &[held_product, b], "");
+    let u = typed(c, "add", &[w, q], "");
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::PlaneIn, "B", 1, &sq),
+        wide(Role::Mutable, "Y", 2, &sq),
+        held_slot("hd0", 3, n * n),
+    ];
+    fixture(c, vec![assign(c, "Y", u, &sq)], "Float64", slots)
+}
+
+/// A matrix product of more than 64 elements is read by an elementwise value only where a plane holds it: no plane, no text. That is
+/// what lets the answers a writer keeps for its elementwise values ignore the text a product has been given.
+#[test]
+fn a_matrix_product_no_plane_holds_that_an_elementwise_value_reads_is_refused_by_name() {
+    for text in texts(&product_held_nowhere(WIDE)) {
+        let why = text.expect_err("a product no plane holds is refused");
         assert!(
-            line.contains("i.global()") || line.contains("aether::SampleIndex::make("),
-            "{line}"
+            why.reason.contains("the plan holds nowhere (mm)"),
+            "{}",
+            why.reason
         );
     }
 }

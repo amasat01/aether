@@ -223,6 +223,10 @@ pub struct Frame<'e> {
     pub thread_elements_max: usize,
     /// Where the held plan has each matrix above that limit live, by handle, asked of the door once.
     lives: std::cell::RefCell<std::collections::HashMap<u32, crate::ir::analysis::Lives>>,
+    /// How the writer's own questions "is it fused", "is it written straight" were answered for each node of the walk.
+    pub(crate) settled: ops::Settled,
+    /// What the walk's own nodes and sinks state about the planes read and corrected, taken once when the frame is made.
+    walk_reads: linalg::WalkReads,
     /// The wing the unit is written for, as the core reads it.
     wing: WingView,
     /// The banded `sincos` pairs bound so far, by the position of the shared operand: the names of the sine and the cosine.
@@ -266,11 +270,7 @@ impl Frame<'_> {
     }
     /// The stage the unit's held values are planned and classed for.
     pub fn held_stage(&self) -> raptor_door::decl::rw_held_stage {
-        crate::ir::analysis::held_stage(
-            self.wing.facts,
-            &self.unit.form,
-            self.unit.thread_box.as_ref(),
-        )
+        crate::ir::analysis::held_stage(self.wing.facts, &self.unit.form)
     }
     /// The text a node's field holds, without quotes; empty when the field holds nothing.
     pub fn field_text(&self, h: u32, f: &str) -> Result<String, Refusal> {

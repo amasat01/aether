@@ -110,6 +110,7 @@ pub(super) fn render_frame_over<'e>(
         sinks,
         (block_fold, crate::ir::thread_elements_max(ctx)?),
     );
+    f.walk_reads = linalg::WalkReads::of(&f)?;
     f.returns = returns;
     f.edge_lanes = phase.is_some_and(|p| p.edge_lanes);
     f.group_phase = phase.is_some();
@@ -411,6 +412,7 @@ fn new_frame<'e>(
         outside,
         forced,
     ) = rows;
+    let walk_nodes = nodes.len();
     Frame {
         table: Table::build(
             ctx,
@@ -422,6 +424,8 @@ fn new_frame<'e>(
         block_fold,
         thread_elements_max,
         lives: Default::default(),
+        walk_reads: Default::default(),
+        settled: ops::Settled::new(walk_nodes),
         names: Namer::default(),
         needs: Default::default(),
         slot: Default::default(),

@@ -996,10 +996,65 @@ fn is_stored_into_team(f: &Frame, p: usize) -> bool {
             .all(|&(u, slot)| slot == 0 && is_team_store(f, u))
 }
 
+/// The answers of `is_written_straight` and `is_fused` for the nodes of the walk. Both ask the same question again down the
+/// readers to the sink for every node, so a chain would cost the square of its depth. Nothing they read changes during a
+/// render: the walk's rows, the plan, the unit and the wing's facts are fixed, a frame's group phase is set once before the first
+/// line, and the open loop scopes and the texts written so far are not read for a node of the walk: the operands and the readers
+/// of a walk node are walk nodes, a loop's carries and indices are slots of a scope and never one of them, and a product's
+/// text is read only for a matrix product of more than 64 elements that no held plane places, which the render refuses by name
+/// at that node. A slot of a loop scope is not kept: its position is the next scope's.
+#[derive(Default)]
+pub(crate) struct Settled {
+    /// `is_fused` by position of the walk.
+    fused: std::cell::RefCell<Vec<Option<bool>>>,
+    /// `is_written_straight` by position of the walk.
+    straight: std::cell::RefCell<Vec<Option<bool>>>,
+}
+
+impl Settled {
+    /// No answer yet for any of the `walk_nodes` nodes of the walk.
+    pub(crate) fn new(walk_nodes: usize) -> Self {
+        Settled {
+            fused: std::cell::RefCell::new(vec![None; walk_nodes]),
+            straight: std::cell::RefCell::new(vec![None; walk_nodes]),
+        }
+    }
+}
+
+/// The answer of `ask` for the node `p`, kept for a node of the walk (see `Settled`).
+fn settled(
+    f: &Frame,
+    p: usize,
+    answers: fn(&Settled) -> &std::cell::RefCell<Vec<Option<bool>>>,
+    ask: fn(&Frame, usize) -> Result<bool, Refusal>,
+) -> Result<bool, Refusal> {
+    let answers = answers(&f.settled);
+    if let Some(Some(known)) = answers.borrow().get(p) {
+        return Ok(*known);
+    }
+    let answer = ask(f, p)?;
+    if let Some(slot) = answers.borrow_mut().get_mut(p) {
+        *slot = Some(answer);
+    }
+    Ok(answer)
+}
+
 /// Whether the elementwise value at `p` is written straight into the plane of its only reader, a store of the whole value:
 /// one rolled loop over its elements, its elementwise operands computed inside that loop. A matrix past the thread's limit is
 /// so when the plan says STRAIGHT, a smaller one when its operands all read by element.
 fn is_written_straight(f: &Frame, p: usize) -> Result<bool, Refusal> {
+    settled(f, p, |s| &s.straight, written_straight_now)
+}
+
+/// Whether the elementwise value at `p` is computed inside the loop of the value it feeds: every reader is written by
+/// element (straight into a store, or itself computed in such a loop). A matrix past the thread's limit is so when the plan
+/// says AT_READER, a smaller one when it reads by element itself.
+fn is_fused(f: &Frame, p: usize) -> Result<bool, Refusal> {
+    settled(f, p, |s| &s.fused, fused_now)
+}
+
+/// `is_written_straight` worked out afresh.
+fn written_straight_now(f: &Frame, p: usize) -> Result<bool, Refusal> {
     let (planned, team) = match lives(f, p)? {
         Lives::Thread => (
             by_element_in_the_thread(f, p)?
@@ -1034,10 +1089,8 @@ fn by_element_in_the_thread(f: &Frame, p: usize) -> Result<bool, Refusal> {
     Ok(n.rank() < 2 || n.numel() > f.thread_elements_max || linalg::held_leaf(f, p)?.is_some())
 }
 
-/// Whether the elementwise value at `p` is computed inside the loop of the value it feeds: every reader is written by
-/// element (straight into a store, or itself computed in such a loop). A matrix past the thread's limit is so when the plan
-/// says AT_READER, a smaller one when it reads by element itself.
-fn is_fused(f: &Frame, p: usize) -> Result<bool, Refusal> {
+/// `is_fused` worked out afresh.
+fn fused_now(f: &Frame, p: usize) -> Result<bool, Refusal> {
     let (planned, planned_by_plan) = match lives(f, p)? {
         Lives::Thread => (is_wide_elementwise(f, p) && reads_by_element(f, p), false),
         Lives::AtReader => (is_wide_elementwise(f, p), true),

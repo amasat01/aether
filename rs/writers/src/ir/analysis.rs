@@ -4,7 +4,7 @@
 //! context.
 use crate::ir::refused;
 use aether_contract::refuse::{fault, nib, Refusal, RefusalKind};
-use aether_contract::types::{Form, ThreadBox};
+use aether_contract::types::Form;
 use aether_contract::wing::WingFacts;
 use raptor_door::decl::{rw_held_stage, rx_ctx};
 use raptor_door::decl::{RW_HELD_CONTIGUOUS, RW_HELD_ELEMENT_MAJOR, RW_HELD_ONCE, RW_HELD_SAMPLE};
@@ -417,21 +417,19 @@ pub enum Lives {
 
 /// The stage a unit's held values are planned and classed for, the one record both door calls take: a stage that runs once
 /// ranges over the run, every other over the samples; its held planes are element-major exactly when the wing runs one sample
-/// per thread and the unit is neither a team stage nor a box, whose axis the record states (-1: no box).
-pub fn held_stage(facts: &WingFacts, form: &Form, thread_box: Option<&ThreadBox>) -> rw_held_stage {
-    let thread_form = !matches!(form, Form::TeamStage(_)) && thread_box.is_none();
+/// per thread and the unit is not a team stage.
+pub fn held_stage(facts: &WingFacts, form: &Form) -> rw_held_stage {
     rw_held_stage {
         unit: if matches!(form, Form::Once) {
             RW_HELD_ONCE
         } else {
             RW_HELD_SAMPLE
         },
-        layout: if facts.sample_per_thread && thread_form {
+        layout: if facts.sample_per_thread && !matches!(form, Form::TeamStage(_)) {
             RW_HELD_ELEMENT_MAJOR
         } else {
             RW_HELD_CONTIGUOUS
         },
-        box_axis: thread_box.and_then(|b| b.axis).unwrap_or(-1),
     }
 }
 
