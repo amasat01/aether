@@ -139,13 +139,14 @@ fn unspelled(_: Declines) -> Refusal {
 /// has no recorded type or a lane row has no spelling: the old rule for keeping the per-sample loop there is not written.
 pub fn loop_interchange_text(
     segs: &SampleSegments,
+    (unit, bound): (&str, &StackBound),
     needs: &mut aether_writers::body::frame::needs::Needs,
 ) -> Result<String, Refusal> {
     // the lane proxies read their rows through the tile-lane helper
     if !segs.proxies.is_empty() {
         needs.record(aether_writers::body::frame::needs::Need::TileLane)
     }
-    build(segs)
+    build(segs, (unit, bound), needs)
 }
 
 /// What the cut body says about its names: those each segment declares, the plane views, and the names each segment and each
@@ -237,10 +238,126 @@ fn crossing_rows(segs: &SampleSegments, names: &CutNames) -> Result<Rows, Refusa
     Ok(rows)
 }
 
+/// What bounds the tile of the interchanged loops by the stack: the bytes the build allows one thread's stack (none when it states
+/// none), those the function's other stack arrays take, the smallest tile it may lower to, and the bytes of a real.
+pub struct StackBound<'a> {
+    /// The build's bytes of one thread's stack.
+    pub limit: Option<i64>,
+    /// The other stack arrays of the function: the body's frame arrays and factor structs.
+    pub others: &'a [(String, usize)],
+    /// The smallest tile the loops are lowered to.
+    pub tile_min: i64,
+    /// The bytes of the unit's real.
+    pub real_bytes: i64,
+}
+
+/// The most samples a tile holds: `kHostLoopRegisters` vectors of the widest the host spells (64 bytes), over the lane's bytes.
+fn widest_tile(real_bytes: i64) -> i64 {
+    8 * 64 / real_bytes.max(1)
+}
+
+/// The bytes of one lane of a value of the type: the lane's element, as many times as the value has entries.
+fn tile_row_bytes(ty: &Ty, real_bytes: i64) -> i64 {
+    let element = if is_real(ty) {
+        real_bytes
+    } else {
+        aether_writers::spell::group::element_bytes(&ty.dtype) as i64
+    };
+    element * width(ty) as i64
+}
+
+/// The arrays the tile loop declares, each with its name and the bytes of one sample of the tile.
+fn tile_rows(segs: &SampleSegments, rows: &Rows, real_bytes: i64) -> Vec<(String, i64)> {
+    let mut out = vec![
+        ("hawk_on".to_string(), real_bytes),
+        ("hawk_ron".to_string(), real_bytes),
+    ];
+    for (x, (t, _)) in &rows.map {
+        out.push((format!("hawk_r_{x}"), tile_row_bytes(t, real_bytes)));
+    }
+    let mut planes: Vec<(&String, usize)> = segs.proxies.iter().map(|x| (&x.1, x.2)).collect();
+    planes.sort();
+    planes.dedup();
+    for (plane, wide) in planes {
+        out.push((format!("hawk_row_{plane}"), wide as i64 * real_bytes));
+    }
+    for (k, lp) in segs.loops.iter().enumerate() {
+        if let Some(b) = &lp.bounds {
+            let bytes = aether_writers::spell::group::element_bytes(&b.0) as i64;
+            out.push((format!("hawk_b{k}"), bytes));
+            out.push((format!("hawk_e{k}"), bytes));
+        }
+    }
+    out
+}
+
+/// The tile cap the loops need, if any, and the bytes each tile row takes at the widest tile the cap allows.
+type TileChoice = (Option<i64>, Vec<(String, usize)>);
+
+/// The tile the loops run at: the host's constant, lowered to the most samples that keep the function's stack arrays (the lane rows
+/// at that tile and `bound.others`) within the build's bytes, down to `bound.tile_min`; refused by name when that still passes
+/// them. Returns the cap, if the constant needs one, and the bytes each row takes at the widest tile the cap allows.
+fn bounded_tile(
+    unit: &str,
+    rows: &[(String, i64)],
+    bound: &StackBound,
+) -> Result<TileChoice, Refusal> {
+    let widest = widest_tile(bound.real_bytes);
+    let per_sample: i64 = rows.iter().map(|r| r.1).sum();
+    let others: i64 = bound.others.iter().map(|a| a.1 as i64).sum();
+    let at = |tile: i64| -> Vec<(String, usize)> {
+        rows.iter()
+            .map(|(name, bytes)| (name.clone(), (bytes * tile) as usize))
+            .collect()
+    };
+    let Some(limit) = bound.limit else {
+        return Ok((None, at(widest)));
+    };
+    // the bound is of what the frame adds: a function with no frame array is written as it was
+    if !bound
+        .others
+        .iter()
+        .any(|(name, _)| name.starts_with("hawk_fr"))
+    {
+        return Ok((None, at(widest)));
+    }
+    if others + per_sample * widest <= limit {
+        return Ok((None, at(widest)));
+    }
+    let fits = (limit - others).max(0) / per_sample.max(1);
+    let cap = fits.max(bound.tile_min).min(widest);
+    if others + per_sample * cap > limit {
+        let kept: i64 = bound
+            .others
+            .iter()
+            .filter(|(name, _)| !name.starts_with("hawk_fr"))
+            .map(|a| a.1 as i64)
+            .sum();
+        // the rows and structs alone are past the bytes at the smallest tile: written as they were
+        if kept + per_sample * bound.tile_min > limit {
+            return Ok((None, at(widest)));
+        }
+        return Err(nib(format!(
+            "{unit}: the stack arrays of the host function take {} bytes at the smallest interchange tile of {} samples, past the {limit} bytes of one thread's stack the build allows",
+            others + per_sample * cap,
+            bound.tile_min
+        )));
+    }
+    Ok((Some(cap), at(cap)))
+}
+
 /// The declarations ahead of the tile loop: the tile bounds, the lane rows, the plane rows and the runtime bounds' arrays.
-fn tile_decls(segs: &SampleSegments, rows: &Rows) -> Result<Vec<String>, Refusal> {
+fn tile_decls(
+    segs: &SampleSegments,
+    rows: &Rows,
+    cap: Option<i64>,
+) -> Result<Vec<String>, Refusal> {
+    let tile = match cap {
+        Some(cap) => format!("hawk_abi::kHostLoopTile < {cap} ? hawk_abi::kHostLoopTile : {cap}"),
+        None => "hawk_abi::kHostLoopTile".to_string(),
+    };
     let mut lines: Vec<String> = vec![
-        "    constexpr aether::offset_t hawk_tile = hawk_abi::kHostLoopTile;".into(),
+        format!("    constexpr aether::offset_t hawk_tile = {tile};"),
         "    const aether::offset_t hawk_lo = static_cast<aether::offset_t>(base);".into(),
         "    const aether::offset_t hawk_hi =".into(),
         "        static_cast<aether::offset_t>(base + count);".into(),
@@ -391,11 +508,17 @@ fn segment_body(
 }
 
 /// The text of the interchanged loops.
-fn build(segs: &SampleSegments) -> Result<String, Refusal> {
+fn build(
+    segs: &SampleSegments,
+    (unit, bound): (&str, &StackBound),
+    needs: &mut aether_writers::body::frame::needs::Needs,
+) -> Result<String, Refusal> {
     let n = segs.loops.len();
     let names = cut_names(segs);
     let rows = crossing_rows(segs, &names)?;
-    let mut lines = tile_decls(segs, &rows)?;
+    let (cap, bytes) = bounded_tile(unit, &tile_rows(segs, &rows, bound.real_bytes), bound)?;
+    needs.stack_arrays.extend(bytes);
+    let mut lines = tile_decls(segs, &rows, cap)?;
     let mut proxies = segs.proxies.clone();
     proxies.sort();
     let proxy_lines: Vec<String> = proxies.iter().map(|p| proxy_line(p, "hawk_t")).collect();

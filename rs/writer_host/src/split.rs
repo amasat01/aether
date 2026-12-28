@@ -705,6 +705,46 @@ pub struct SplitRequest<'a> {
     pub real_bytes: i64,
 }
 
+/// Lowers the tile, down to `tile_min`, until the lane rows (`lane_bytes` per sample of the tile) and the other stack arrays of
+/// the function (`arrays`) fit the bytes the build allows one host thread's stack; refuses by name when `tile_min` still passes
+/// them.
+fn lower_tile_for_stack(
+    unit: &Unit,
+    rule: &mut TileRule,
+    tile_min: i64,
+    arrays: &[(String, usize)],
+) -> Result<(), Refusal> {
+    let Some(limit) = unit.build.form.host_stack_bytes.filter(|bytes| *bytes > 0) else {
+        return Ok(());
+    };
+    let (frames, kept): (Vec<_>, Vec<_>) = arrays
+        .iter()
+        .partition(|(name, _)| name.starts_with("hawk_fr"));
+    // the bound is of what the frame adds: a function with no frame array is written as it was
+    if frames.is_empty() {
+        return Ok(());
+    }
+    let others: i64 = arrays.iter().map(|a| a.1 as i64).sum();
+    let lanes = |tile: i64| rule.lane_bytes * tile;
+    if others + lanes(rule.tile) > limit {
+        let fits = ((limit - others).max(0) / rule.lane_bytes.max(1)).max(0);
+        let lowered = (fits - fits % GUARD_BLOCK).max(tile_min).min(rule.tile);
+        if others + lanes(lowered) > limit {
+            // the rows and structs alone, with no frame array, are past the bytes at the smallest tile: written as they were
+            if kept.iter().map(|a| a.1 as i64).sum::<i64>() + lanes(tile_min) > limit {
+                return Ok(());
+            }
+            return Err(nib(format!(
+                "{}: the stack arrays of the host function take {} bytes at the smallest tile of {tile_min} samples, past the {limit} bytes of one thread's stack the build allows",
+                unit.name,
+                others + lanes(lowered)
+            )));
+        }
+        rule.tile = lowered;
+    }
+    Ok(())
+}
+
 /// The sample split of a finishing kernel as a unit's pieces, or `None` when the body is not of
 /// that shape (the unit then
 /// takes the interchanged loops, if it has any).
@@ -736,13 +776,14 @@ pub fn split_unit(
         .lanes
         .tile
         .ok_or_else(|| nib("a spec without the tile bounds"))?;
-    let rule = tile_rule(
+    let mut rule = tile_rule(
         lane_bytes(&split, guards.len(), real_bytes),
         split.op_count,
         split.stop,
         unit.machine.caches.as_ref(),
         bounds,
     );
+    lower_tile_for_stack(unit, &mut rule, bounds.0, &needs.stack_arrays)?;
     let text = interchange_text(&split, guards, finish, rule.tile)
         .map_err(|_| nib("a lane row of an unspelled type"))?;
     let masks = host_mask_helpers(Some(count)).replacen(

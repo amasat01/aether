@@ -98,6 +98,7 @@ pub(super) fn render_frame_over<'e>(
         reached_only(ctx, walk, &rows, &sinks, &mut outside)?;
     }
     let forced = forced_reads(ctx, &rows.nodes, &rows.opp)?;
+    let grouping = crate::ir::analysis::grouping_of(ctx, walk, unit)?;
     let mut f = new_frame(
         ctx,
         walk,
@@ -109,11 +110,14 @@ pub(super) fn render_frame_over<'e>(
         &guard,
         sinks,
         (block_fold, crate::ir::thread_elements_max(ctx)?),
+        crate::ir::analysis::held_stage(wing.facts, &unit.form, &unit.build.form, grouping),
     );
+    f.keyed = grouping == crate::ir::analysis::Grouping::Key;
     f.walk_reads = linalg::WalkReads::of(&f)?;
     f.returns = returns;
     f.edge_lanes = phase.is_some_and(|p| p.edge_lanes);
     f.group_phase = phase.is_some();
+    f.phase_index = phase.map_or(0, |p| p.phase);
     f.pointer_outputs = phase
         .map(|p| p.pointer_outputs.to_vec())
         .unwrap_or_default();
@@ -399,6 +403,7 @@ fn new_frame<'e>(
     guard: &GuardPlan,
     sinks: Vec<u32>,
     (block_fold, thread_elements_max): (bool, usize),
+    stage: raptor_door::decl::rw_held_stage,
 ) -> Frame<'e> {
     let one_trip = emit.as_ref().is_some_and(|e| e.one_trip());
     let (
@@ -423,6 +428,11 @@ fn new_frame<'e>(
         buf: Buffer::new(guard.head.clone(), guard.indent.clone()),
         block_fold,
         thread_elements_max,
+        stage,
+        stack_arrays: vec![],
+        key_arrays: vec![],
+        phase_index: 0,
+        keyed: false,
         lives: Default::default(),
         walk_reads: Default::default(),
         settled: ops::Settled::new(walk_nodes),

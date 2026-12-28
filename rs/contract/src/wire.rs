@@ -253,7 +253,7 @@ record!(TeamStage, "team stage", [grid, planes, reads, steps, active]);
 record!(FusedLane, "fused lane", [name, sinks]);
 #[rustfmt::skip]
 record!(FormSettings, "form settings", [lazy_leaf_width, rolled_fold_min, lean_width,
-    uniform_run]);
+    uniform_run, held_frame_bytes, host_stack_bytes, group_local_scratch_bytes]);
 record!(LaneSettings, "lane settings", [run_max, block_run, tile]);
 #[rustfmt::skip]
 record!(FoldLimits, "fold limits", [k_max, regs_base, regs_column, residency_regs]);
@@ -646,6 +646,9 @@ mod tests {
                     rolled_fold_min: 4,
                     lean_width: None,
                     uniform_run: Some(2),
+                    held_frame_bytes: None,
+                    host_stack_bytes: None,
+                    group_local_scratch_bytes: None,
                 },
                 fold_form: FoldForm::Auto,
                 lanes: LaneSettings {

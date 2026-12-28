@@ -100,6 +100,20 @@ pub const INDEPENDENT_ITERATIONS: &str = r####"#if defined(__clang__)
 #elif defined(__GNUC__)
 #pragma GCC ivdep
 #endif"####;
+/// The statement that asks the compiler to vectorize a loop whose body declares an array of the body's frame. The array is the
+/// loop body's own, which the compiler keeps at one address for every iteration: no promise of independent iterations may
+/// stand over it. Clang keeps `vectorize(enable)` and its legality check; gcc is given no `ivdep`, which like clang's
+/// `assume_safety` lets the lanes share the one array (a run under that promise gave 500 of 1003 values wrong).
+pub const FRAME_ITERATIONS: &str = r####"#if defined(__clang__)
+#pragma clang loop vectorize(enable)
+#endif"####;
+/// [`TRIP_ITERATIONS`] for a trip loop whose body declares an array of the body's frame: the iteration hint stays and gcc's
+/// promise of independent iterations goes, for the reason [`FRAME_ITERATIONS`] gives.
+pub const FRAME_TRIP_ITERATIONS: &str = r####"#if defined(__clang__) && defined(__aarch64__)
+#pragma clang loop vectorize(enable) interleave_count(4)
+#elif defined(__clang__)
+#pragma clang loop vectorize(enable)
+#endif"####;
 /// The helpers of the interchanged lane loops.
 pub const INTERCHANGE_HELPERS: &str = r####"#if defined(__aarch64__)
 #include <algorithm>

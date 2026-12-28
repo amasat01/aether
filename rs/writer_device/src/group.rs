@@ -205,6 +205,7 @@ pub fn group_body(ctx: RxCtxPtr, walk: u32, unit: &Unit, group: u32) -> Result<R
             PhaseForm {
                 edge_lanes: before + after != 0,
                 pointer_outputs: &outputs,
+                phase: 0,
             },
         )?;
         needs.merge(&phase.needs);

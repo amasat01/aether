@@ -23,15 +23,7 @@ pub const LOOP_INDENT: &str = "            ";
 /// The `Group` node among the unit's sinks, if there is one. A unit with no walk (`walk` is `u32::MAX`) has none: its sinks are
 /// not nodes of this context, and the render refuses it by name.
 pub fn of(ctx: RxCtxPtr, walk: u32, unit: &Unit) -> Result<Option<u32>, Refusal> {
-    if walk == u32::MAX {
-        return Ok(None);
-    }
-    for &sink in &unit.sinks {
-        if safe::class_is(ctx, sink, "Group").map_err(refused)? {
-            return Ok(Some(sink));
-        }
-    }
-    Ok(None)
+    crate::ir::analysis::group_sink(ctx, walk, unit)
 }
 
 /// One sample axis of the launch: its extent, its stride (samples between two neighbours along it) and whether it spans a group.

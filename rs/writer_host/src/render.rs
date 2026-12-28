@@ -4,7 +4,10 @@
 //! this build: <construct>`.
 use super::text::*;
 use crate::interchange;
-use crate::lane_text::{host_mask_helpers, INDEPENDENT_ITERATIONS};
+use crate::lane_text::{
+    host_mask_helpers, FRAME_ITERATIONS, FRAME_TRIP_ITERATIONS, INDEPENDENT_ITERATIONS,
+    TRIP_ITERATIONS,
+};
 use crate::split;
 use aether_contract::answer::Facts;
 use aether_contract::answer::Meta;
@@ -478,7 +481,24 @@ fn interchange_of(
         "        ",
         &cut,
     )?;
-    let text = interchange::loop_interchange_text(&segments, &mut needs)?;
+    let others: Vec<(String, usize)> = input
+        .needs
+        .stack_arrays
+        .iter()
+        .chain(&needs.stack_arrays)
+        .cloned()
+        .collect();
+    let bound = interchange::StackBound {
+        limit: unit.build.form.host_stack_bytes.filter(|bytes| *bytes > 0),
+        others: &others,
+        tile_min: unit.build.lanes.tile.map_or(8, |tile| tile.0).max(1),
+        real_bytes: if mode_of(unit.scalar).real == "float" {
+            4
+        } else {
+            8
+        },
+    };
+    let text = interchange::loop_interchange_text(&segments, (&unit.name, &bound), &mut needs)?;
     Ok(Interchange {
         text: Some(text),
         needs,
@@ -682,9 +702,23 @@ pub fn render(ctx: RxCtxPtr, walk: u32, input: &Render) -> Result<Written, Refus
     parts.extend(companion_folds(ctx, walk, &shape.walk, &name, &companions)?);
     let vectorised =
         shape.boxed.is_none() && !two_path && vectorises(ctx, walk, &shape.walk, &unit.machine)?;
+    let arrays: Vec<(String, usize)> = input
+        .needs
+        .stack_arrays
+        .iter()
+        .chain(&interchange.needs.stack_arrays)
+        .cloned()
+        .collect();
+    check_stack(unit, &arrays)?;
+    let mut text = aether_writers::body::function::resume_lines(&parts.join("\n"))
+        .replace("HAWK_LANE_T", m.real);
+    // a loop whose body declares an array of the frame carries no promise of independent iterations
+    if arrays.iter().any(|(name, _)| name.starts_with("hawk_fr")) {
+        text = text.replace(INDEPENDENT_ITERATIONS, FRAME_ITERATIONS);
+        text = text.replace(TRIP_ITERATIONS, FRAME_TRIP_ITERATIONS);
+    }
     Ok(Written {
-        text: aether_writers::body::function::resume_lines(&parts.join("\n"))
-            .replace("HAWK_LANE_T", m.real),
+        text,
         body: input.body.clone(),
         entry: name,
         meta: Meta {
@@ -695,6 +729,43 @@ pub fn render(ctx: RxCtxPtr, walk: u32, input: &Render) -> Result<Written, Refus
         },
         facts: Facts::default(),
     })
+}
+
+/// Refuses by name a host function whose frame arrays push its stack arrays, summed as if every one were live at once, past the
+/// bytes the build allows one host thread's stack, or that declares a frame array under a build that states no bound. The sum
+/// counts no reuse, so it holds at every optimisation level. The bound is of what the frame adds: a function with no frame array,
+/// or whose other arrays (rows, factor structs, a group's scratch) are alone past the bytes, was written before the frame
+/// existed and is written as it was.
+fn check_stack(unit: &Unit, arrays: &[(String, usize)]) -> Result<(), Refusal> {
+    let limit = unit.build.form.host_stack_bytes.unwrap_or(0);
+    let framed = arrays.iter().any(|(name, _)| name.starts_with("hawk_fr"));
+    // a build that states no bound (zero) gives no frame: a frame array is refused, any other array is the build's own concern
+    if !framed {
+        return Ok(());
+    }
+    let sum: usize = arrays.iter().map(|a| a.1).sum();
+    let others: usize = arrays
+        .iter()
+        .filter(|(name, _)| !name.starts_with("hawk_fr"))
+        .map(|a| a.1)
+        .sum();
+    if limit > 0 && (sum as i64 <= limit || others as i64 > limit) {
+        return Ok(());
+    }
+    let named: Vec<String> = arrays
+        .iter()
+        .map(|(n, b)| format!("{n} {b} bytes"))
+        .collect();
+    let bound = if limit > 0 {
+        format!("past the {limit} bytes of one thread's stack the build allows")
+    } else {
+        "and the build states no bound of one thread's stack, so it gives no frame".to_string()
+    };
+    Err(nib(format!(
+        "{}: the stack arrays of the host function take {sum} bytes, {bound} ({})",
+        unit.name,
+        named.join(", ")
+    )))
 }
 
 /// The lane form of a walk: whether the host loop runs its lanes side by side, the lane-guard names

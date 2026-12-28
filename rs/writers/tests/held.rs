@@ -367,7 +367,7 @@ fn build_and_run(test: &str, text: &str, main: &str, extra: &[&str]) -> Vec<f64>
     let eagle = std::env::var("HAWK_EAGLE_INCLUDE")
         .expect("HAWK_EAGLE_INCLUDE names the folder holding plugin/gref_layout.h");
     let aether = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-    let dir = std::env::temp_dir().join(format!("aether_held_{test}_{}", std::process::id()));
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("aether_held_{test}"));
     std::fs::create_dir_all(&dir).unwrap();
     let source = dir.join("k.cpp");
     std::fs::write(&source, format!("{text}\n#include <cstdio>\n{main}")).unwrap();
@@ -2882,13 +2882,48 @@ fn a_sample_split_whose_step_reads_a_wide_mutable_plane_by_value_is_refused_nami
 /// The stage of a plain host unit, which the door's plan and class are asked for here.
 fn host_stage() -> raptor_door::decl::rw_held_stage {
     use aether_writers::unit::wing::Wing;
-    aether_writers::ir::analysis::held_stage(Host::FACTS, &aether_contract::types::Form::Plain)
+    plain_stage(Host::FACTS, 0)
+}
+
+/// The build's form numbers of a host unit that states `frame` bytes for the body's frame (none when 0).
+fn frame_settings(frame: i64) -> aether_contract::types::FormSettings {
+    aether_contract::types::FormSettings {
+        lazy_leaf_width: 8,
+        rolled_fold_min: 4,
+        lean_width: None,
+        uniform_run: None,
+        held_frame_bytes: (frame > 0).then_some(frame),
+        host_stack_bytes: (frame > 0).then_some(393_216),
+        group_local_scratch_bytes: None,
+    }
+}
+
+/// The stage of a plain unit of the wing `facts` over a build that gives its body `frame` bytes.
+fn plain_stage(
+    facts: &aether_contract::wing::WingFacts,
+    frame: i64,
+) -> raptor_door::decl::rw_held_stage {
+    stage_over(facts, frame, aether_writers::ir::analysis::Grouping::None)
+}
+
+/// The stage of a plain unit of the wing `facts` that holds `grouping`, over a build that gives its body `frame` bytes.
+fn stage_over(
+    facts: &aether_contract::wing::WingFacts,
+    frame: i64,
+    grouping: aether_writers::ir::analysis::Grouping,
+) -> raptor_door::decl::rw_held_stage {
+    aether_writers::ir::analysis::held_stage(
+        facts,
+        &aether_contract::types::Form::Plain,
+        &frame_settings(frame),
+        grouping,
+    )
 }
 
 /// The stage of a plain device unit, whose held planes are element-major.
 fn device_stage() -> raptor_door::decl::rw_held_stage {
     use aether_writers::unit::wing::Wing;
-    aether_writers::ir::analysis::held_stage(Device::FACTS, &aether_contract::types::Form::Plain)
+    plain_stage(Device::FACTS, 0)
 }
 
 /// Oracle: the layout is the wing's one-sample-per-thread fact on a thread stage only; a team stage keeps contiguous planes, and
@@ -2909,7 +2944,12 @@ fn a_stage_states_its_layout_from_the_wing_and_its_range_from_the_unit() {
         active: None,
     });
     let stated = |facts, form: &Form| {
-        let stage = held_stage(facts, form);
+        let stage = held_stage(
+            facts,
+            form,
+            &frame_settings(0),
+            aether_writers::ir::analysis::Grouping::None,
+        );
         (stage.unit, stage.layout)
     };
     let (device, host) = (Device::FACTS, Host::FACTS);
@@ -2964,6 +3004,7 @@ fn door_plan(
             planes.as_mut_ptr(),
             planes.len(),
             &mut npl,
+            std::ptr::null_mut(),
         )
     };
     assert_eq!(status, 0, "{}", safe::last_error(c));
@@ -5314,7 +5355,7 @@ fn every_device_text_that_holds_a_value_builds_on_this_machine() {
     let raptor = std::env::var("RAPTOR_IR")
         .expect("RAPTOR_IR names the raptor tree whose core headers the text includes");
     let aether = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-    let dir = std::env::temp_dir().join(format!("aether_held_device_{}", std::process::id()));
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("aether_held_device");
     std::fs::create_dir_all(&dir).unwrap();
     let mut failed = vec![];
     for (name, f) in every_held_fixture() {
@@ -8076,6 +8117,11 @@ fn sample_box(stride: i64) -> aether_contract::types::ThreadBox {
 /// `B` the `n x n` matrix of `s` everywhere, a value no sample's own `A = C C` of the matrix `C` of ones, and the stores
 /// `y = sum(B B + B + A)` and `z = sum(A B)`.
 fn holding_values() -> (Fixture, Vec<(String, usize)>) {
+    holding_values_in(0)
+}
+
+/// `holding_values` over a build that gives the body's frame `frame` bytes.
+fn holding_values_in(frame: i64) -> (Fixture, Vec<(String, usize)>) {
     let (c, n) = (kinds(), HELD_ORDER);
     let sq = [n, n];
     let b = sample_matrix(c);
@@ -8093,18 +8139,26 @@ fn holding_values() -> (Fixture, Vec<(String, usize)>) {
     let d = typed(c, "add", &[typed(c, "add", &[squared, b], ""), a], "");
     let y = typed(c, "sum", &[d], "");
     let z = typed(c, "sum", &[typed(c, "mm", &[a, b], "")], "");
-    holding_unit(c, &[("y", y), ("z", z)])
+    holding_unit_in_frame(c, &[("y", y), ("z", z)], frame)
 }
 
 /// The unit storing each scalar `(name, value)` of `stores` into its plane, and the held planes its plan makes.
 fn holding_unit(c: RxCtxPtr, stores: &[(&str, u32)]) -> (Fixture, Vec<(String, usize)>) {
+    holding_unit_in_frame(c, stores, 0)
+}
+
+/// `holding_unit` over a build that gives the body's frame `frame` bytes: the values the plan puts in the frame have no plane.
+fn holding_unit_in_frame(
+    c: RxCtxPtr,
+    stores: &[(&str, u32)],
+    frame: i64,
+) -> (Fixture, Vec<(String, usize)>) {
     use aether_writers::unit::wing::Wing;
     let sinks: Vec<u32> = stores
         .iter()
         .map(|&(name, value)| assign(c, name, value, &[]))
         .collect();
-    let stage =
-        aether_writers::ir::analysis::held_stage(Host::FACTS, &aether_contract::types::Form::Plain);
+    let stage = plain_stage(Host::FACTS, frame);
     let (made, planes) = door_plan(c, &sinks, &stage);
     let mut slots: Vec<Slot> = stores
         .iter()
@@ -8114,7 +8168,11 @@ fn holding_unit(c: RxCtxPtr, stores: &[(&str, u32)]) -> (Fixture, Vec<(String, u
     for (name, size) in &planes {
         slots.push(held_slot(name, slots.len() as i64, *size as i64));
     }
-    (fixture(c, made, "Float64", slots), planes)
+    let mut f = fixture(c, made, "Float64", slots);
+    let stated = frame_settings(frame);
+    f.unit.build.form.held_frame_bytes = stated.held_frame_bytes;
+    f.unit.build.form.host_stack_bytes = stated.host_stack_bytes;
+    (f, planes)
 }
 
 /// The `n x n` matrix of the sample `s` (as a real) everywhere.
@@ -8143,6 +8201,11 @@ fn holding_loop() -> (Fixture, Vec<(String, usize)>) {
 /// The value of the loop `M = M + step` of three trips from `M = start` (a counted loop, with no exit test: a loop the box
 /// fuses), its carry a matrix of the start's shape beside a scalar carry `t` counting the trips.
 fn three_trips(c: RxCtxPtr, start: u32, step: u32) -> u32 {
+    three_trips_over(c, start, |_| step)
+}
+
+/// `three_trips` whose step is made from the carry `m` by `step`.
+fn three_trips_over(c: RxCtxPtr, start: u32, step: impl Fn(u32) -> u32) -> u32 {
     let shape = [HELD_ORDER, HELD_ORDER];
     let index = make(
         c,
@@ -8173,7 +8236,7 @@ fn three_trips(c: RxCtxPtr, start: u32, step: u32) -> u32 {
     let carries = [m, t];
     let starts = [start, zero];
     let nexts = [
-        typed(c, "add", &[m, step], ""),
+        typed(c, "add", &[m, step(m)], ""),
         typed(c, "add", &[t, one], ""),
     ];
     let mut lp = u32::MAX;
@@ -8227,6 +8290,868 @@ fn holding_run(
             .map(|(name, size)| (name.clone(), true, vec![0.0; size * samples])),
     );
     run(test, &f, &plane_driver(&lent(&driven), samples))
+}
+
+/// The frame a build gives the body: the bytes of the three 9 x 9 values of `holding_values` and well past them.
+const FRAME_BYTES: i64 = 131072;
+
+/// The host run of `holding_values_in(frame)` over `samples` samples with the flags `extra`: what it prints.
+fn frame_run(test: &str, frame: i64, samples: usize, extra: &[&str]) -> Vec<f64> {
+    run_built(
+        holding_values_in(frame),
+        &["y", "z"],
+        (test, samples),
+        extra,
+    )
+}
+
+/// The host run of the unit `built` (its stored scalars `outs`, its planes) over `samples` samples with the flags `extra`: what
+/// it prints.
+fn run_built(
+    (f, planes): (Fixture, Vec<(String, usize)>),
+    outs: &[&str],
+    (test, samples): (&str, usize),
+    extra: &[&str],
+) -> Vec<f64> {
+    let mut driven: Vec<(String, bool, Vec<f64>)> = outs
+        .iter()
+        .map(|name| (name.to_string(), false, vec![0.0; samples]))
+        .collect();
+    driven.extend(
+        planes
+            .iter()
+            .map(|(name, size)| (name.clone(), true, vec![0.0; size * samples])),
+    );
+    let host = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+        .unwrap_or_else(|why| panic!("host: {}", why.reason));
+    build_and_run(
+        test,
+        &host.text,
+        &plane_driver(&lent(&driven), samples),
+        extra,
+    )
+}
+
+/// The unit of the interchanged loop `m = m + (m B) B` of three trips from `B` (`B` the matrix of the sample everywhere), stored
+/// as `w = sum(m)`, over a build that gives the body `frame` bytes: the products of a trip are made in the lane's iteration.
+fn framed_loop(frame: i64) -> (Fixture, Vec<(String, usize)>) {
+    let c = kinds();
+    let b = sample_matrix(c);
+    let w = typed(
+        c,
+        "sum",
+        &[three_trips_over(c, b, |m| {
+            typed(c, "mm", &[typed(c, "mm", &[m, b], ""), b], "")
+        })],
+        "",
+    );
+    holding_unit_in_frame(c, &[("w", w)], frame)
+}
+
+/// Oracle: in the interchanged form the arrays of a trip's products stand inside the lane's iteration, after `if (hawk_lane_on)`
+/// and past its guard, and the lane loops promise nothing.
+#[test]
+fn the_frame_arrays_of_an_interchanged_loop_stand_in_the_iteration_of_a_sample_that_is_on() {
+    let (f, planes) = framed_loop(FRAME_BYTES);
+    let text = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+        .unwrap_or_else(|why| panic!("{}", why.reason))
+        .text;
+    let tile = text.find("hawk_tile").expect("the interchanged form");
+    let on = text.find("if (hawk_lane_on) {").expect(&text);
+    let array = text.find("alignas(64) Real hawk_fr").expect(&text);
+    assert!(tile < on && on < array, "{text}");
+    // the carries keep their planes; the products made in the iteration have none
+    assert!(planes.len() < framed_loop(0).1.len(), "{planes:?}");
+    assert!(!text.contains("ivdep"), "{text}");
+}
+
+/// Oracle: the sum counts every array the function spells, the interchange's rows among them. The rows of the loop hold three
+/// 8-byte lanes per sample of the widest tile (64 samples of reals); the frame arrays are 648 bytes each, counted from the text.
+/// A build that allows the sum writes the host's tile; one byte less lowers the tile to the sample that fits; one that allows
+/// less than the smallest tile the build states refuses by name.
+#[test]
+fn the_stack_sum_of_an_interchanged_loop_counts_its_sample_rows_and_lowers_its_tile_before_refusing(
+) {
+    let render = |bytes: i64| {
+        let (mut f, _) = framed_loop(FRAME_BYTES);
+        f.unit.build.form.host_stack_bytes = Some(bytes);
+        render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+    };
+    let text = render(393_216)
+        .unwrap_or_else(|why| panic!("{}", why.reason))
+        .text;
+    let arrays = text.matches("alignas(64) Real hawk_fr").count() as i64;
+    assert!(arrays >= 2, "{text}");
+    let (frame, rows) = (648 * arrays, 3 * 8);
+    let whole = |limit: i64| render(limit).map(|written| written.text);
+    let at_widest = whole(frame + rows * 64).unwrap_or_else(|why| panic!("{}", why.reason));
+    assert!(
+        at_widest.contains("hawk_tile = hawk_abi::kHostLoopTile;"),
+        "{at_widest}"
+    );
+    let lowered = whole(frame + rows * 64 - 1).unwrap_or_else(|why| panic!("{}", why.reason));
+    assert!(
+        lowered
+            .contains("hawk_tile = hawk_abi::kHostLoopTile < 63 ? hawk_abi::kHostLoopTile : 63;"),
+        "{lowered}"
+    );
+    // one sample of the tile takes `rows` bytes, so a build allowing less than that is below any tile
+    let why = whole(frame + rows - 1).expect_err("below the smallest tile");
+    let said = why
+        .reason
+        .split("smallest interchange tile of ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|n| n.parse::<i64>().ok())
+        .unwrap_or_else(|| panic!("{}", why.reason));
+    assert!(
+        why.reason
+            .contains(&format!("{} bytes", frame + rows * said)),
+        "{}",
+        why.reason
+    );
+}
+
+/// Oracle: the sum counts the scratch a group declares: the keyed kernel's scratch `t` of 8 reals is 64 bytes on top of its
+/// frame arrays (648 bytes each, counted from the text). A build that allows the sum writes; one byte less refuses naming it.
+#[test]
+fn the_stack_sum_of_a_keyed_kernel_counts_the_scratch_of_its_group() {
+    let render = |bytes: i64| {
+        let (mut f, _) = keyed_holding_unit(FRAME_BYTES);
+        f.unit.build.form.host_stack_bytes = Some(bytes);
+        render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+    };
+    let text = render(393_216)
+        .unwrap_or_else(|why| panic!("{}", why.reason))
+        .text;
+    let sum = 648 * text.matches("alignas(64) Real hawk_fr").count() as i64 + 64;
+    render(sum).unwrap_or_else(|why| panic!("{}", why.reason));
+    let why = render(sum - 1).expect_err("one byte under the sum");
+    assert!(
+        why.reason.contains("scratch t") && why.reason.contains(&format!("take {sum} bytes")),
+        "{}",
+        why.reason
+    );
+}
+
+/// The stack the compiler gives each function of the host text `text` at the optimisation `level` (`-fstack-usage`), by name. `test`
+/// names the folder it builds in, so it is unique among the rows that run side by side.
+fn stack_usage(test: &str, text: &str, level: &str) -> Vec<(String, u64)> {
+    let cxx = std::env::var("CXX").expect("CXX names the C++ compiler the host unit is built with");
+    let eagle = std::env::var("HAWK_EAGLE_INCLUDE")
+        .expect("HAWK_EAGLE_INCLUDE names the folder holding plugin/gref_layout.h");
+    let aether = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    // one folder under the build tree for each caller's name, which no other row of the process shares; a folder an earlier run
+    // left is cleared first
+    let dir =
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("aether_stack_{test}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("k.cpp");
+    std::fs::write(&source, text).unwrap();
+    let mut build = std::process::Command::new(cxx);
+    build
+        .args([
+            "-std=c++20",
+            level,
+            "-DAETHER_CPP_MODE",
+            "-fstack-usage",
+            "-c",
+        ])
+        .arg(format!("-I{aether}"))
+        .arg(format!("-I{eagle}"))
+        .arg(format!("-I{aether}/tests/facts/cpu"));
+    if let Ok(raptor) = std::env::var("RAPTOR_IR") {
+        build.arg(format!("-I{raptor}/rs/core/include"));
+    }
+    let built = build
+        .arg("-o")
+        .arg(dir.join("k.o"))
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let usage = std::fs::read_to_string(dir.join("k.su"))
+        .unwrap_or_else(|why| panic!("the compiler wrote no stack usage: {why}"));
+    std::fs::remove_dir_all(&dir).unwrap();
+    usage
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split('\t');
+            let name = parts.next()?.to_string();
+            Some((name, parts.next()?.parse().ok()?))
+        })
+        .collect()
+}
+
+/// The bytes of stack the compiler gives a kernel's entry beyond the arrays the writer's sum counts: scalars, spills and saved
+/// registers. The sum bounds the ARRAYS only; `host_stack_bytes` leaves a quarter of the smallest thread stack (512 KiB) for what
+/// is outside it, and this is the figure a measurement of the whole function is read against, so that growth of the non-array
+/// part is seen.
+const NON_ARRAY_STACK_BYTES: u64 = 2048;
+
+/// Oracle: the compiler's own figure. The entry function of the frame kernels (six arrays of 648 bytes; the keyed kernel's; the
+/// interchanged loop's) takes, at -O0 and at -O3, less than `NON_ARRAY_STACK_BYTES` more than the sum of the arrays the writer
+/// counts.
+#[test]
+fn the_stack_the_compiler_gives_a_frame_kernel_is_within_the_non_array_allowance_of_the_writer_s_sum(
+) {
+    let kernels = [
+        ("sample", holding_values_in(FRAME_BYTES).0),
+        ("key", keyed_holding_unit(FRAME_BYTES).0),
+        ("loop", framed_loop(FRAME_BYTES).0),
+    ];
+    for (label, f) in kernels {
+        let text = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+            .unwrap_or_else(|why| panic!("{label}: {}", why.reason))
+            .text;
+        let sum = text.matches("alignas(64) Real hawk_fr").count() as u64 * 648;
+        for level in ["-O0", "-O3"] {
+            let usage = stack_usage(&format!("stack_{label}{level}"), &text, level);
+            let (name, bytes) = usage
+                .iter()
+                .find(|(name, _)| name.contains("k_host"))
+                .unwrap_or_else(|| panic!("{label} {level}: {usage:?}"));
+            assert!(
+                bytes.saturating_sub(sum) < NON_ARRAY_STACK_BYTES,
+                "{label} {level}: {name} takes {bytes} bytes, {} past the writer's sum of {sum}",
+                bytes.saturating_sub(sum)
+            );
+        }
+    }
+}
+
+/// The unit `y = sum(select(S S > S, A, S S'))` of the input plane `A` and `S` the matrix of the sample everywhere, `S'` its
+/// transpose: the select's condition and its second arm are values the plan holds, its first arm is the plane itself. The
+/// plan puts them in the frame when `frame` allows.
+fn selecting_unit(frame: i64) -> (Fixture, Vec<(String, usize)>) {
+    let (c, sq) = (kinds(), [HELD_ORDER, HELD_ORDER]);
+    let s = sample_matrix(c);
+    let a = square(c, "A", 0, HELD_ORDER);
+    let cond = shaped(
+        c,
+        "Op",
+        "bool",
+        &sq,
+        &[typed(c, "mm", &[s, s], ""), s],
+        "(('kind', 'gt'), ('literal', None))",
+    );
+    let other = typed(c, "mm", &[s, typed(c, "transpose", &[s], "")], "");
+    let chosen = shaped(c, "Select", "f64", &sq, &[cond, a, other], "()");
+    let chosen = typed(c, "mm", &[chosen, s], "");
+    let sinks = [assign(c, "M", chosen, &sq)];
+    use aether_writers::unit::wing::Wing;
+    let (made, planes) = door_plan(c, &sinks, &plain_stage(Host::FACTS, frame));
+    let mut slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::Mutable, "M", 1, &sq),
+    ];
+    for (name, size) in &planes {
+        slots.push(held_slot(name, slots.len() as i64, *size as i64));
+    }
+    let mut f = fixture(c, made, "Float64", slots);
+    let stated = frame_settings(frame);
+    f.unit.build.form.held_frame_bytes = stated.held_frame_bytes;
+    f.unit.build.form.host_stack_bytes = stated.host_stack_bytes;
+    (f, planes)
+}
+
+/// The host run of `selecting_unit(frame)` over `samples` samples of the plane `A` with the flags `extra`: what it prints.
+fn selecting_run(test: &str, frame: i64, samples: usize, extra: &[&str]) -> Vec<f64> {
+    let (f, planes) = selecting_unit(frame);
+    let size = (HELD_ORDER * HELD_ORDER) as usize;
+    let a: Vec<f64> = (0..size * samples).map(|k| (k % 7) as f64 - 2.0).collect();
+    let mut driven = vec![
+        ("A".to_string(), false, a),
+        ("M".to_string(), false, vec![0.0; size * samples]),
+    ];
+    driven.extend(
+        planes
+            .iter()
+            .map(|(name, size)| (name.clone(), true, vec![0.0; size * samples])),
+    );
+    let host = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+        .unwrap_or_else(|why| panic!("host: {}", why.reason));
+    let got = build_and_run(
+        test,
+        &host.text,
+        &plane_driver(&lent(&driven), samples),
+        extra,
+    );
+    got[size * samples..2 * size * samples].to_vec()
+}
+
+/// Oracle: the plane build. A select between the plane itself and values the plan holds gives the bits of its plane build, with
+/// and without the poison fill.
+#[test]
+fn a_select_over_values_in_the_frame_gives_the_bits_of_its_plane_build() {
+    for samples in [3, 5] {
+        let want = selecting_run("sel_plane", 0, samples, &[]);
+        assert_eq!(selecting_run("sel_frame", FRAME_BYTES, samples, &[]), want);
+        let poisoned = selecting_run("sel_poison", FRAME_BYTES, samples, &["-DHAWK_FRAME_POISON"]);
+        assert_eq!(poisoned, want);
+    }
+}
+
+/// Oracle: the bound is of what the frame adds. The interchanged loop whose rows alone pass the build's stack bytes is written
+/// as it was written before the frame existed, with no frame at all and with one: in neither is a refusal new.
+#[test]
+fn a_kernel_whose_rows_pass_the_stack_bytes_without_any_frame_is_still_written() {
+    for frame in [0, FRAME_BYTES] {
+        let (mut f, _) = framed_loop(frame);
+        f.unit.build.form.host_stack_bytes = Some(1);
+        render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+            .unwrap_or_else(|why| panic!("frame {frame}: {}", why.reason));
+    }
+}
+
+/// The unit `x = F(S S)` of the library call `op` over a product the plan holds (`S` the matrix of the sample everywhere): a
+/// factorisation takes it in place, and its solve or its values are stored.
+fn factor_consuming_unit(op: &str, frame: i64) -> (Fixture, Vec<(String, usize)>) {
+    use aether_writers::unit::wing::Wing;
+    let (c, n) = (kinds(), HELD_ORDER);
+    let s = sample_matrix(c);
+    let one = make(c, "Const", "f64", &[], "(('literal', 1.0),)");
+    let ones = shaped(
+        c,
+        "Op",
+        "f64",
+        &[n],
+        &[one],
+        "(('kind', 'splat'), ('literal', None))",
+    );
+    let factor = typed(c, op, &[typed(c, "mm", &[s, s], "")], "");
+    let value = match op {
+        "lu" => typed(c, "lu_solve", &[factor, ones], ""),
+        "chol" => typed(c, "cho_solve", &[factor, ones], ""),
+        _ => typed(c, "eigh_w", &[factor], ""),
+    };
+    let (made, planes) = door_plan(
+        c,
+        &[assign(c, "x", value, &[n])],
+        &plain_stage(Host::FACTS, frame),
+    );
+    let mut slots = vec![wide(Role::Mutable, "x", 0, &[n])];
+    for (name, size) in &planes {
+        slots.push(held_slot(name, slots.len() as i64, *size as i64));
+    }
+    let mut f = fixture(c, made, "Float64", slots);
+    let stated = frame_settings(frame);
+    f.unit.build.form.held_frame_bytes = stated.held_frame_bytes;
+    f.unit.build.form.host_stack_bytes = stated.host_stack_bytes;
+    (f, planes)
+}
+
+/// Oracle: the compiler. A value in the frame is an operand as the same value over a slice of a plane is, for each kind of
+/// consumer the writer spells: a select over the plane itself, the in-place factorisations, the copies and the library products
+/// of the other rows. Each unit's host text, built with a frame, compiles at -O0 and -O3.
+#[test]
+fn a_value_in_the_frame_is_an_operand_of_every_consumer_as_a_value_in_a_plane_is() {
+    let units = [
+        ("select", selecting_unit(FRAME_BYTES).0),
+        ("lu", factor_consuming_unit("lu", FRAME_BYTES).0),
+        ("chol", factor_consuming_unit("chol", FRAME_BYTES).0),
+        ("eigh", factor_consuming_unit("eigh", FRAME_BYTES).0),
+        ("products", holding_values_in(FRAME_BYTES).0),
+        ("loop", framed_loop(FRAME_BYTES).0),
+        ("keyed", keyed_holding_unit(FRAME_BYTES).0),
+    ];
+    for (label, f) in units {
+        let text = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+            .unwrap_or_else(|why| panic!("{label}: {}", why.reason))
+            .text;
+        assert!(text.contains("alignas(64) Real hawk_fr"), "{label}: {text}");
+        for level in ["-O0", "-O3"] {
+            stack_usage(&format!("operand_{label}{level}"), &text, level);
+        }
+    }
+}
+
+/// Oracle: the plane build. The interchanged loop gives the bits of its plane build over launches of one tile, below it and past
+/// it, with and without the poison fill.
+#[test]
+fn an_interchanged_loop_with_a_frame_gives_the_bits_of_its_plane_build_with_and_without_the_poison_fill(
+) {
+    for samples in [3, 70] {
+        let want = run_built(framed_loop(0), &["w"], ("loop_plane", samples), &[]);
+        let plain = run_built(
+            framed_loop(FRAME_BYTES),
+            &["w"],
+            ("loop_frame", samples),
+            &[],
+        );
+        let poisoned = run_built(
+            framed_loop(FRAME_BYTES),
+            &["w"],
+            ("loop_poison", samples),
+            &["-DHAWK_FRAME_POISON"],
+        );
+        assert_eq!(plain[..samples], want[..samples], "{samples}");
+        assert_eq!(poisoned[..samples], want[..samples], "{samples}");
+    }
+}
+
+/// Oracle: in a sample split the arrays of a step's products stand inside the iteration of the chunk's lane, which carries
+/// no promise of independent iterations (clang's hint stays, gcc's `ivdep` goes).
+#[test]
+fn the_frame_arrays_of_a_split_step_stand_in_the_sample_iteration_of_its_chunk() {
+    let (f, _) = split_holding_unit(FRAME_BYTES);
+    let text = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+        .unwrap_or_else(|why| panic!("{}", why.reason))
+        .text;
+    let trip = text.find("hawk_trip = 0;;").expect(&text);
+    let inner = trip + text[trip..].find("hawk_l = 0").expect(&text);
+    let array = text.find("alignas(64) Real hawk_fr").expect(&text);
+    assert!(inner < array, "{text}");
+    assert!(!text.contains("ivdep"), "{text}");
+}
+
+/// Oracle: with a frame the host text holds the values in arrays of the sample's own iteration (`alignas(64)`, one each, no
+/// plane, no `lut_hd`, no plane among the unit's) and the loops that declare them carry no promise of independent iterations;
+/// the same unit with no frame holds planes and keeps the promise.
+#[test]
+fn a_host_unit_with_a_frame_holds_its_values_in_arrays_of_the_sample_s_iteration_and_promises_no_independence(
+) {
+    let (framed, planes) = holding_values_in(FRAME_BYTES);
+    assert_eq!(planes, vec![], "a value in the frame has no plane");
+    let host = render_with::<Host>(framed.ctx, framed.walk, framed.unit.to_json().as_bytes())
+        .unwrap_or_else(|why| panic!("host: {}", why.reason))
+        .text;
+    assert!(host.contains("alignas(64) Real hawk_fr"), "{host}");
+    assert!(!host.contains("lut_hd"), "{host}");
+    assert!(!host.contains("ivdep"), "{host}");
+    assert!(
+        host.contains("#pragma clang loop vectorize(enable)"),
+        "{host}"
+    );
+    // the array is declared inside the sample loop
+    let loop_at = host
+        .find("for (aether::offset_t hawk_j")
+        .expect("the sample loop");
+    assert!(
+        host.find("alignas(64) Real hawk_fr").unwrap() > loop_at,
+        "{host}"
+    );
+    let (plain, planes) = holding_values_in(0);
+    assert!(!planes.is_empty());
+    let plain = render_with::<Host>(plain.ctx, plain.walk, plain.unit.to_json().as_bytes())
+        .unwrap_or_else(|why| panic!("host: {}", why.reason))
+        .text;
+    assert!(
+        plain.contains("ivdep") && !plain.contains("hawk_fr"),
+        "{plain}"
+    );
+}
+
+/// Oracle: the plane build. A frame array and a plane hold the same values in every sample, at launches below one tile, of one,
+/// one above and with a partial last tile, built with and without the fill that makes a read before a write show.
+#[test]
+fn a_host_unit_with_a_frame_gives_the_bits_of_its_plane_build_with_and_without_the_poison_fill() {
+    for samples in [3, 4, 5, 9, 22] {
+        let want = frame_run("frame_plane", 0, samples, &[]);
+        let plain = frame_run("frame_off", FRAME_BYTES, samples, &[]);
+        let poisoned = frame_run(
+            "frame_poison",
+            FRAME_BYTES,
+            samples,
+            &["-DHAWK_FRAME_POISON"],
+        );
+        assert_eq!(&plain[..2 * samples], &want[..2 * samples], "{samples}");
+        assert_eq!(&poisoned[..2 * samples], &want[..2 * samples], "{samples}");
+    }
+}
+
+/// Oracle: the sum of every stack array of the function, by hand from its text: each of the arrays it declares holds a 9 x 9
+/// value of 648 bytes. A build that allows less than their sum refuses by name, naming the arrays and their bytes; one that
+/// allows the sum writes.
+#[test]
+fn a_host_function_whose_stack_arrays_pass_the_build_s_bytes_is_refused_naming_them() {
+    let render = |bytes: Option<i64>| {
+        let (mut f, _) = holding_values_in(FRAME_BYTES);
+        f.unit.build.form.host_stack_bytes = bytes;
+        render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+    };
+    let text = render(Some(393_216))
+        .unwrap_or_else(|why| panic!("{}", why.reason))
+        .text;
+    let arrays = text.matches("alignas(64) Real hawk_fr").count() as i64;
+    assert!(arrays >= 3, "{text}");
+    let sum = 648 * arrays;
+    let why = render(Some(sum - 1)).expect_err("a stack past its bytes");
+    assert!(
+        why.reason.contains(&format!("past the {} bytes", sum - 1))
+            && why.reason.contains("hawk_fr1 648 bytes")
+            && why.reason.contains(&format!("take {sum} bytes")),
+        "{}",
+        why.reason
+    );
+    render(Some(sum)).unwrap_or_else(|why| panic!("{}", why.reason));
+}
+
+/// The kernel of `solve_stepping` that steps `x = (x B) B` of order `HELD_ORDER` three times (`B` the matrix of the sample
+/// everywhere) and finishes a sample whose scalar `e` passes one half, over a build that gives the body `frame` bytes: the host
+/// writes it as a sample split, each product of the step held by the plan.
+fn split_holding_unit(frame: i64) -> (Fixture, Vec<(String, usize)>) {
+    use aether_writers::unit::wing::Wing;
+    let (c, sq) = (kinds(), [HELD_ORDER, HELD_ORDER]);
+    let b = sample_matrix(c);
+    let value = steps_until_three_over(c, (&sq, None), |scaled, _| {
+        typed(c, "mm", &[typed(c, "mm", &[scaled, b], ""), b], "")
+    });
+    let fields = "(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', 'e'), ('quantity', None), ('wire_index', 2), ('sorted', False))";
+    let e = shaped(c, "Leaf", "f64", &[], &[], fields);
+    let half = make(c, "Const", "f64", &[], "(('literal', 0.5),)");
+    let past = make(
+        c,
+        "Op",
+        "bool",
+        &[e, half],
+        "(('kind', 'gt'), ('literal', None))",
+    );
+    let done = make(c, "Finish", "bool", &[past], "(('name', 'done'),)");
+    let sinks = [assign(c, "x", value, &sq), done];
+    let (made, planes) = door_plan(c, &sinks, &plain_stage(Host::FACTS, frame));
+    let mut slots = vec![
+        wide(Role::PlaneIn, "x0", 0, &sq),
+        wide(Role::Mutable, "x", 1, &sq),
+        slot(Role::PlaneIn, "e", Dtype::F64, 2),
+        slot(Role::Terminated, "done", Dtype::Bool, 3),
+        slot(Role::Lookup, "finished_count", Dtype::integer("uint64"), 4),
+    ];
+    for (name, size) in &planes {
+        slots.push(held_slot(name, slots.len() as i64, *size as i64));
+    }
+    let mut f = fixture(c, made, "Float64", slots);
+    f.unit.walk.as_mut().unwrap().finish = Some("done".into());
+    let stated = frame_settings(frame);
+    f.unit.build.form.held_frame_bytes = stated.held_frame_bytes;
+    f.unit.build.form.host_stack_bytes = stated.host_stack_bytes;
+    (f, planes)
+}
+
+/// The matrix `x` of the lane `rank` of a group, as a real, everywhere.
+fn rank_matrix(c: RxCtxPtr, rank: u32) -> u32 {
+    let s = typed(c, "cast", &[rank], "'f64'");
+    shaped(
+        c,
+        "Op",
+        "f64",
+        &[HELD_ORDER, HELD_ORDER],
+        &[s],
+        "(('kind', 'splat'), ('literal', None))",
+    )
+}
+
+/// The unit of a keyed group (its lanes are the rows of one key) whose lane holds three products of order `HELD_ORDER`, over a
+/// build that gives the body `frame` bytes, and the planes the plan makes.
+fn keyed_holding_unit(frame: i64) -> (Fixture, Vec<(String, usize)>) {
+    keyed_holding_with(frame, false)
+}
+
+/// `keyed_holding_unit` with, when `beside`, the sink `z = sum((S S) S)` of the sample matrix `S` beside the group: written
+/// outside every phase.
+fn keyed_holding_beside(frame: i64) -> (Fixture, Vec<(String, usize)>) {
+    keyed_holding_with(frame, true)
+}
+
+fn keyed_holding_with(frame: i64, beside: bool) -> (Fixture, Vec<(String, usize)>) {
+    use aether_writers::unit::wing::Wing;
+    let c = kinds();
+    let x = make(
+        c,
+        "Leaf",
+        "f64",
+        &[],
+        "(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', 'x'), ('quantity', None), ('wire_index', 0), ('sorted', False), ('axes', ()))",
+    );
+    let rank = make(c, "GroupRank", "i32", &[], "()");
+    let b = rank_matrix(c, rank);
+    let one = make(c, "Const", "f64", &[], "(('literal', 1.0),)");
+    let ones = shaped(
+        c,
+        "Op",
+        "f64",
+        &[HELD_ORDER, HELD_ORDER],
+        &[one],
+        "(('kind', 'splat'), ('literal', None))",
+    );
+    let a = typed(c, "mm", &[ones, ones], "");
+    let squared = typed(c, "mm", &[b, b], "");
+    let d = typed(c, "add", &[typed(c, "add", &[squared, b], ""), a], "");
+    let value = typed(c, "sum", &[typed(c, "mm", &[d, a], "")], "");
+    let scratch = make(
+        c,
+        "Scratch",
+        "f64",
+        &[],
+        "(('kind', 'scratch'), ('role', 'scratch'), ('name', 't'), ('quantity', None), ('wire_index', 0), ('sorted', False), ('axes', (('rank', 8),)))",
+    );
+    let fill = make(
+        c,
+        "Update",
+        "f64",
+        &[typed(c, "add", &[value, x], ""), rank],
+        "(('kind', 'update'), ('role', 'scratch'), ('name', 't'), ('op', 'store'), ('conflict', 'unique'), ('summation', 'auto'), ('order', 'any'), ('returns_old', False), ('reduced', None), ('edge', 'unchecked'), ('axes', (('rank', 8),)))",
+    );
+    let read = make(
+        c,
+        "At",
+        "f64",
+        &[scratch, rank],
+        "(('kind', 'at'), ('literal', None), ('edge', 'clamp'))",
+    );
+    let store = assign(c, "y", read, &[]);
+    let group = make(
+        c,
+        "Group",
+        "bool",
+        &[make(c, "Const", "i32", &[], "(('literal', 1),)")],
+        &format!(
+            "(('membership', 'key'), ('keys', 4), ('count', None), ('grid', ()), ('axes', ()), ('max_size', 8), ('scratch', (#{scratch},)), ('body_sinks', (#{fill}, #{store})))"
+        ),
+    );
+    let stage = stage_over(
+        Host::FACTS,
+        frame,
+        aether_writers::ir::analysis::Grouping::Key,
+    );
+    let mut sinks = vec![group];
+    if beside {
+        let s = sample_matrix(c);
+        let value = typed(
+            c,
+            "sum",
+            &[typed(c, "mm", &[typed(c, "mm", &[s, s], ""), s], "")],
+            "",
+        );
+        sinks.push(assign(c, "z", value, &[]));
+    }
+    let (made, planes) = door_plan(c, &sinks, &stage);
+    let mut slots = vec![
+        slot(Role::Mutable, "y", Dtype::F64, 0),
+        slot(Role::PlaneIn, "x", Dtype::F64, 1),
+        slot(
+            Role::Lookup,
+            &aether_contract::names::key_order_slot(),
+            Dtype::integer("int32"),
+            2,
+        ),
+        slot(
+            Role::Lookup,
+            &aether_contract::names::key_starts_slot(),
+            Dtype::integer("int32"),
+            3,
+        ),
+    ];
+    for (name, size) in &planes {
+        slots.push(held_slot(name, slots.len() as i64, *size as i64));
+    }
+    let mut f = fixture(c, made, "Float64", slots);
+    let stated = frame_settings(frame);
+    f.unit.build.form.held_frame_bytes = stated.held_frame_bytes;
+    f.unit.build.form.host_stack_bytes = stated.host_stack_bytes;
+    (f, planes)
+}
+
+/// The values `y` of the keyed unit over `x` and the keys that hold the samples `order` from `starts` on: lane `r` of a key
+/// holds the sum of `(d a)` of the lane's matrices (`d = (9 r^2 + r + 9) J`, `a = 9 J`, `J` ones of order 9) and `x`. Every term is
+/// a small whole number, so the sums are exact in any order.
+fn keyed_wanted(x: &[f64], order: &[i32], starts: &[i32]) -> Vec<f64> {
+    let mut y = vec![0.0; x.len()];
+    for key in starts.windows(2) {
+        for (rank, &sample) in order[key[0] as usize..key[1] as usize].iter().enumerate() {
+            let r = rank as f64;
+            y[sample as usize] = 6561.0 * (9.0 * r * r + r + 9.0) + x[sample as usize];
+        }
+    }
+    y
+}
+
+/// The host run of the keyed unit over 5 samples of 2 keys with the flags `extra`: what it prints for `y`.
+fn keyed_run(test: &str, extra: &[&str]) -> Vec<f64> {
+    let (f, _) = keyed_holding_unit(FRAME_BYTES);
+    let host = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+        .unwrap_or_else(|why| panic!("host: {}", why.reason));
+    let (order, starts) = ([4, 0, 2, 3, 1], [0, 3, 5]);
+    let (order_name, starts_name) = (
+        aether_contract::names::key_order_slot(),
+        aether_contract::names::key_starts_slot(),
+    );
+    let planes = [
+        ("y", false, vec![0.0; 5]),
+        ("x", false, vec![0.5, 1.5, 2.5, 3.5, 4.5]),
+        (
+            order_name.as_str(),
+            true,
+            order.iter().map(|&v| f64::from(v)).collect(),
+        ),
+        (
+            starts_name.as_str(),
+            true,
+            starts.iter().map(|&v| f64::from(v)).collect(),
+        ),
+    ];
+    let main = host_driver_with(&planes, &[&order_name, &starts_name], 5, (0, 2));
+    let got = build_and_run(test, &host.text, &main, extra);
+    assert_eq!(
+        got[..5],
+        keyed_wanted(&planes[1].2, &order, &starts)[..],
+        "{test}"
+    );
+    got
+}
+
+/// Oracle: the kernel with three held products gives the values computed here whether the frame arrays start as NaN or as
+/// they are, so no value is read before it is written.
+#[test]
+fn a_keyed_kernel_with_held_products_gives_the_same_bits_with_and_without_the_poison_fill() {
+    let plain = keyed_run("key_plain", &[]);
+    let poisoned = keyed_run("key_poison", &["-DHAWK_FRAME_POISON"]);
+    assert_eq!(plain, poisoned);
+}
+
+/// Oracle: the sink written beside a keyed group is one of its phases, so its arrays stand with the others at the top of the key
+/// iteration, before the first loop over the key's samples; written on its own, outside every phase, its text is not one key's
+/// iteration and no frame holds its values: refused by name.
+#[test]
+fn a_sink_beside_a_keyed_group_holds_its_arrays_at_the_top_of_the_key_iteration_or_is_refused() {
+    let (f, _) = keyed_holding_beside(FRAME_BYTES);
+    let text = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+        .unwrap_or_else(|why| panic!("{}", why.reason))
+        .text;
+    let key = text.find("hawk_g = base").expect(&text);
+    let first = text.find("hawk_rank = 0").expect(&text);
+    let last_array = text.rfind("alignas(64) Real hawk_fr").expect(&text);
+    assert!(key < last_array && last_array < first, "{text}");
+    assert!(
+        text.contains("hawk_fr1_"),
+        "the beside sink's arrays: {text}"
+    );
+    let beside = f.unit.sinks.clone();
+    let why = aether_writers::body::render_body_over_with_needs(
+        f.ctx,
+        f.walk,
+        &f.unit,
+        aether_writers::unit::wing::WingView::of::<Host>(),
+        "    ",
+        &beside,
+    )
+    .expect_err("a sink rendered outside a phase of a keyed group");
+    // the plan's class call already refuses a render of the unit outside its phases ("not under the sinks"); the writer's own
+    // refusal stands behind it
+    assert!(
+        why.reason.contains("not under the sinks")
+            || why.reason.contains("outside a phase of a keyed group"),
+        "{}",
+        why.reason
+    );
+}
+
+/// Oracle: the keyed kernel that holds three products has no plane argument for them under a frame, and its arrays stand at the
+/// top of the key iteration, before the key's lane loops and not inside one.
+#[test]
+fn the_arrays_of_a_keyed_kernel_stand_at_the_top_of_the_key_iteration_with_no_plane_argument() {
+    let (f, planes) = keyed_holding_unit(FRAME_BYTES);
+    assert_eq!(planes, vec![], "a value in the frame has no plane");
+    let text = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+        .unwrap_or_else(|why| panic!("{}", why.reason))
+        .text;
+    let key = text.find("hawk_g = base").expect("the key iteration");
+    let inner = text.find("hawk_rank = 0").expect("a lane loop");
+    let array = text.find("alignas(64) Real hawk_fr").expect(&text);
+    assert!(key < array && array < inner, "{text}");
+    assert!(
+        !text.contains("lut_hd") && !text.contains("ivdep"),
+        "{text}"
+    );
+}
+
+/// The unit of `holding_values_in(FRAME_BYTES)` in the scope form `form` of the host body, and the text that opens that scope.
+fn framed_scope(form: &str) -> (Fixture, &'static str) {
+    let (mut f, _) = holding_values_in(FRAME_BYTES);
+    let walk = f.unit.walk.as_mut().unwrap();
+    let n = walk.slots.len() as i64;
+    match form {
+        "active" => {
+            f.unit.active = Some(aether_contract::types::Active {
+                map_binding: None,
+                count_binding: "lut_live".into(),
+                group: 1,
+                map_bits: aether_contract::types::MapBits::B32,
+                samples: true,
+                fault: None,
+            });
+            walk.slots
+                .push(slot(Role::Lookup, "live", Dtype::integer("int32"), n));
+            (f, "auto hawk_sample = [&]")
+        }
+        _ => {
+            f.unit.segment = Some(aether_contract::types::Segment {
+                offsets_binding: "lut_runs".into(),
+                j: 0,
+            });
+            walk.slots
+                .push(slot(Role::Lookup, "runs", Dtype::integer("int32"), n));
+            (f, "hawk_seg_")
+        }
+    }
+}
+
+/// Oracle: each per-sample scope of the host body holds the frame arrays inside it, after the line that opens the scope, and
+/// the loops around it carry no promise of independent iterations: the active set's per-sample lambda and a segment's run.
+#[test]
+fn the_frame_arrays_of_an_active_set_and_of_a_segment_stand_in_the_scope_of_one_sample() {
+    for form in ["active", "segment"] {
+        let (f, opens) = framed_scope(form);
+        let text = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+            .unwrap_or_else(|why| panic!("{form}: {}", why.reason))
+            .text;
+        let at = text.find(opens).unwrap_or_else(|| panic!("{form}: {text}"));
+        let array = text
+            .find("alignas(64) Real hawk_fr")
+            .unwrap_or_else(|| panic!("{form}: {text}"));
+        assert!(array > at, "{form}: {text}");
+        assert!(
+            !text.contains("lut_hd") && !text.contains("ivdep"),
+            "{form}: {text}"
+        );
+    }
+}
+
+/// Oracle: a build that gives the body a frame but states no bound of one thread's stack (none, or zero) is refused by name when
+/// the body declares a frame array: the sum has nothing to be held within.
+#[test]
+fn a_frame_array_under_a_build_that_states_no_stack_bound_is_refused_by_name() {
+    for bound in [None, Some(0)] {
+        let (mut f, _) = holding_values_in(FRAME_BYTES);
+        f.unit.build.form.host_stack_bytes = bound;
+        let why = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+            .expect_err("a frame with no bound");
+        assert!(
+            why.reason.contains("states no bound") && why.reason.contains("hawk_fr1 648 bytes"),
+            "{}",
+            why.reason
+        );
+    }
+}
+
+/// Oracle: the device writer runs one sample per thread, whose planes are element-major and which has no frame: a build that
+/// states frame bytes changes nothing of the device text, and a unit that holds values on it keeps its planes.
+#[test]
+fn the_device_text_of_a_unit_that_holds_values_is_the_same_whatever_frame_the_build_states() {
+    let texts = [None, Some(FRAME_BYTES)].map(|frame| {
+        let (mut f, planes) = holding_values_in(0);
+        assert!(!planes.is_empty(), "the device keeps planes");
+        f.unit.build.form.held_frame_bytes = frame;
+        render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes())
+            .unwrap_or_else(|why| panic!("device: {}", why.reason))
+            .text
+    });
+    assert_eq!(texts[0], texts[1]);
 }
 
 /// Oracle: a unit that holds a value is never boxed, so a box that reaches a writer on such a unit is refused by name, in both
@@ -8336,6 +9261,15 @@ fn chain(depth: usize) -> Fixture {
     fixture(c, vec![assign(c, "y", acc, &line)], "Float64", slots)
 }
 
+/// The chain of `depth` over a build that gives the body `frame` bytes.
+fn framed_chain(depth: usize, frame: i64) -> Fixture {
+    let mut f = chain(depth);
+    let stated = frame_settings(frame);
+    f.unit.build.form.held_frame_bytes = stated.held_frame_bytes;
+    f.unit.build.form.host_stack_bytes = stated.host_stack_bytes;
+    f
+}
+
 /// The fastest of five host renders of `f`.
 fn fastest_render(f: &Fixture) -> std::time::Duration {
     (0..5)
@@ -8355,11 +9289,17 @@ fn fastest_render(f: &Fixture) -> std::time::Duration {
 /// few milliseconds.
 #[test]
 fn a_deep_chain_is_written_in_time_that_grows_in_proportion_to_its_depth() {
-    let (shallow, deep) = (fastest_render(&chain(300)), fastest_render(&chain(1200)));
-    assert!(
-        deep < shallow * 10,
-        "depth 300 took {shallow:?} and depth 1200 took {deep:?}"
-    );
+    // the same on a build that gives the body a frame: the stage is worked out once, never per node
+    for frame in [0, FRAME_BYTES] {
+        let (shallow, deep) = (
+            fastest_render(&framed_chain(300, frame)),
+            fastest_render(&framed_chain(1200, frame)),
+        );
+        assert!(
+            deep < shallow * 10,
+            "frame {frame}: depth 300 took {shallow:?} and depth 1200 took {deep:?}"
+        );
+    }
 }
 
 /// `y = L1 + L2` of two step loops over the vector `x` of `n`: the first squares each element at every step, the second takes a

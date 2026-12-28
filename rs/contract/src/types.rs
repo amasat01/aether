@@ -380,6 +380,19 @@ pub struct FormSettings {
     pub lean_width: Option<i64>,
     /// The width of a run of lanes that agree, when the build states it.
     pub uniform_run: Option<i64>,
+    /// The bytes of one host thread's stack a body's frame arrays and factor structs may take: a held value whose life stays
+    /// inside one run of the body lives in the body's own array within it. None or zero: the build gives no frame. The bytes the
+    /// held plan reports for its frame are a lower bound of what the writer declares (a copy of a held operand takes an array of
+    /// its own), so they are not checked against the writer's sum: the sum of `host_stack_bytes` is the bound that holds.
+    pub held_frame_bytes: Option<i64>,
+    /// The bytes of one host thread's stack every array of one host function may take together, counted by the writer over
+    /// everything the function spells: frame arrays, factor structs, the interchange's lane rows and a group's local scratch (the
+    /// compiler adds scalars, spills and saved registers, which the sum does not bound: the build states a quarter less than the
+    /// smallest thread stack it runs on, which leaves them room). None or zero: no bound is stated, and a function that declares a frame
+    /// array is refused.
+    pub host_stack_bytes: Option<i64>,
+    /// The bytes of local scratch a group of lanes declares, at most, when the build states them.
+    pub group_local_scratch_bytes: Option<i64>,
 }
 
 /// How a fold is written.

@@ -1063,10 +1063,19 @@ fn written_straight_now(f: &Frame, p: usize) -> Result<bool, Refusal> {
             false,
         ),
         Lives::Straight => (is_wide_elementwise(f, p), is_stored_into_team(f, p)),
-        _ => (false, false),
+        // a value in the body's frame is written as the slice of the plane the plan would hold it in is: an elementwise value by
+        // one rolled loop into its array, any other by the library call or the copy that fills it
+        Lives::Frame => (
+            is_wide_elementwise(f, p) && f.opp(p).iter().all(|&q| reads_by_element(f, q)),
+            false,
+        ),
+        Lives::Memory | Lives::AtReader | Lives::View | Lives::Held | Lives::Factor => {
+            (false, false)
+        }
     };
     Ok(planned
         && (team
+            || lives(f, p)? == Lives::Frame
             || is_written_into_factor(f, p)?
             || linalg::held_leaf(f, p)?.is_some()
             || linalg::direct_target(f, p)?.is_some()))
@@ -1094,7 +1103,12 @@ fn fused_now(f: &Frame, p: usize) -> Result<bool, Refusal> {
     let (planned, planned_by_plan) = match lives(f, p)? {
         Lives::Thread => (is_wide_elementwise(f, p) && reads_by_element(f, p), false),
         Lives::AtReader => (is_wide_elementwise(f, p), true),
-        _ => (false, false),
+        Lives::Memory
+        | Lives::Straight
+        | Lives::View
+        | Lives::Held
+        | Lives::Factor
+        | Lives::Frame => (false, false),
     };
     if !planned || f.users(p).len() != f.fanout(p) {
         return Ok(false);
@@ -1159,6 +1173,13 @@ pub(super) fn element_loop(f: &mut Frame, p: usize) -> Result<Option<Out>, Refus
             super::layout::held_bind(f, p, resident)?,
             super::team::Held::Item,
         ),
+        None if lives(f, p)? == Lives::Frame => {
+            let name = f.names.fresh_item();
+            (
+                super::layout::frame_item(f, p, name)?,
+                super::team::Held::Item,
+            )
+        }
         None => (
             linalg::direct_target(f, p)?.ok_or_else(|| nib("a straight write with no store"))?,
             super::team::Held::Proxy,

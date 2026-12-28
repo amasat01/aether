@@ -368,3 +368,78 @@ pub(super) fn held_element(f: &Frame, name: &str, k: &str) -> Option<String> {
         format!("{name}.data()[{k}]")
     })
 }
+
+use crate::spell::group::element_bytes;
+
+/// An array of the body's frame holds the held value at `p`, which no resident, leaf or plane holds: declares
+/// `alignas(64) E hawk_fr<k>[size];` where the value's item would be declared (the scope of one run of the body: the sample's
+/// iteration, a lambda, a segment, a lane iteration), and `name` as the item over it, a slice a library call fills or a copy
+/// writes, read by `data()` as any contiguous slice is. Under `HAWK_FRAME_POISON` the array is filled at its declaration with
+/// quiet NaN (an integer with -1), so that a read before a write shows. Returns the name.
+///
+/// # Errors
+/// A writer with no frame (one sample per thread, or an embedded target), and a value made in a group's lane loop, whose
+/// iteration is not the value's own.
+pub(super) fn frame_item(f: &mut Frame, p: usize, name: super::Name) -> Result<String, Refusal> {
+    if f.wing().facts.sample_per_thread || f.unit.build.form.held_frame_bytes.unwrap_or(0) <= 0 {
+        return Err(nib(
+            "a frame-held value on a writer with no frame: its stage gives the held plan no frame",
+        ));
+    }
+    if f.keyed && !f.group_phase {
+        return Err(nib(
+            "a frame-held value outside a phase of a keyed group: its text is not one key's iteration, which holds the frame",
+        ));
+    }
+    let ty = f.node(p).ty.clone();
+    let element = crate::spell::element_type(&ty.dtype)?;
+    let size = f.node(p).numel();
+    let in_key = f.group_phase;
+    let array = if in_key {
+        f.names.key_frame_array(f.phase_index)
+    } else {
+        f.names.frame_array()
+    };
+    let item = super::linalg::item_type(f, p)?;
+    let pending = f.table.take_reads();
+    let mut lines = vec![format!("alignas(64) {element} {array}[{size}];")];
+    let fill = if ty.dtype.starts_with('f') {
+        "static_cast<%E>(__builtin_nan(\"\"))"
+    } else {
+        "static_cast<%E>(-1)"
+    }
+    .replace("%E", &element);
+    lines.push("#ifdef HAWK_FRAME_POISON".to_string());
+    lines.push(format!("for (auto& hawk_p : {array}) hawk_p = {fill};"));
+    lines.push("#endif".to_string());
+    let bytes = size * element_bytes(&ty.dtype);
+    if in_key {
+        // the value is made in a phase's lane loop, but the array is the key's: declared at the top of the key iteration
+        f.key_arrays.push(super::frame::needs::KeyArray {
+            name: array.clone(),
+            bytes,
+            lines,
+        });
+    } else {
+        for line in lines {
+            f.emit(line);
+        }
+        f.stack_arrays.push((array.clone(), bytes));
+    }
+    let text = name.text.clone();
+    f.declare_var(
+        name,
+        format!("{item}&"),
+        Some(&format!("aether::itemAt<{item}>({array})")),
+    );
+    for read in pending {
+        f.table.add_read(&read)
+    }
+    f.held_slices.push(HeldSlice {
+        name: text.clone(),
+        plane: array,
+        shape: ty.shape.clone(),
+        offset: 0,
+    });
+    Ok(text)
+}

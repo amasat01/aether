@@ -228,8 +228,11 @@ pub(super) fn fresh_item(f: &mut Frame, p: usize) -> Result<String, Refusal> {
     if let Some(resident) = held_resident_of(f, p)? {
         return super::layout::held_bind(f, p, resident);
     }
-    refuse_unplanned(f, p)?;
     let name = f.names.fresh_item();
+    if super::ops::lives(f, p)? == crate::ir::analysis::Lives::Frame {
+        return super::layout::frame_item(f, p, name);
+    }
+    refuse_unplanned(f, p)?;
     let cty = item_type(f, p)?;
     let text = name.text.clone();
     f.declare_as(name, cty, None);
@@ -456,8 +459,15 @@ pub(super) fn held_item(f: &mut Frame, source: usize, arg: &str) -> Result<Strin
     if let Some(held) = held_item_of(f, source) {
         return Ok(held);
     }
-    refuse_unplanned(f, source)?;
     let held = f.names.held_item();
+    if super::ops::lives(f, source)? == crate::ir::analysis::Lives::Frame {
+        let text = super::layout::frame_item(f, source, held)?;
+        f.emit(format!("{text} = {arg};"));
+        let h = f.node(source).h;
+        f.held_items.push((h, text.clone()));
+        return Ok(text);
+    }
+    refuse_unplanned(f, source)?;
     let cty = format!(
         "aether::Item<{}, {}>",
         crate::spell::element_type(&f.node(source).ty.dtype)?,
@@ -508,6 +518,13 @@ fn factorisation(f: &mut Frame, p: usize, kind: OpKind) -> Result<Out, Refusal> 
         None => {
             let factor = f.names.factor();
             let name = factor.text.clone();
+            // a lower bound of the struct's bytes: its matrix
+            let element = if f.node(f.opp(p)[0]).ty.dtype == "f32" {
+                4
+            } else {
+                8
+            };
+            f.stack_arrays.push((name.clone(), n * n * element));
             f.declare_var(
                 factor,
                 format!("aether::linalg::{structure}<{elem}, {n}>"),

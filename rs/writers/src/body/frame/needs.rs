@@ -66,6 +66,21 @@ pub struct Needs {
     pub set: BTreeSet<Need>,
     /// The run states of the body's run commits, once each, in order of first use.
     pub runs: Vec<RunState>,
+    /// The arrays of the host function's stack the body declares (frame arrays and factor structs), each with its name and bytes.
+    pub stack_arrays: Vec<(String, usize)>,
+    /// The arrays the phases of a key group hold for a whole key iteration: declared at the top of that iteration, once each.
+    pub key_arrays: Vec<KeyArray>,
+}
+
+/// An array a key's phases hold across the key iteration.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeyArray {
+    /// The array's name.
+    pub name: String,
+    /// Its bytes.
+    pub bytes: usize,
+    /// The lines that declare it (and fill it under the poison build).
+    pub lines: Vec<String>,
 }
 
 /// One open run of a commit: a lane's commits to the same element merge into it, a commit to another element flushes it. A target
@@ -159,6 +174,13 @@ impl Needs {
         self.set.extend(other.set.iter().copied());
         for run in &other.runs {
             self.push_state(run)
+        }
+        self.stack_arrays.extend(other.stack_arrays.iter().cloned());
+        // the two loops of one chunk (interior lanes and edge lanes) write the same value to the same array
+        for array in &other.key_arrays {
+            if !self.key_arrays.iter().any(|a| a.name == array.name) {
+                self.key_arrays.push(array.clone());
+            }
         }
     }
 }

@@ -221,6 +221,16 @@ pub struct Frame<'e> {
     /// The elements of the largest matrix the thread keeps as an item of its own (the core's `held.THREAD_ELEMENTS_MAX`); a
     /// larger one is held. Rolling reads its own number, `rolled_fold_min`.
     pub thread_elements_max: usize,
+    /// The arrays of the host function's stack the text declares (frame arrays, factor structs), each with its name and bytes.
+    pub(crate) stack_arrays: Vec<(String, usize)>,
+    /// The arrays a key's phases hold for the whole key iteration (declared at its top), each with its name, bytes and lines.
+    pub(crate) key_arrays: Vec<frame::needs::KeyArray>,
+    /// The index of the phase this frame writes, in a group (0 elsewhere).
+    pub(crate) phase_index: usize,
+    /// Whether the unit holds a group by key: its frame is then the key iteration's, and only a phase of the group writes in it.
+    pub(crate) keyed: bool,
+    /// The stage the unit's held values are planned and classed for, worked out once when the frame is made.
+    stage: raptor_door::decl::rw_held_stage,
     /// Where the held plan has each matrix above that limit live, by handle, asked of the door once.
     lives: std::cell::RefCell<std::collections::HashMap<u32, crate::ir::analysis::Lives>>,
     /// How the writer's own questions "is it fused", "is it written straight" were answered for each node of the walk.
@@ -270,7 +280,7 @@ impl Frame<'_> {
     }
     /// The stage the unit's held values are planned and classed for.
     pub fn held_stage(&self) -> raptor_door::decl::rw_held_stage {
-        crate::ir::analysis::held_stage(self.wing.facts, &self.unit.form)
+        self.stage
     }
     /// The text a node's field holds, without quotes; empty when the field holds nothing.
     pub fn field_text(&self, h: u32, f: &str) -> Result<String, Refusal> {
@@ -362,6 +372,8 @@ impl Frame<'_> {
     pub fn recorded_needs(&self) -> frame::needs::Needs {
         let mut all = self.needs.borrow().clone();
         all.merge(&self.table.read_needs());
+        all.stack_arrays.clone_from(&self.stack_arrays);
+        all.key_arrays.clone_from(&self.key_arrays);
         all
     }
     /// The run state of `target` at the element text `element` for the text being written, none when the target holds the most
@@ -660,6 +672,8 @@ pub struct PhaseForm<'a> {
     /// The bindings of the output planes the phase writes through a pointer hoisted before the group (`unit::group::output_planes`
     /// states which planes qualify).
     pub pointer_outputs: &'a [String],
+    /// The index of the phase among the group's phases: it keeps the names of the arrays one key holds across its phases apart.
+    pub phase: usize,
 }
 
 /// The body of one phase of a group over the given sinks, over the walk of the whole group: it writes only what its sinks reach,

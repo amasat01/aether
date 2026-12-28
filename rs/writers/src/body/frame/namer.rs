@@ -111,6 +111,16 @@ impl Namer {
         name(format!("hawk_it{}", self.next_hoist()), NameKind::HeldItem)
     }
 
+    /// `hawk_fr<n>`: an array of the body's frame holding a held value.
+    pub fn frame_array(&mut self) -> String {
+        format!("hawk_fr{}", self.next_hoist())
+    }
+
+    /// `hawk_fr<phase>_<n>`: the array of a key's frame that a phase of its group holds.
+    pub fn key_frame_array(&mut self, phase: usize) -> String {
+        format!("hawk_fr{phase}_{}", self.next_hoist())
+    }
+
     /// `hawk_lf<n>`: a factorisation struct.
     pub fn factor(&mut self) -> Name {
         name(format!("hawk_lf{}", self.next_hoist()), NameKind::Factor)

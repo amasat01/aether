@@ -4,7 +4,7 @@
 //! context.
 use crate::ir::refused;
 use aether_contract::refuse::{fault, nib, Refusal, RefusalKind};
-use aether_contract::types::Form;
+use aether_contract::types::{Form, FormSettings};
 use aether_contract::wing::WingFacts;
 use raptor_door::decl::{rw_held_stage, rx_ctx};
 use raptor_door::decl::{RW_HELD_CONTIGUOUS, RW_HELD_ELEMENT_MAJOR, RW_HELD_ONCE, RW_HELD_SAMPLE};
@@ -413,24 +413,99 @@ pub enum Lives {
     Held,
     /// A factorisation the thread keeps.
     Factor,
+    /// In an array of the host body's own frame, with no resident, leaf or plane.
+    Frame,
+}
+
+/// How a unit's lanes are grouped, as far as the frame of its body is concerned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grouping {
+    /// No group: one iteration of the body is one sample's.
+    None,
+    /// A group of a count or of axes of lanes: a per-sample value made in one phase is read in another lane loop.
+    Lanes,
+    /// A group over the lanes of a key: one serial iteration per key holds the key's whole run.
+    Key,
 }
 
 /// The stage a unit's held values are planned and classed for, the one record both door calls take: a stage that runs once
 /// ranges over the run, every other over the samples; its held planes are element-major exactly when the wing runs one sample
-/// per thread and the unit is not a team stage.
-pub fn held_stage(facts: &WingFacts, form: &Form) -> rw_held_stage {
+/// per thread and the unit is not a team stage. The frame the body gives the stage is the build's `held_frame_bytes` for a
+/// whole unit over the samples with no group, that less the group's local scratch for a unit over keys, and none for any
+/// other form, for a wing that runs one sample per thread and for a build that states none.
+pub fn held_stage(
+    facts: &WingFacts,
+    form: &Form,
+    settings: &FormSettings,
+    grouping: Grouping,
+) -> rw_held_stage {
+    let element_major = facts.sample_per_thread && !matches!(form, Form::TeamStage(_));
+    let budget = settings.held_frame_bytes.unwrap_or(0);
+    let frame_bytes = match (form, grouping) {
+        _ if facts.sample_per_thread => 0,
+        (Form::Plain, Grouping::None) => budget,
+        (Form::Plain, Grouping::Key) => {
+            (budget - settings.group_local_scratch_bytes.unwrap_or(0)).max(0)
+        }
+        _ => 0,
+    };
     rw_held_stage {
         unit: if matches!(form, Form::Once) {
             RW_HELD_ONCE
         } else {
             RW_HELD_SAMPLE
         },
-        layout: if facts.sample_per_thread && !matches!(form, Form::TeamStage(_)) {
+        layout: if element_major {
             RW_HELD_ELEMENT_MAJOR
         } else {
             RW_HELD_CONTIGUOUS
         },
+        frame_bytes,
     }
+}
+
+/// The `Group` node among the unit's sinks, if there is one. A unit with no walk (`walk` is `u32::MAX`) has none: its sinks are
+/// not nodes of this context, and the render refuses it by name.
+///
+/// # Errors
+/// The wings' refusal.
+pub fn group_sink(
+    ctx: RxCtxPtr,
+    walk: u32,
+    unit: &aether_contract::types::Unit,
+) -> Result<Option<u32>, Refusal> {
+    if walk == u32::MAX {
+        return Ok(None);
+    }
+    for &sink in &unit.sinks {
+        if safe::class_is(ctx, sink, "Group").map_err(refused)? {
+            return Ok(Some(sink));
+        }
+    }
+    Ok(None)
+}
+
+/// The grouping of the unit: that of the group among its sinks, if it has one.
+///
+/// # Errors
+/// A group of a membership no writer knows.
+pub fn grouping_of(
+    ctx: RxCtxPtr,
+    walk: u32,
+    unit: &aether_contract::types::Unit,
+) -> Result<Grouping, Refusal> {
+    let Some(group) = group_sink(ctx, walk, unit)? else {
+        return Ok(Grouping::None);
+    };
+    Ok(
+        match safe::text_field(ctx, group, "membership")
+            .map_err(refused)?
+            .as_str()
+        {
+            "key" => Grouping::Key,
+            _ => Grouping::Lanes,
+        },
+    )
 }
 
 /// The class the held plan gives `node` under `sinks`, planned for `stage`.
@@ -466,6 +541,7 @@ pub fn held_class(
         4 => Ok(Lives::View),
         5 => Ok(Lives::Held),
         6 => Ok(Lives::Factor),
+        7 => Ok(Lives::Frame),
         other => Err(fault(format!(
             "the held plan gave node {node} the unknown class {other}"
         ))),

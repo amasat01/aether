@@ -420,6 +420,16 @@ pub fn scratch_read(
     guarded(read, test, dtype, shape)
 }
 
+/// The bytes one element of a value of the dtype takes in an array of the host's stack.
+pub fn element_bytes(dtype: &str) -> usize {
+    match dtype {
+        "f32" | "i32" | "int32" | "uint32" => 4,
+        "bool" | "i8" | "int8" | "uint8" => 1,
+        "i16" | "int16" | "uint16" => 2,
+        _ => 8,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! The two realisations of a scratch plane: the array of the text, and the slice of the plane the runtime holds.
