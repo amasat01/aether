@@ -60,9 +60,7 @@ pub(crate) fn store(f: &mut Frame, sink: u32) -> Result<(), Refusal> {
     }
     // a fresh item past the fold threshold is copied by a loop: an unrolled assignment holds a
     // register per element
-    if crate::body::linalg::is_fresh(f, f.text(v))
-        && f.node(v).numel() > f.unit.build.form.rolled_fold_min as usize
-    {
+    if crate::body::linalg::is_fresh(f, f.text(v)) && crate::body::ops::rolls(f, v) {
         f.need(Need::Rt);
         f.emit(format!("aether::rt::store({target}[i], {});", f.text(v)))
     } else {

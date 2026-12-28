@@ -1956,12 +1956,12 @@ fn long_product(n: i64) -> Fixture {
 
 #[test]
 fn a_vector_past_the_threshold_read_whole_by_a_library_is_an_item_of_the_thread() {
-    for text in written(&product_of_a_sum(64)) {
+    for text in written(&product_of_a_sum(65)) {
         let items = items_on_the_stack(&text);
         assert!(
             items
                 .iter()
-                .any(|line| line.contains("aether::Item<Real, 64>")),
+                .any(|line| line.contains("aether::Item<Real, 65>")),
             "{text}"
         );
     }
@@ -1969,8 +1969,8 @@ fn a_vector_past_the_threshold_read_whole_by_a_library_is_an_item_of_the_thread(
 
 #[test]
 fn a_vector_past_the_threshold_a_library_makes_is_an_item_of_the_thread() {
-    for text in written(&long_product(64)) {
-        assert!(text.contains("aether::Item<Real, 64>"), "{text}");
+    for text in written(&long_product(65)) {
+        assert!(text.contains("aether::Item<Real, 65>"), "{text}");
     }
 }
 
@@ -1997,9 +1997,9 @@ fn held_outer(n: i64) -> Fixture {
 
 #[test]
 fn a_held_outer_product_is_written_into_its_slice_by_element() {
-    for (n, items) in [(8, 0), (4, 1)] {
+    for (n, items) in [(65, 0), (8, 1), (4, 1)] {
         for (device, text) in written_by_writer(&held_outer(n)) {
-            // a doubled vector of at most `rolled_fold_min` elements is its own item, read by element
+            // a doubled vector of at most `thread_elements_max` elements is its own item, read by element
             assert_eq!(items_on_the_stack(&text).len(), items, "{text}");
             let loops = element_loops(&text, &written_into(device, "hd0"));
             assert_eq!(loops.len(), 1, "{text}");
@@ -2257,7 +2257,7 @@ fn spread(n: i64) -> Fixture {
 
 #[test]
 fn a_held_outer_product_with_a_constant_vector_reads_its_entries_where_they_lie() {
-    for n in [4i64, WIDE] {
+    for n in [4i64, 65] {
         for (device, text) in written_by_writer(&spread(n)) {
             assert_eq!(
                 lines_with(&text, &format!("aether::Item<Real, {n}, {n}> ")),
@@ -2274,7 +2274,7 @@ fn a_held_outer_product_with_a_constant_vector_reads_its_entries_where_they_lie(
             );
             // past the threshold the constant vector is its static table, as a constant matrix is
             let tables = lines_with(&text, "static const Real hawk_tb").len();
-            assert_eq!(tables, usize::from(n == WIDE), "{text}");
+            assert_eq!(tables, usize::from(n == 65), "{text}");
         }
     }
 }
@@ -8664,8 +8664,8 @@ fn a_float32_kernel_builds_at_the_whole_tile_under_the_bytes_its_own_rows_sum_to
     assert_eq!(rows("Float64"), 1024 * 8 * 16);
 }
 
-/// The sum of the stack arrays the writer counts for the eigendecomposition step of order 32 that also stores its vectors as a
-/// state matrix, which the unit of the corpus (aerie's replay, `library_entries`, entry `steps_acc_body_jvp_x8`) shares the bound with.
+/// The sum, in bytes, of the stack arrays the writer counts for the eigendecomposition step of order 32 that also stores its
+/// vectors as a state matrix: the largest body the host writer is asked to fit under the stack bound.
 const EIGH_ORDER_32_SUM: i64 = 753_792;
 
 /// Oracle: factor kernels against the bound. The eigendecomposition step at order 32 builds under the form's bytes with its tile
@@ -9859,3 +9859,290 @@ fn the_stack_the_compiler_gives_a_lowered_tile_unit_is_within_the_writer_s_sum_a
 /// The bytes the build reserves, over the bytes of one host body, for the frames that are not arrays (callees, libm) and for the
 /// matrices an unoptimised build gives every temporary.
 const OTHER_FRAMES_BYTES: u64 = 1 << 20;
+
+// A value the thread keeps is written flat up to `thread_elements_max` elements, one statement for each; a held value rolls from
+// `rolled_fold_min`.
+
+/// `y = v + w` over the input vectors of `n`, stored whole into the output `y`.
+fn pair_sum(n: i64) -> Fixture {
+    let (c, line) = (kinds(), [n]);
+    let sum = typed(
+        c,
+        "add",
+        &[plane_of(c, "v", 0, &line), plane_of(c, "w", 1, &line)],
+        "",
+    );
+    let slots = vec![
+        wide(Role::PlaneIn, "v", 0, &line),
+        wide(Role::PlaneIn, "w", 1, &line),
+        wide(Role::Mutable, "y", 2, &line),
+    ];
+    fixture(c, vec![assign(c, "y", sum, &line)], "Float64", slots)
+}
+
+/// The text of the host and the device has no loop over elements.
+fn has_no_element_loop(text: &str) -> bool {
+    !text.contains("hawk_lk <") && !text.contains("hawk_lc <")
+}
+
+#[test]
+fn a_value_of_64_elements_in_the_thread_is_written_flat() {
+    for text in written(&elementwise(8)) {
+        assert!(has_no_element_loop(&text), "{text}");
+    }
+    for text in written(&pair_sum(64)) {
+        assert!(has_no_element_loop(&text), "{text}");
+    }
+}
+
+#[test]
+fn a_value_of_65_elements_in_the_thread_rolls() {
+    for text in written(&pair_sum(65)) {
+        assert!(!has_no_element_loop(&text), "{text}");
+    }
+    for text in written(&elementwise(9)) {
+        assert!(!has_no_element_loop(&text), "{text}");
+    }
+}
+
+#[test]
+fn a_5_by_5_product_of_held_values_keeps_its_loop() {
+    for (device, text) in written_by_writer(&held_outer(5)) {
+        let loops = element_loops(&text, &written_into(device, "hd0"));
+        assert_eq!(loops.len(), 1, "{text}");
+    }
+}
+
+/// Oracle: the sums of small integers are exact in any order; the flat text of 64 elements gives the bits of the rolled text of
+/// 65 over the same first 64 elements.
+#[test]
+fn the_flat_text_gives_the_values_of_the_rolled_text_bit_for_bit() {
+    let (v, w) = (small(65, 3), small(65, 5));
+    let values = |n: usize| {
+        let planes = [
+            ("v", false, v[..n].to_vec()),
+            ("w", false, w[..n].to_vec()),
+            ("y", false, vec![0.0; n]),
+        ];
+        run(
+            &format!("pair_sum_{n}"),
+            &pair_sum(n as i64),
+            &plane_driver(&planes, 1),
+        )[2 * n..]
+            .to_vec()
+    };
+    let (flat, rolled) = (values(64), values(65));
+    let bits = |xs: &[f64]| xs.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&flat), bits(&rolled[..64]));
+    let want: Vec<f64> = v.iter().zip(&w).map(|(a, b)| a + b).collect();
+    assert_eq!(bits(&rolled), bits(&want));
+}
+
+// One row for each site that asks the rolling predicate: a kernel that reaches the site with a value of 17 to 64 elements of
+// the thread, which is flat, and its twin past 64, which rolls.
+
+/// `s = sum(2 A)` over `A` of `n x n`: the sum of a matrix the thread computes.
+fn sum_of_a_computed_matrix(n: i64) -> Fixture {
+    let (c, sq) = (kinds(), [n, n]);
+    let a = square(c, "A", 0, n);
+    let two = make(c, "Const", "f64", &[], "(('literal', 2.0),)");
+    let twice = typed(c, "mul", &[a, two], "");
+    let s = typed(c, "sum", &[twice], "");
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        slot(Role::Mutable, "s", Dtype::F64, 1),
+    ];
+    let sink = make(c, "Assign", "f64", &[s], "(('name', 's'),)");
+    fixture(c, vec![sink], "Float64", slots)
+}
+
+/// `y = mv(A, x)` with `A` of `rows x 8`.
+fn product_of_rows(rows: i64) -> Fixture {
+    long_product(rows)
+}
+
+#[test]
+fn a_matrix_sum_of_25_computed_elements_is_not_rolled() {
+    for text in written(&sum_of_a_computed_matrix(5)) {
+        assert!(!text.contains("aether::rt::sum("), "{text}");
+    }
+}
+
+#[test]
+fn a_constant_table_of_25_elements_is_inline_and_of_81_is_static() {
+    for text in written(&table(5)) {
+        assert!(!text.contains("static const Real hawk_tb"), "{text}");
+    }
+    for text in written(&table(9)) {
+        assert!(text.contains("static const Real hawk_tb"), "{text}");
+    }
+    for text in written(&lower_select(5)) {
+        assert!(!text.contains("hawk_tb"), "{text}");
+    }
+    for text in written(&lower_select(9)) {
+        assert!(text.contains("static const bool hawk_tb"), "{text}");
+    }
+}
+
+#[test]
+fn a_product_of_25_elements_is_flat_and_one_over_an_operand_of_80_is_rolled() {
+    for text in written(&small_matrix_product(5)) {
+        assert!(!text.contains("aether::rt::mat"), "{text}");
+    }
+    for text in written(&product_of_rows(10)) {
+        assert!(text.contains("aether::rt::matVecItems("), "{text}");
+    }
+}
+
+/// `Y = A B` over the planes `A` and `B` of `n x n`.
+fn small_matrix_product(n: i64) -> Fixture {
+    let (c, sq) = (kinds(), [n, n]);
+    let product = typed(c, "mm", &[square(c, "A", 0, n), square(c, "B", 1, n)], "");
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::PlaneIn, "B", 1, &sq),
+        wide(Role::Mutable, "Y", 2, &sq),
+    ];
+    fixture(c, vec![assign(c, "Y", product, &sq)], "Float64", slots)
+}
+
+fn solve_read_twice(n: i64) -> Fixture {
+    let (c, sq) = (kinds(), [n, n]);
+    let a = square(c, "A", 0, n);
+    let b = square(c, "B", 1, n);
+    let factor = typed(c, "lu", &[a], "");
+    let x = typed(c, "lu_solve", &[factor, b], "");
+    let two = make(c, "Const", "f64", &[], "(('literal', 2.0),)");
+    let z = typed(c, "mul", &[x, two], "");
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::PlaneIn, "B", 1, &sq),
+        wide(Role::Mutable, "X", 2, &sq),
+        wide(Role::Mutable, "Z", 3, &sq),
+    ];
+    let sinks = vec![assign(c, "X", x, &sq), assign(c, "Z", z, &sq)];
+    fixture(c, sinks, "Float64", slots)
+}
+
+/// `y = select(t, h, w)` with `t` a constant vector of `n` booleans, `h` the sum `v + w` the plan holds in `hd0`: the select reads a
+/// held value, so it rolls whatever its size, and reads its truths where they lie when they are a table of its own.
+fn select_of_a_held_value(n: i64) -> Fixture {
+    let (c, line) = (kinds(), [n]);
+    let (v, w) = (plane_of(c, "v", 0, &line), plane_of(c, "w", 1, &line));
+    let entries: Vec<u32> = (0..n)
+        .map(|k| {
+            let truth = if k % 3 == 0 { "True" } else { "False" };
+            make(c, "Const", "bool", &[], &format!("(('literal', {truth}),)"))
+        })
+        .collect();
+    let truths = typed(c, "vec", &entries, "");
+    let held_sum = held(c, typed(c, "add", &[v, w], ""), "hd0", &line);
+    let m = shaped(c, "Select", "f64", &line, &[truths, held_sum, w], "()");
+    let slots = vec![
+        wide(Role::PlaneIn, "v", 0, &line),
+        wide(Role::PlaneIn, "w", 1, &line),
+        wide(Role::Mutable, "y", 2, &line),
+        held_slot("hd0", 3, n),
+    ];
+    fixture(c, vec![assign(c, "y", m, &line)], "Float64", slots)
+}
+
+/// `y = v + c` with `c` a constant vector of `n` entries: the vector's operands are scalars, so only its own size decides.
+fn sum_with_a_constant_vector(n: i64) -> Fixture {
+    let (c, line) = (kinds(), [n]);
+    let entries: Vec<u32> = (0..n)
+        .map(|k| {
+            make(
+                c,
+                "Const",
+                "f64",
+                &[],
+                &format!("(('literal', {}.0),)", k % 3),
+            )
+        })
+        .collect();
+    let table = typed(c, "vec", &entries, "");
+    let sum = typed(c, "add", &[plane_of(c, "v", 0, &line), table], "");
+    let slots = vec![
+        wide(Role::PlaneIn, "v", 0, &line),
+        wide(Role::Mutable, "y", 1, &line),
+    ];
+    fixture(c, vec![assign(c, "y", sum, &line)], "Float64", slots)
+}
+
+/// `Y = mm(A^T, B)` over `A` and `B` of `n x n`.
+fn product_of_a_transpose(n: i64) -> Fixture {
+    let (c, sq) = (kinds(), [n, n]);
+    let turned = typed(c, "transpose", &[square(c, "A", 0, n)], "");
+    let product = typed(c, "mm", &[turned, square(c, "B", 1, n)], "");
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::PlaneIn, "B", 1, &sq),
+        wide(Role::Mutable, "Y", 2, &sq),
+    ];
+    fixture(c, vec![assign(c, "Y", product, &sq)], "Float64", slots)
+}
+
+#[test]
+fn a_library_result_read_twice_is_stored_flat_at_25_elements() {
+    for text in written(&solve_read_twice(5)) {
+        assert!(!text.contains("aether::rt::store("), "{text}");
+    }
+}
+
+#[test]
+fn a_truth_table_of_20_elements_a_held_select_reads_is_inline() {
+    for text in written(&select_of_a_held_value(20)) {
+        assert!(text.contains(".data()[hawk_lk] ? "), "{text}");
+        assert!(!text.contains("hawk_tb"), "{text}");
+    }
+    for text in written(&select_of_a_held_value(65)) {
+        assert!(text.contains("static const bool hawk_tb"), "{text}");
+    }
+}
+
+#[test]
+fn the_transpose_a_flat_product_reads_is_a_value_of_its_own() {
+    for text in written(&product_of_a_transpose(5)) {
+        assert!(!text.contains("= ;"), "{text}");
+        assert!(!text.contains("aether::rt::mat"), "{text}");
+    }
+}
+
+#[test]
+fn a_constant_vector_of_65_is_a_static_table_and_one_of_64_is_inline() {
+    for text in written(&sum_with_a_constant_vector(65)) {
+        assert!(text.contains("static const Real hawk_tb"), "{text}");
+    }
+    for text in written(&sum_with_a_constant_vector(64)) {
+        assert!(!text.contains("static const Real hawk_tb"), "{text}");
+    }
+}
+
+/// Oracle: a plane of 17 to 64 elements is read where it lies, whatever the thread keeps flat: the full sum of an input matrix
+/// is `aether::rt::sum`, a mutable plane the unit also writes is the sample's proxy, not a copy.
+#[test]
+fn a_plane_of_25_elements_is_read_where_it_lies() {
+    for text in written(&elementwise(5)) {
+        assert!(text.contains("aether::rt::sum(mtx_A_i)"), "{text}");
+    }
+    for text in written(&held_select_of_a_mutable(20)) {
+        assert!(text.contains("const auto mut_bf_i = mut_bf[i];"), "{text}");
+    }
+    for text in written(&transposed_in_place(5)) {
+        assert!(text.contains("const auto mut_A_i = mut_A[i];"), "{text}");
+    }
+}
+
+/// The same 25 elements are one library expression when the thread keeps the matrix and an element loop when the plan holds it:
+/// the form is the placement (`by_element_in_the_thread`), the rolling rule only says where a loop over what is written by
+/// element is rolled.
+#[test]
+fn a_matrix_of_25_is_one_expression_in_the_thread_and_a_loop_when_held() {
+    for text in written(&elementwise(5)) {
+        assert!(has_no_element_loop(&text), "{text}");
+    }
+    for text in written(&held_outer(5)) {
+        assert!(!has_no_element_loop(&text), "{text}");
+    }
+}

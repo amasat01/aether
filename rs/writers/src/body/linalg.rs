@@ -389,7 +389,7 @@ pub(super) fn operand(f: &mut Frame, source: usize, arg: &str) -> Result<String,
     if matches!(class, Class::Leaf | Class::LoopCarry)
         && rank > 0
         && f.is_lazy(source)
-        && f.node(source).numel() > f.unit.build.form.rolled_fold_min as usize
+        && super::ops::rolls(f, source)
     {
         // a plane past the fold threshold bound as its proxy, a mutable one read before any store into it, and a loop slot
         // that passes such a plane on unchanged

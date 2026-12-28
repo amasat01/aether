@@ -42,10 +42,7 @@ pub fn op(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     if let Some(out) = rolled_fold(f, p, kind)? {
         return Ok(out);
     }
-    if kind == OpKind::Vec
-        && (f.node(p).rank() == 2 || is_constant_table(f, p))
-        && f.node(p).numel() > f.unit.build.form.rolled_fold_min as usize
-    {
+    if kind == OpKind::Vec && (f.node(p).rank() == 2 || is_constant_table(f, p)) && rolls(f, p) {
         return assembled(f, p);
     }
     // a runtime-index read spells its own form of the plane it reads, so it records only what it embeds
@@ -103,7 +100,9 @@ fn item_operands(
                 "an operator expression ({kind}) over the held value {text}, which this target reads only by element or through a library call"
             )));
         }
-        let text = if f.is_lazy(q) && !is_thread_item(f, q) {
+        // a plane read through its proxy is made an item for an operator expression, whatever its size: an operation that does
+        // not roll takes its operands whole
+        let text = if f.is_lazy(q) {
             format!("{text}.get()")
         } else {
             text
@@ -149,7 +148,7 @@ fn rolled_fold(f: &mut Frame, p: usize, kind: OpKind) -> Result<Option<Out>, Ref
             && crate::ir::analysis::fold_rolled(
                 f.ctx(),
                 h,
-                f.unit.build.form.rolled_fold_min,
+                roll_above(f, p) as i64,
                 f.unit.build.fold_form.name(),
             )?;
     if !rolled {
@@ -721,7 +720,7 @@ fn is_constant_table(f: &Frame, p: usize) -> bool {
 fn is_truth_table(f: &Frame, q: usize) -> Result<bool, Refusal> {
     if !(f.node(q).kind == Some(OpKind::Vec)
         && f.node(q).ty.dtype == "bool"
-        && f.node(q).numel() > f.unit.build.form.rolled_fold_min as usize
+        && rolls(f, q)
         && is_constant_table(f, q))
     {
         return Ok(false);
@@ -784,13 +783,12 @@ pub(super) fn is_rolled_handle(f: &Frame, h: u32) -> bool {
     }) {
         return false;
     }
-    crate::ir::analysis::fold_rolled(
-        f.ctx(),
-        h,
-        f.unit.build.form.rolled_fold_min,
-        f.unit.build.fold_form.name(),
-    )
-    .unwrap_or(false)
+    // a value a loop's scope holds is at its slot, as it is where it is spelled
+    let limit = f.pos_of(h).map_or(f.unit.build.form.rolled_fold_min, |p| {
+        roll_above(f, p) as i64
+    });
+    crate::ir::analysis::fold_rolled(f.ctx(), h, limit, f.unit.build.fold_form.name())
+        .unwrap_or(false)
 }
 
 /// Whether the operation at a position is a rolled product (which reads its transposed operands
@@ -874,7 +872,7 @@ fn ray_call(
 /// of its own shape, of rank 1 or 2: each of its elements is one scalar expression of its operands' elements.
 fn is_wide_elementwise(f: &Frame, p: usize) -> bool {
     let n = f.node(p);
-    let fits = matches!(n.rank(), 1 | 2) && n.numel() > f.unit.build.form.rolled_fold_min as usize;
+    let fits = matches!(n.rank(), 1 | 2) && rolls(f, p);
     if !fits || f.banded() || f.group_phase {
         return false;
     }
@@ -900,6 +898,7 @@ fn is_wide_elementwise(f: &Frame, p: usize) -> bool {
 
 /// Whether the value at `p` is the transpose of a matrix past the thread's limit: element `k` of it is the operand's element at
 /// the swapped index. A smaller transpose keeps the forms it had.
+/// The limit is the plan's placement (a matrix past it is held or a view), not the rolling rule, so it is not `roll_above`.
 fn is_wide_transpose(f: &Frame, p: usize) -> bool {
     if f.node(p).kind != Some(OpKind::Transpose) {
         return false;
@@ -964,6 +963,52 @@ pub(super) fn is_thread_item(f: &Frame, q: usize) -> bool {
     f.node(q).rank() == 1 || f.node(q).numel() <= f.thread_elements_max
 }
 
+/// The elements above which an element loop over the value at `p` is rolled, the one rule every site asks. A value the thread
+/// keeps (the plan puts it in no plane) is written flat, one statement per element, up to `thread_elements_max`; a value that
+/// lies in a plane (an input, a team read, a resident, a carry), that the plan holds, or that reads an operand of more than
+/// `thread_elements_max` elements rolls from `rolled_fold_min`.
+pub(super) fn roll_above(f: &Frame, p: usize) -> usize {
+    let fold_min = f.unit.build.form.rolled_fold_min as usize;
+    let in_plane = matches!(
+        f.node(p).class,
+        Class::Leaf | Class::LoopCarry | Class::TeamRead
+    ) || f.node(p).kind == Some(OpKind::Resident);
+    // an operation reading an operand past the thread's limit loops over what it reads, a product of a small value included
+    let reads_wide = f
+        .opp(p)
+        .iter()
+        .any(|&q| f.node(q).numel() > f.thread_elements_max);
+    if in_plane || reads_wide || tied_to_held(f, p) {
+        fold_min
+    } else {
+        fold_min.max(f.thread_elements_max)
+    }
+}
+
+/// Whether the plan holds the value at `p`, or it reads a held value (a `resident` of a plane) through any chain of operands: a
+/// loop over it reads the plane by element, so it rolls whatever its size. A refusal of the door is the next honest question's to
+/// report, as `held_resident` leaves it.
+fn tied_to_held(f: &Frame, p: usize) -> bool {
+    settled(
+        f,
+        p,
+        |s| &s.tied,
+        |f, p| {
+            let held = linalg::held_resident_of(f, p).ok().flatten().is_some();
+            Ok(held
+                || f.opp(p)
+                    .iter()
+                    .any(|&q| f.node(q).kind == Some(OpKind::Resident) || tied_to_held(f, q)))
+        },
+    )
+    .unwrap_or(false)
+}
+
+/// Whether an element loop over the value at `p` is rolled (see `roll_above`).
+pub(super) fn rolls(f: &Frame, p: usize) -> bool {
+    f.node(p).numel() > roll_above(f, p)
+}
+
 /// Where the held plan has the value at `p` live. A matrix of at most `thread_elements_max` elements, or a value of rank below
 /// two, is the writer's own to place (`Lives::Thread`); a larger one is the plan's, asked of the door once.
 pub(super) fn lives(f: &Frame, p: usize) -> Result<Lives, Refusal> {
@@ -1009,6 +1054,8 @@ pub(crate) struct Settled {
     fused: std::cell::RefCell<Vec<Option<bool>>>,
     /// `is_written_straight` by position of the walk.
     straight: std::cell::RefCell<Vec<Option<bool>>>,
+    /// `tied_to_held` by position of the walk.
+    tied: std::cell::RefCell<Vec<Option<bool>>>,
 }
 
 impl Settled {
@@ -1017,6 +1064,7 @@ impl Settled {
         Settled {
             fused: std::cell::RefCell::new(vec![None; walk_nodes]),
             straight: std::cell::RefCell::new(vec![None; walk_nodes]),
+            tied: std::cell::RefCell::new(vec![None; walk_nodes]),
         }
     }
 }
@@ -1090,7 +1138,7 @@ pub(super) fn is_written_into_factor(f: &Frame, p: usize) -> Result<bool, Refusa
         && matches!(f.users(p)[..], [(u, 0)] if matches!(f.node(u).kind, Some(OpKind::Lu | OpKind::Chol))))
 }
 
-/// Whether a value the thread keeps is written by element at all: a vector, a matrix past the thread's limit (a loop body's
+/// Placement, not rolling (`roll_above` says where such a loop rolls): whether a value the thread keeps is written by element at all: a vector, a matrix past the thread's limit (a loop body's
 /// own) or one the plan holds in a slice. A matrix of the thread stored whole into a plane is the library's one fused
 /// expression, which keeps its elements in registers.
 fn by_element_in_the_thread(f: &Frame, p: usize) -> Result<bool, Refusal> {
@@ -1144,7 +1192,7 @@ pub(super) fn reads_operands_in_place(f: &Frame, h: u32) -> bool {
 
 /// Whether the value at `q` is a matrix of more elements than the fold threshold.
 fn is_wide_matrix(f: &Frame, q: usize) -> bool {
-    f.node(q).rank() == 2 && f.node(q).numel() > f.unit.build.form.rolled_fold_min as usize
+    f.node(q).rank() == 2 && rolls(f, q)
 }
 
 /// An elementwise value written straight by one rolled loop into its store's plane or into its slice of the held plane, or none

@@ -133,10 +133,6 @@ pub fn arrays(text: &str, sym: &Symbols) -> Vec<(String, i64)> {
             continue;
         }
         let line = line.strip_prefix("alignas(64) ").unwrap_or(line);
-        // a table of constants lives in the program's data, not on the stack
-        if line.starts_with("static ") || line.starts_with("constexpr ") {
-            continue;
-        }
         if let Some(found_struct) = linalg_struct(line, sym.real_bytes) {
             found.push(found_struct);
             continue;

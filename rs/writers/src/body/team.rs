@@ -26,7 +26,7 @@ pub(super) fn slice_base(index: &str, size: usize) -> String {
 
 /// A vector or matrix a team stage left in the lane's own slice of its scratch plane. The slice is the row-major item itself, so
 /// the value is read where it lies: a copy would take the stack of every thread the device holds, by the size of the matrix. A
-/// value of at most `rolled_fold_min` elements is copied into a fresh item ahead of the line that uses it, as such a value is
+/// value that does not roll (`ops::rolls`) is copied into a fresh item ahead of the line that uses it, as such a value is
 /// kept in registers.
 fn read(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     let (plane_p, index_p) = (f.opp(p)[0], f.opp(p)[1]);
@@ -44,7 +44,7 @@ fn read(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     }
     let size = f.node(p).numel();
     let base = slice_base(f.text(index_p), size);
-    if size > f.unit.build.form.rolled_fold_min as usize {
+    if super::ops::rolls(f, p) {
         refuse_stored(f, plane_p)?;
         let out = linalg::item_in_place(f, p, &format!("{plane}.data() + {base}"))?;
         f.set_text(p, out);
