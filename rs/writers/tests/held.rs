@@ -1817,6 +1817,71 @@ fn windowed_sum(n: i64) -> Fixture {
     fixture(c, made.to_vec(), "Float64", slots)
 }
 
+/// `y = v + sqrt(q)` where `q` is a zero vector of `n` entries with one written at the run-time index `k`: placement puts `q`
+/// in a window of its own, so the whole-value function reads the window through its proxy.
+fn windowed_root(n: i64) -> Fixture {
+    let (c, line) = (kinds(), [n]);
+    let read = |name: &str, index: i64, dtype: &str, shape: &[i64]| {
+        let fields = format!("(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', '{name}'), ('quantity', None), ('wire_index', {index}), ('sorted', False))");
+        shaped(c, "Leaf", dtype, shape, &[], &fields)
+    };
+    let (a, k) = (read("a", 0, "f64", &[]), read("k", 1, "i32", &[]));
+    let v = read("v", 3, "f64", &line);
+    let zero = make(c, "Const", "f64", &[], "(('literal', 0.0),)");
+    let zeros = shaped(
+        c,
+        "Op",
+        "f64",
+        &line,
+        &[zero],
+        &format!("(('kind', 'splat'), ('literal', ({n},)))"),
+    );
+    let written = shaped(
+        c,
+        "Op",
+        "f64",
+        &line,
+        &[zeros, k, a],
+        "(('kind', 'set_component_at'),)",
+    );
+    let root = typed(c, "sqrt", &[written], "");
+    let sink = assign(c, "y", typed(c, "add", &[v, root], ""), &line);
+    let (mut made, mut count, mut changed, rolled) = ([0u32; 1], 0usize, 0, 4i64);
+    // SAFETY: `c` is a live context and every buffer is sized as the door states.
+    let status = unsafe {
+        raptor_door::decl::rw_wide_place(
+            c.raw(),
+            &sink,
+            1,
+            0,
+            [0i64, 0, 0, 0, 0].as_ptr(),
+            5,
+            8,
+            &rolled,
+            c"auto".as_ptr(),
+            c"".as_ptr(),
+            made.as_mut_ptr(),
+            1,
+            &mut count,
+            &mut changed,
+        )
+    };
+    assert_eq!((status, changed), (0, 1), "{}", safe::last_error(c));
+    let slots = vec![
+        slot(Role::PlaneIn, "a", Dtype::F64, 0),
+        slot(Role::PlaneIn, "k", Dtype::integer("i32"), 1),
+        wide(Role::Mutable, "y", 2, &line),
+        wide(Role::PlaneIn, "v", 3, &line),
+    ];
+    let mut f = fixture(c, made.to_vec(), "Float64", slots);
+    // a store at a run-time index is costed for either width of the scalar
+    f.unit.machine.select_weight.float32 = Some(1.5);
+    f.unit.machine.select_weight.float64 = Some(1.5);
+    f.unit.build.form.lean_width = Some(8);
+    f.unit.build.form.rolled_fold_min = 1 << 20;
+    f
+}
+
 #[test]
 fn a_window_value_read_whole_by_the_host_per_sample_form_is_an_item_of_the_host_thread_and_placed_on_the_device(
 ) {
@@ -5158,6 +5223,28 @@ fn by_value_operands(text: &str) -> Vec<String> {
 /// The host and device texts of the held fixture `name`: a writer's refusal fails the row that drives it, by name.
 fn written_or_failed(name: &str, f: &Fixture) -> [String; 2] {
     texts(f).map(|text| text.unwrap_or_else(|why| panic!("{name}: {}", why.reason)))
+}
+
+/// A library node keeps its operands by reference, so the argument of a lazy node is a name: a tile proxy's `.expr()`, which is
+/// a view made by value, is held in a local first and never spelt inside the node (a node over it would point at a temporary
+/// that ends with its statement).
+#[test]
+fn no_lazy_node_of_any_held_fixture_takes_a_view_made_by_value_as_its_argument() {
+    let mut fixtures = every_held_fixture();
+    fixtures.push((
+        "a window read whole by a function".into(),
+        windowed_root(512),
+    ));
+    for (name, f) in fixtures {
+        let texts = written_or_failed(&name, &f);
+        for text in &texts {
+            let inside: Vec<&str> = text
+                .lines()
+                .filter(|l| l.contains("aether::cwise") && l.contains(".expr()"))
+                .collect();
+            assert!(inside.is_empty(), "{name}: {inside:?}");
+        }
+    }
 }
 
 /// A fixture a writer refuses fails the use-after-scope row by its name and the refusal, never by a run.

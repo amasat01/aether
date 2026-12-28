@@ -421,16 +421,17 @@ fn tensor_value(
             None,
         ));
     }
-    let args: Vec<String> = args
-        .iter()
-        .map(|a| {
-            if is_proxy(f, a) && kind != OpKind::Component {
-                format!("{a}.expr()")
-            } else {
-                a.clone()
-            }
-        })
-        .collect();
+    // a tile proxy's expression is a view made by value, which a library node keeps by reference: like every operand that is
+    // not a name it is held in a local first
+    let mut held = vec![];
+    for (a, q) in args.iter().zip(f.opp(p).to_vec()) {
+        held.push(if is_proxy(f, a) && kind != OpKind::Component {
+            f.held_operand(q, format!("{a}.expr()"))
+        } else {
+            a.clone()
+        });
+    }
+    let args = held;
     if let Some(text) = expression_method(kind, &args, ranks) {
         return Ok(Out::Value(text, None));
     }
