@@ -784,6 +784,11 @@ void expectCholeskyEntriesAgree(Stream& rng)
         al::choleskyInPlace<N>(placed);
         EXPECT_EQ(std::memcmp(placed.l, made.l, sizeof want), 0) << "choleskyInPlace, " << label << ", N = " << N;
         EXPECT_EQ(placed.ints[0], made.ints[0]) << "choleskyInPlace info, " << label << ", N = " << N;
+        al::Cholesky<T, N> aliased;
+        std::memcpy(aliased.l, a.data(), sizeof aliased.l);
+        al::cholesky<N>(aliased, aliased.l);
+        EXPECT_EQ(std::memcmp(aliased.l, placed.l, sizeof want), 0) << "cholesky of its own storage, " << label << ", N = " << N;
+        EXPECT_EQ(aliased.ints[0], placed.ints[0]) << "cholesky of its own storage, info, " << label << ", N = " << N;
         if (kReferenceSameArithmetic) {
             EXPECT_EQ(std::memcmp(made.l, want, sizeof want), 0) << "cholesky, " << label << ", N = " << N;
             EXPECT_EQ(made.ints[0], wantInfo) << "cholesky info, " << label << ", N = " << N;

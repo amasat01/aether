@@ -40,6 +40,47 @@ struct Cholesky {
     I ints;  ///< `info(f)`: 0 on success; `k > 0` when column `k` (1-based) was not positive.
 };
 
+namespace detail {
+
+/**
+ * @brief The columns of the lower factor of the symmetric part of `a`, written to the lower entries of `f.l`, and the status.
+ *        Entries above the diagonal and those of the columns from a failed one on are not written. `a` may be `f.l` itself:
+ *        column `j` writes its own lower entries only after reading them and the upper entries they pair with.
+ */
+template<std::size_t N, class T, class FL, class FI, class A>
+AETHER_DEVICEHOST() AETHER_FORCEINLINE() void choleskyColumns(Cholesky<T, N, FL, FI>& f, const A& a)
+{
+    static_assert(supported_v<T, N>, "aether::linalg: T must be float or double and 1 <= N <= 32");
+    infoAt(f) = 0;
+    AETHER_NO_UNROLL()
+    for (std::size_t j = 0; j < N; ++j) {
+        if (info(f) == 0) {
+            T d = symAt<N>(a, j, j);
+            AETHER_NO_UNROLL()
+            for (std::size_t k = 0; k < j; ++k) {
+                d -= elemAt<N>(f.l, j, k) * elemAt<N>(f.l, j, k);
+            }
+            if (d > T(0)) {
+                const T ljj = math::sqrt(d);
+                elemAt<N>(f.l, j, j) = ljj;
+                AETHER_NO_UNROLL()
+                for (std::size_t i = j + 1; i < N; ++i) {
+                    T s = symAt<N>(a, i, j);
+                    AETHER_NO_UNROLL()
+                    for (std::size_t k = 0; k < j; ++k) {
+                        s -= elemAt<N>(f.l, i, k) * elemAt<N>(f.l, j, k);
+                    }
+                    elemAt<N>(f.l, i, j) = s / ljj;
+                }
+            } else {
+                infoAt(f) = static_cast<std::int32_t>(j + 1);
+            }
+        }
+    }
+}
+
+} // namespace detail
+
 /**
  * @brief Factor the symmetric part of the matrix `f.l` already holds as `L L^T`, in place: `f.l` becomes the lower factor
  *        (upper part zero) and the status is written to `f.ints`. The matrix is where the caller wrote it, so a producer of
@@ -53,33 +94,7 @@ struct Cholesky {
 template<std::size_t N, class T, class FL, class FI>
 AETHER_DEVICEHOST() void choleskyInPlace(Cholesky<T, N, FL, FI>& f)
 {
-    static_assert(detail::supported_v<T, N>, "aether::linalg: T must be float or double and 1 <= N <= 32");
-    detail::infoAt(f) = 0;
-    AETHER_NO_UNROLL()
-    for (std::size_t j = 0; j < N; ++j) {
-        if (info(f) == 0) {
-            T d = detail::symAt<N>(f.l, j, j);
-            AETHER_NO_UNROLL()
-            for (std::size_t k = 0; k < j; ++k) {
-                d -= detail::elemAt<N>(f.l, j, k) * detail::elemAt<N>(f.l, j, k);
-            }
-            if (d > T(0)) {
-                const T ljj = math::sqrt(d);
-                detail::elemAt<N>(f.l, j, j) = ljj;
-                AETHER_NO_UNROLL()
-                for (std::size_t i = j + 1; i < N; ++i) {
-                    T s = detail::symAt<N>(f.l, i, j);
-                    AETHER_NO_UNROLL()
-                    for (std::size_t k = 0; k < j; ++k) {
-                        s -= detail::elemAt<N>(f.l, i, k) * detail::elemAt<N>(f.l, j, k);
-                    }
-                    detail::elemAt<N>(f.l, i, j) = s / ljj;
-                }
-            } else {
-                detail::infoAt(f) = static_cast<std::int32_t>(j + 1);
-            }
-        }
-    }
+    detail::choleskyColumns<N>(f, f.l);
     // the upper part is zero, and so is every column from the failed one on
     const std::size_t failed = info(f) == 0 ? N : static_cast<std::size_t>(info(f) - 1);
     AETHER_NO_UNROLL()
@@ -95,6 +110,11 @@ AETHER_DEVICEHOST() void choleskyInPlace(Cholesky<T, N, FL, FI>& f)
 /**
  * @brief Factor the symmetric part of `a` as `L L^T` into `f`, in place: the factor
  *        is built where it lives, never returned or copied by value.
+ *        `a` is read where it lies, with no copy. A call whose `a` is `f.l` itself (its
+ *        first element has the same address) is `choleskyInPlace(f)`.
+ *        An operand whose elements are only values (an expression, a read-only view that
+ *        loads through the data cache) is not compared: it must not read the storage of
+ *        `f`; a matrix that is already there is `choleskyInPlace`'s.
  *
  * @tparam N  Dimension.
  * @param f   The factorisation, overwritten.
@@ -104,13 +124,21 @@ template<std::size_t N, class T, class FL, class FI, class A>
     requires(detail::operand<A> && std::is_same_v<T, detail::value_t<A>>)
 AETHER_DEVICEHOST() void cholesky(Cholesky<T, N, FL, FI>& f, const A& a)
 {
+    if constexpr (std::is_lvalue_reference_v<decltype(detail::elemAt<N>(a, 0, 0))>
+        && std::is_lvalue_reference_v<decltype(detail::elemAt<N>(f.l, 0, 0))>) {
+        if (&detail::elemAt<N>(a, 0, 0) == &detail::elemAt<N>(f.l, 0, 0)) {
+            choleskyInPlace<N>(f);
+            return;
+        }
+    }
+    // the factor is zeroed before `a` is read, so the two must not share storage from here on
     AETHER_NO_UNROLL()
     for (std::size_t i = 0; i < N; ++i) {
         for (std::size_t j = 0; j < N; ++j) {
-            detail::elemAt<N>(f.l, i, j) = detail::elemAt<N>(a, i, j);
+            detail::elemAt<N>(f.l, i, j) = T(0);
         }
     }
-    choleskyInPlace<N>(f);
+    detail::choleskyColumns<N>(f, a);
 }
 
 /**
