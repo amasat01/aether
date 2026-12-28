@@ -235,7 +235,9 @@ AETHER_DEVICEHOST() constexpr void matVec(Out&& out, const M& m, const V& v)
             if constexpr (Registers) {
                 acc = m1 * v1 + acc;
             } else {
-                acc = m1 * v1 + m0 * v0;
+                // the first pair is read again: over a named pair a device compiler shares its product with `acc` above and
+                // contracts the other product of this sum than the static form does
+                acc = m1 * v1 + toWorkingValue(at(m, r, std::size_t{ 0 })) * toWorkingValue(at(v, std::size_t{ 0 }));
             }
         }
         // the k loop is left to the compiler: a device keeps fewer registers with it unrolled than with the row loop's copies
@@ -288,8 +290,9 @@ AETHER_DEVICEHOST() constexpr void matMat(Out&& out, const L& l, const R& r)
                     // The static `=` folds register caches of l and r (Product.h's fused path).
                     acc = l1 * r1 + acc;
                 } else {
-                    // The static `+=`/`-=` folds the views themselves (`MatMatDot`, one expression).
-                    acc = l1 * r1 + l0 * r0;
+                    // The static `+=`/`-=` folds the views themselves (`MatMatDot`, one expression); the first pair is read
+                    // again, as in `matVec`.
+                    acc = l1 * r1 + toWorkingValue(at(l, i, std::size_t{ 0 })) * toWorkingValue(at(r, std::size_t{ 0 }, j));
                 }
             }
             AETHER_NO_UNROLL()

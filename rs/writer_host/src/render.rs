@@ -747,8 +747,8 @@ fn render_shedding(
     })
 }
 
-/// Refuses by name a host function whose stack arrays pass the bytes the build allows one host body, or that declares a frame array
-/// under a build that states none. Every array and work struct the text spells counts, each at its full size, with no reuse of one
+/// Refuses by name a host function whose stack arrays pass the bytes the build allows one host body, and every host function under a
+/// build that states none. Every array and work struct the text spells counts, each at its full size, with no reuse of one
 /// by another, so the sum holds at every optimisation level. The tile rule and the interchange tile have lowered the tiles first,
 /// so a function refused here does not fit at the smallest tile: the refusal names its largest arrays.
 fn check_stack(
@@ -763,19 +763,21 @@ fn check_stack(
         &crate::stack::Symbols::of(unit.machine.vector_isa.as_deref(), real_bytes),
     );
     if limit <= 0 {
-        if found.iter().any(|(name, _)| name.starts_with("hawk_fr")) {
-            let named: Vec<String> = found
-                .iter()
-                .filter(|(name, _)| name.starts_with("hawk_fr"))
-                .map(|(name, bytes)| format!("{name} {bytes} bytes"))
-                .collect();
-            return Err(nib(format!(
-                "{}: the build states no bound of one thread's stack, so it gives no frame ({})",
-                unit.name,
-                named.join(", ")
-            )));
-        }
-        return Ok(None);
+        // a host form states the bound: a build that gives none (absent, zero or negative) gets no host text, whatever the function declares
+        let named: Vec<String> = found
+            .iter()
+            .filter(|(name, _)| name.starts_with("hawk_fr"))
+            .map(|(name, bytes)| format!("{name} {bytes} bytes"))
+            .collect();
+        let frame = if named.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", named.join(", "))
+        };
+        return Err(nib(format!(
+            "{}: the build states no bound of one thread's stack for a host body (`host_stack_bytes`), so the host text is not written{frame}",
+            unit.name
+        )));
     }
     let sum: i64 = found.iter().map(|a| a.1).sum();
     if sum <= limit {

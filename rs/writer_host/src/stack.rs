@@ -133,6 +133,10 @@ pub fn arrays(text: &str, sym: &Symbols) -> Vec<(String, i64)> {
             continue;
         }
         let line = line.strip_prefix("alignas(64) ").unwrap_or(line);
+        // a table of constants lives in the program's data, not on the stack
+        if line.starts_with("static ") || line.starts_with("constexpr ") {
+            continue;
+        }
         if let Some(found_struct) = linalg_struct(line, sym.real_bytes) {
             found.push(found_struct);
             continue;
@@ -154,7 +158,7 @@ pub fn arrays(text: &str, sym: &Symbols) -> Vec<(String, i64)> {
         let Some((ty, name)) = head.trim().rsplit_once(' ') else {
             continue;
         };
-        let ty = ty.trim().trim_start_matches("static ").trim();
+        let ty = ty.trim().trim_start_matches("const ").trim();
         if ty.contains('=')
             || ty.contains('(')
             || name.contains(|c: char| !(c.is_alphanumeric() || c == '_'))
@@ -213,7 +217,7 @@ fn item_local(line: &str, real_bytes: i64) -> Option<(String, i64)> {
     let rest = line.strip_prefix("aether::Item<")?;
     let (args, tail) = rest.split_once('>')?;
     // a reference binds a value some array holds; a variable, with or without an initialiser, is its own
-    let end = tail.find(['=', ';'])?;
+    let end = tail.find(['=', ';', '{', '('])?;
     if tail.trim_start().starts_with('&') {
         return None;
     }
@@ -238,7 +242,7 @@ fn item_temporaries(line: &str, real_bytes: i64) -> Vec<(String, i64)> {
     while let Some(at) = rest.find("aether::Item<") {
         rest = &rest[at + "aether::Item<".len()..];
         let Some(end) = rest.find('>') else { break };
-        if rest[end + 1..].starts_with('(') {
+        if rest[end + 1..].starts_with(['(', '{']) {
             let mut parts = rest[..end].split(',').map(str::trim);
             let element = parts.next().and_then(|t| element_bytes(t, real_bytes));
             let count: Option<i64> = parts.map(|d| d.parse::<i64>().ok()).product();
@@ -301,6 +305,23 @@ mod tests {
         assert!(found("aether::Item<Real, 4>& x = at;").is_empty());
         assert_eq!(found("const aether::Item<Real, 4, 2> t = u;")[0].1, 64);
         assert_eq!(found("f(aether::Item<Real, 4>(u));")[0].1, 32);
+    }
+
+    #[test]
+    fn a_brace_initialised_matrix_counts_as_a_declaration_and_as_a_temporary() {
+        assert_eq!(
+            found("aether::Item<Real, 512> hawk_x{hawk_y};"),
+            vec![("hawk_x".to_string(), 512 * 8)]
+        );
+        assert_eq!(found("const aether::Item<Real, 4, 2> t = {a, b};")[0].1, 64);
+        assert_eq!(found("f(aether::Item<Real, 512>{a});")[0].1, 512 * 8);
+    }
+
+    #[test]
+    fn a_static_table_is_no_stack_array() {
+        assert!(found("static const Real hawk_tab[64] = {1, 2};").is_empty());
+        assert!(found("static constexpr double hawk_t[8] = {};").is_empty());
+        assert_eq!(found("const Real hawk_loc[8] = {};")[0].1, 64);
     }
 
     #[test]

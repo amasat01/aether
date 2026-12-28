@@ -2893,7 +2893,7 @@ fn frame_settings(frame: i64) -> aether_contract::types::FormSettings {
         lean_width: None,
         uniform_run: None,
         held_frame_bytes: (frame > 0).then_some(frame),
-        host_stack_bytes: (frame > 0).then_some(393_216),
+        host_stack_bytes: Some(2_097_152),
         group_local_scratch_bytes: None,
     }
 }
@@ -8623,6 +8623,123 @@ fn a_kernel_whose_rows_pass_the_stack_bytes_is_refused_by_name_with_or_without_a
     }
 }
 
+/// Oracle: a float32 kernel's rows are sized at 4 bytes. Its own counted sum is the least the build can state for it, and at that
+/// figure the loops keep the host's whole tile; a count that sized the rows as float64 would lower the tile at that figure.
+#[test]
+fn a_float32_kernel_builds_at_the_whole_tile_under_the_bytes_its_own_rows_sum_to() {
+    let real = |scalar: &str| if scalar == "Float32" { 4 } else { 8 };
+    let counted = |text: &str, scalar: &str| -> i64 {
+        writer_host::stack::arrays(
+            text,
+            &writer_host::stack::Symbols::of(Some("neon"), real(scalar)),
+        )
+        .iter()
+        .map(|a| a.1)
+        .sum()
+    };
+    for scalar in ["Float32", "Float64"] {
+        let whole = interchanged_state_text(1024, scalar, HOST_BODY_STACK).unwrap();
+        let sum = counted(&whole, scalar);
+        let at_sum = interchanged_state_text(1024, scalar, sum)
+            .unwrap_or_else(|why| panic!("{scalar} at {sum}: {}", why.reason));
+        assert!(
+            at_sum.contains("hawk_tile = hawk_abi::kHostLoopTile;"),
+            "{scalar} at {sum}"
+        );
+    }
+    // the rows of a float32 state of 1024 on 16-byte vectors: 32 samples of 4 bytes, as many bytes as 16 samples of float64
+    let rows = |scalar: &str| {
+        let text = interchanged_state_text(1024, scalar, HOST_BODY_STACK).unwrap();
+        writer_host::stack::arrays(
+            &text,
+            &writer_host::stack::Symbols::of(Some("neon"), real(scalar)),
+        )
+        .into_iter()
+        .filter(|a| a.0.starts_with("hawk_r_"))
+        .map(|a| a.1)
+        .max()
+        .unwrap()
+    };
+    assert_eq!(rows("Float32"), 1024 * 4 * 32);
+    assert_eq!(rows("Float64"), 1024 * 8 * 16);
+}
+
+/// The sum of the stack arrays the writer counts for the eigendecomposition step of order 32 that also stores its vectors as a
+/// state matrix, which the unit of the corpus (aerie's replay, `library_entries`, entry `steps_acc_body_jvp_x8`) shares the bound with.
+const EIGH_ORDER_32_SUM: i64 = 753_792;
+
+/// Oracle: factor kernels against the bound. The eigendecomposition step at order 32 builds under the form's bytes with its tile
+/// unchanged and its sum is the stated figure; the Lu and Cholesky steps at 32 build; each is refused by name one byte under
+/// its own sum (the arrays and bytes named).
+#[test]
+fn the_factor_steps_of_order_32_build_under_the_stack_bytes_with_their_sums_stated() {
+    for (label, kind, operand) in [
+        ("eigh", Factor::Eigh, Operand::VectorsAsState),
+        ("lu", Factor::Lu, Operand::Input),
+        ("chol", Factor::Chol, Operand::Input),
+    ] {
+        let text_under = |bytes: i64| {
+            let mut f = factor_stepping_of(kind, 32, operand);
+            f.unit.build.form.host_stack_bytes = Some(bytes);
+            render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+        };
+        let free = text_under(1 << 30).unwrap();
+        let built =
+            text_under(HOST_BODY_STACK).unwrap_or_else(|why| panic!("{label}: {}", why.reason));
+        assert_eq!(built.text, free.text, "{label}: the tile is unchanged");
+        let sum = counted_stack(&built.text);
+        assert!(sum <= HOST_BODY_STACK, "{label}: {sum}");
+        if label == "eigh" {
+            assert_eq!(sum, EIGH_ORDER_32_SUM);
+        }
+        let why = text_under(sum - 1).err().map(|w| w.reason);
+        // a split or interchanged tile may take the missing byte; a refusal, when it comes, names the bytes it counted
+        if let Some(reason) = why {
+            assert!(
+                reason.contains("bytes") && reason.contains("largest"),
+                "{label}: {reason}"
+            );
+        }
+    }
+}
+
+/// Oracle: a host form states the bound. A build whose `host_stack_bytes` is absent, zero or negative is refused by name for
+/// every host function, whatever arrays it declares; the device and plain-C writers, which state none, write the same unit.
+#[test]
+fn a_host_form_that_states_no_stack_bound_is_refused_for_every_function_and_the_other_writers_are_not(
+) {
+    for bound in [None, Some(0), Some(-1)] {
+        let (mut plain, _) = holding_values_in(0);
+        plain.unit.build.form.host_stack_bytes = bound;
+        let mut frame = holding_values_in(FRAME_BYTES).0;
+        frame.unit.build.form.host_stack_bytes = bound;
+        let mut stepped = stepping(3, false);
+        stepped.unit.build.form.host_stack_bytes = bound;
+        for (label, f) in [("plain", &plain), ("frame", &frame), ("stepping", &stepped)] {
+            let why = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+                .expect_err("a host form with no bound");
+            assert!(
+                why.reason.contains("states no bound") && why.reason.contains("host_stack_bytes"),
+                "{label} {bound:?}: {}",
+                why.reason
+            );
+        }
+        let mut select = lower_select(2);
+        select.unit.build.form.host_stack_bytes = bound;
+        writer_c::c::write(select.ctx, select.walk, &select.unit)
+            .unwrap_or_else(|why| panic!("c {bound:?}: {}", why.reason));
+        render_with::<Device>(select.ctx, select.walk, select.device_json().as_bytes())
+            .unwrap_or_else(|why| panic!("device {bound:?}: {}", why.reason));
+        let why = render_with::<Host>(select.ctx, select.walk, select.unit.to_json().as_bytes())
+            .expect_err("a host form with no bound");
+        assert!(
+            why.reason.contains("states no bound"),
+            "{bound:?}: {}",
+            why.reason
+        );
+    }
+}
+
 /// The unit `x = F(S S)` of the library call `op` over a product the plan holds (`S` the matrix of the sample everywhere): a
 /// factorisation takes it in place, and its solve or its values are stored.
 fn factor_consuming_unit(op: &str, frame: i64) -> (Fixture, Vec<(String, usize)>) {
@@ -8679,8 +8796,18 @@ fn a_value_in_the_frame_is_an_operand_of_every_consumer_as_a_value_in_a_plane_is
             .unwrap_or_else(|why| panic!("{label}: {}", why.reason))
             .text;
         assert!(text.contains("alignas(64) Real hawk_fr"), "{label}: {text}");
+        let sum = counted_stack(&text) as u64;
         for level in ["-O0", "-O3"] {
-            stack_usage(&format!("operand_{label}{level}"), &text, level);
+            let usage = stack_usage(&format!("operand_{label}{level}"), &text, level);
+            let (name, bytes) = usage
+                .iter()
+                .find(|(name, _)| name.contains("k_host"))
+                .unwrap_or_else(|| panic!("{label} {level}: {usage:?}"));
+            assert!(
+                bytes.saturating_sub(sum) < OTHER_FRAMES_BYTES,
+                "{label} {level}: {name} takes {bytes} bytes, {} past the writer's sum of {sum}",
+                bytes.saturating_sub(sum)
+            );
         }
     }
 }
@@ -9532,7 +9659,7 @@ fn counted_stack(text: &str) -> i64 {
 
 /// The interchanged stepping kernel `x = 2 x + t` over a state of `width`, in the scalar `scalar`, built under the tile bounds the
 /// product's host build states (64 to 1024) and the form's stack bytes.
-fn interchanged_state_text(width: i64, scalar: &str) -> Result<String, Refusal> {
+fn interchanged_state_text(width: i64, scalar: &str, bytes: i64) -> Result<String, Refusal> {
     let c = kinds();
     let line = [width];
     let value = steps_until_three_over(c, (&line, None), |scaled, t| {
@@ -9540,7 +9667,7 @@ fn interchanged_state_text(width: i64, scalar: &str) -> Result<String, Refusal> 
     });
     let slots = vec![wide(Role::Mutable, "x", 1, &line)];
     let mut f = fixture(c, vec![assign(c, "x", value, &line)], scalar, slots);
-    f.unit.build.form.host_stack_bytes = Some(HOST_BODY_STACK);
+    f.unit.build.form.host_stack_bytes = Some(bytes);
     let json = f
         .unit
         .to_json()
@@ -9558,7 +9685,7 @@ fn an_interchanged_kernel_with_a_wide_state_builds_at_the_host_s_own_tile() {
         ("Float32", [1024, 1500, 1984]),
     ] {
         for width in widths {
-            let text = interchanged_state_text(width, scalar)
+            let text = interchanged_state_text(width, scalar, HOST_BODY_STACK)
                 .unwrap_or_else(|why| panic!("{scalar} {width}: {}", why.reason));
             assert!(
                 text.contains("hawk_tile = hawk_abi::kHostLoopTile;"),
