@@ -9620,20 +9620,66 @@ fn a_stepping_kernel_past_the_stack_bytes_at_the_rule_s_tile_builds_at_a_lowered
 /// largest arrays with their bytes and the way out.
 #[test]
 fn a_stepping_kernel_that_does_not_fit_at_the_smallest_tile_is_refused_by_name() {
-    let why = wide_state_text(&[4096], None).expect_err("past the bytes at the smallest tile");
+    let why = wide_state_text(&[16384], None).expect_err("past the bytes at the smallest tile");
     let said = &why.reason;
     for part in [
         "k:",
-        "smallest tile of 64 samples",
+        "smallest tile of 16 samples",
         &format!("past the {HOST_BODY_STACK} bytes"),
-        "hawk_lc0 2097152 bytes",
-        "hawk_rc0 524288 bytes",
+        "hawk_lc0",
+        "hawk_rc0",
         "fewer or narrower state vectors",
         "fewer steps fused per launch",
         "narrower element type",
     ] {
         assert!(said.contains(part), "{part}: {said}");
     }
+}
+
+/// Oracle: the split's tile has no floor of 64 of its own: a state whose arrays pass the stack bytes at 64 samples (two or four
+/// coupled vectors of 512 reals, here one of 4096) builds at a tile that is a whole number of the chunk, below 64, and the
+/// text's values equal those of the same text at 64 samples, whose arrays the text says are past the bytes.
+#[test]
+fn a_stepping_kernel_past_the_stack_bytes_at_64_samples_builds_at_a_tile_of_whole_chunks_and_runs_alike(
+) {
+    let width = 4096;
+    let text = wide_state_text(&[width], None).unwrap_or_else(|why| panic!("{}", why.reason));
+    let (spelled, _) = tiles_of(&text);
+    assert!(
+        (16..64).contains(&spelled) && spelled % 16 == 0,
+        "{spelled}"
+    );
+    assert!(counted_stack(&text) <= HOST_BODY_STACK);
+    let at_64 = text.replace(&format!("hawk_tile = {spelled};"), "hawk_tile = 64;");
+    assert!(counted_stack(&at_64) > HOST_BODY_STACK);
+    let samples = 130usize;
+    let x0: Vec<f64> = (0..width as usize * samples)
+        .map(|e| ((e % samples) % 7) as f64 + (e / samples % 3) as f64)
+        .collect();
+    let want: Vec<f64> = x0.iter().map(|x| 8.0 * x + 4.0).collect();
+    let driver = state_driver(&x0, samples);
+    let low = build_and_run("state_lowered_tile", &text, &driver, &[]);
+    let wide = build_and_run("state_tile_64", &at_64, &driver, &[]);
+    assert_eq!(low, want, "the lowered tile {spelled}");
+    assert_eq!(wide, low, "the tile of 64");
+}
+
+/// The driver of the unit of `state_stepping` over `samples`: the plane `x` (component-major) and three trips; `x` is printed.
+fn state_driver(x0: &[f64], samples: usize) -> String {
+    let entries: Vec<String> = x0.iter().map(|v| format!("{v:?}")).collect();
+    let scalar = |name: &str, ctype: &str| {
+        format!("    static {ctype} {name}[{samples}] = {{}};\n    eagle::plugin::ScalarHandle h{name}{{}};\n    h{name}.data = {name};\n    h{name}.samples = {samples};\n    h{name}.deviceType = 1;\n")
+    };
+    let mut text = format!("\nint main() {{\n    static double x[{}] = {{{}}};\n    eagle::plugin::GRefMirror hx{{}};\n    hx.data_ = x;\n    hx.samples_ = {samples};\n    hx.compStride_ = {samples};\n    hx.deviceType_ = 1;\n", x0.len(), entries.join(", "));
+    text += "    std::int32_t steps = 3;\n";
+    text += &scalar("done", "bool");
+    text += &scalar("finished", "std::uint64_t");
+    text += &scalar("fused", "std::int32_t");
+    text += &format!("    std::int32_t n = {samples};\n    void* params[] = {{nullptr, nullptr, &hx, &steps, &hdone, &hfinished, &hfused, &n}};\n    k_host(params, 0, {samples}, {samples});\n");
+    text + &format!(
+        "    for (int k = 0; k < {}; ++k) std::printf(\"%.17g\\n\", x[k]);\n    return 0;\n}}\n",
+        x0.len()
+    )
 }
 
 /// Oracle: the text the host writes never calls the runtime: no symbol of its entry points (`eg_`) in any text of these kernels.

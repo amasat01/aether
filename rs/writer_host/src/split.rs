@@ -710,14 +710,15 @@ pub struct SplitRequest<'a> {
     pub shed: i64,
 }
 
-/// Lowers the tile, after the tile rule and down to the smaller of the tile and `tile_min` (at least `GUARD_BLOCK`), until every stack
-/// array the split spells and the body declares fits the bytes the build allows one host body. The arrays are counted as the text
-/// states them (`stack::arrays`): a fixed part and a part per sample of the tile, found from the text at two tiles. A split that does
-/// not fit at the floor keeps it; the refusal by name is the render's, over the whole function.
+/// Lowers the tile, after the tile rule, until every stack array the split spells and the body declares fits the bytes the build
+/// allows one host body: in steps of `GUARD_BLOCK` down to one block, then in whole chunks (`chunk` samples, the one thing the text
+/// needs of a tile: it holds whole chunks) down to one chunk. The arrays are counted as the text states them (`stack::arrays`): a
+/// fixed part and a part per sample of the tile, found from the text at two tiles. A split that does not fit at one chunk keeps it;
+/// the refusal by name is the render's, over the whole function.
 fn lowered_tile(
     unit: &Unit,
     rule: &mut TileRule,
-    (tile_min, others, shed): (i64, &[(String, usize)], i64),
+    (chunk, others, shed): (i64, &[(String, usize)], i64),
     text_at: &dyn Fn(i64) -> Result<String, Refusal>,
     real_bytes: i64,
 ) -> Result<(), Refusal> {
@@ -739,13 +740,18 @@ fn lowered_tile(
     if at_rule <= limit {
         return Ok(());
     }
-    let floor = tile_min.max(GUARD_BLOCK).min(rule.tile);
+    let floor = chunk.max(1).min(rule.tile);
     let (low, high) = (GUARD_BLOCK, 2 * GUARD_BLOCK);
     let (at_low, at_high) = (bytes(low)?, bytes(high)?);
     let per_sample = ((at_high - at_low) / (high - low)).max(1);
     let fixed = at_low - per_sample * low;
     let fits = (limit - fixed).max(0) / per_sample;
-    rule.tile = (fits - fits % GUARD_BLOCK).max(floor).min(rule.tile);
+    let step = if fits >= GUARD_BLOCK {
+        GUARD_BLOCK
+    } else {
+        floor
+    };
+    rule.tile = (fits - fits % step).max(floor).min(rule.tile);
     Ok(())
 }
 
@@ -789,17 +795,15 @@ pub fn split_unit(
         unit.machine.caches.as_ref(),
         bounds,
     );
+    // the text holds whole chunks of a tile: `kHostChunk` lanes of `kHostChunkVectors` vectors of the target, times the step's own
+    let chunk = crate::stack::Symbols::of(unit.machine.vector_isa.as_deref(), real_bytes)
+        .chunk_base
+        * chunk_vectors(split.op_count) as i64;
     let spelled = |tile: i64| {
         interchange_text(&split, guards, finish, tile)
             .map_err(|_| nib("a lane row of an unspelled type"))
     };
-    lowered_tile(
-        unit,
-        &mut rule,
-        (bounds.0, others, shed),
-        &spelled,
-        real_bytes,
-    )?;
+    lowered_tile(unit, &mut rule, (chunk, others, shed), &spelled, real_bytes)?;
     let text = interchange_text(&split, guards, finish, rule.tile)
         .map_err(|_| nib("a lane row of an unspelled type"))?;
     let masks = host_mask_helpers(Some(count)).replacen(
