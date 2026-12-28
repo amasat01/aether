@@ -7,7 +7,7 @@ use crate::unit::wing::{BodyWing, WingView};
 use aether_contract::answer::Meta;
 use aether_contract::answer::{CompanionFact, Facts, StepFacts, TeamAnswer};
 use aether_contract::json::Contract;
-use aether_contract::refuse::{fault, unknown, Refusal};
+use aether_contract::refuse::{fault, nib, unknown, Refusal};
 use aether_contract::types::{Dtype, Form, Role, SinkPolicy, TeamShape, Unit};
 use raptor_door::safe::{self, RxCtxPtr};
 
@@ -102,17 +102,26 @@ fn read_unit(json: &str) -> Result<Unit, Refusal> {
 
 /// Drops the thread box of a unit whose text cannot hold one: a compensated sum keeps its correction per sample, and a walk
 /// that reads a terminated flag skips samples a box would run together. Every wing reads the box after this step, so none
-/// sees a box it cannot write.
-fn without_unholdable_box(unit: &mut Unit) {
+/// sees a box it cannot write. A unit that holds values in the walk `walk` is refused instead: its held plan was made for
+/// the box (contiguous planes, the box's axis), and the stage it would render without the box is not the one planned.
+fn without_unholdable_box(ctx: RxCtxPtr, walk: u32, unit: &mut Unit) -> Result<(), Refusal> {
     let compensated = !matches!(unit.kind.sink, SinkPolicy::Plain);
     let terminated = unit
         .walk
         .iter()
         .flat_map(|w| &w.slots)
         .any(|slot| slot.role == Role::Terminated);
-    if compensated || terminated {
-        unit.thread_box = None;
+    if !(compensated || terminated) || unit.thread_box.is_none() {
+        return Ok(());
     }
+    if walk != u32::MAX && crate::unit::boxed::holds(ctx, walk)? {
+        return Err(nib(format!(
+            "a unit that holds values and a thread box its text cannot hold ({}): its held values were planned for the box, so the box is decided before the plan",
+            if compensated { "a compensated sum" } else { "a terminated flag" }
+        )));
+    }
+    unit.thread_box = None;
+    Ok(())
 }
 
 /// Reads the request once and takes the unit with its least-squares nodes lowered first, as the old
@@ -126,7 +135,7 @@ fn without_unholdable_box(unit: &mut Unit) {
 /// A refusal when the text is not a unit or its least-squares nodes are not lowered.
 pub fn lowered(ctx: RxCtxPtr, walk: u32, contract_json: &str) -> Result<Prepared, Refusal> {
     let mut unit = read_unit(contract_json)?;
-    without_unholdable_box(&mut unit);
+    without_unholdable_box(ctx, walk, &mut unit)?;
     let unchanged = |walk, unit| Prepared { walk, unit };
     if walk == u32::MAX {
         return Ok(unchanged(walk, unit));

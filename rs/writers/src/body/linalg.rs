@@ -190,8 +190,8 @@ pub(super) fn item_in_place(f: &mut Frame, p: usize, address: &str) -> Result<St
 /// Declares an unset `aether::Item` for library calls to fill, named by the shared counter, or the item in its slice when the
 /// value is held; returns its name.
 pub(super) fn fresh_item(f: &mut Frame, p: usize) -> Result<String, Refusal> {
-    if let Some(leaf) = held_leaf(f, p)? {
-        return super::layout::held_bind(f, p, leaf);
+    if let Some(resident) = held_resident_of(f, p)? {
+        return super::layout::held_bind(f, p, resident);
     }
     refuse_unplanned(f, p)?;
     let name = f.names.fresh_item();
@@ -247,16 +247,19 @@ fn held_resident(f: &Frame, h: u32) -> bool {
         .is_some_and(|u| held_plane_of(f, u as usize).ok().flatten().is_some())
 }
 
-/// The position of the held plane's leaf the value at `p` is placed in by its `resident` reader, if it is held.
-pub(super) fn held_leaf(f: &Frame, p: usize) -> Result<Option<usize>, Refusal> {
+/// The position of the `resident` op that places the value at `p` in a held plane, if it is held.
+pub(super) fn held_resident_of(f: &Frame, p: usize) -> Result<Option<usize>, Refusal> {
     for &(u, slot) in f.users(p) {
-        if slot == 0 {
-            if let Some(leaf) = held_plane_of(f, u)? {
-                return Ok(Some(leaf));
-            }
+        if slot == 0 && held_plane_of(f, u)?.is_some() {
+            return Ok(Some(u));
         }
     }
     Ok(None)
+}
+
+/// The position of the held plane's leaf the value at `p` is placed in by its `resident` reader, if it is held.
+pub(super) fn held_leaf(f: &Frame, p: usize) -> Result<Option<usize>, Refusal> {
+    Ok(held_resident_of(f, p)?.map(|u| f.opp(u)[1]))
 }
 
 /// The elements of one slice of the held plane `name`: the largest value the walk places in it, which is the size the held
@@ -465,8 +468,8 @@ fn factorisation(f: &mut Frame, p: usize, kind: OpKind) -> Result<Out, Refusal> 
     let (function, structure, row) = factor_form(f, p, kind)?;
     let elem = element(&f.node(p).ty.dtype)?;
     f.need(Need::Linalg);
-    let (name, work) = match held_factor_leaves(f, p)? {
-        Some(leaves) => super::layout::held_factor_bind(f, (row, structure, n, elem), &leaves)?,
+    let (name, work) = match held_resident_of(f, p)? {
+        Some(resident) => super::layout::held_factor_bind(f, (row, structure, n, elem), resident)?,
         None => {
             let factor = f.names.factor();
             let name = factor.text.clone();
@@ -546,17 +549,6 @@ fn factor_form(
         (OpKind::Eigh, true) => ("eigh", "Eigh", "eigh"),
         _ => return Err(nib(format!("op {kind} of rank > 0"))),
     })
-}
-
-/// The held planes the held plan placed the parts of the factorisation at `p` in (real, int32, then work), when it holds it:
-/// the leaves of the `resident` op over it.
-fn held_factor_leaves(f: &Frame, p: usize) -> Result<Option<Vec<usize>>, Refusal> {
-    for &(u, slot) in f.users(p) {
-        if slot == 0 && held_plane_of(f, u)?.is_some() {
-            return Ok(Some(f.opp(u)[1..].to_vec()));
-        }
-    }
-    Ok(None)
 }
 
 /// Whether a value is the literal identity matrix (an assembled square matrix of ones on the

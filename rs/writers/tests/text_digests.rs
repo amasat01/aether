@@ -101,7 +101,8 @@ fn held_products(elementwise: bool) -> Fixture {
         let fields = format!("(('kind', 'table_read'), ('role', 'lookup'), ('name', '{name}'))");
         let leaf = make(c, "Leaf", "f64", &[], &fields);
         let fields = format!("(('kind', 'resident'), ('literal', '{name}'))");
-        shaped(c, "Op", "f64", &sq, &[value, leaf], &fields)
+        let sample = make(c, "SampleIndex", "i32", &[], "()");
+        shaped(c, "Op", "f64", &sq, &[value, leaf, sample], &fields)
     };
     let kind = |kind: &str, ops: &[u32]| {
         let fields = format!("(('kind', '{kind}'), ('literal', None))");

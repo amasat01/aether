@@ -261,8 +261,8 @@ fn switch(f: &mut Frame, members: &[usize]) -> Result<Vec<String>, Refusal> {
     // a member the held plan places is the item in its slice of the held plane: each branch copies its arm there
     let mut held = vec![false; members.len()];
     for (i, &m) in members.iter().enumerate() {
-        if let Some(leaf) = super::linalg::held_leaf(f, m)? {
-            names[i] = super::layout::held_bind(f, m, leaf)?;
+        if let Some(resident) = super::linalg::held_resident_of(f, m)? {
+            names[i] = super::layout::held_bind(f, m, resident)?;
             held[i] = true;
         }
     }

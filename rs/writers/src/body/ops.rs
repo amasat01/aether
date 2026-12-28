@@ -1101,9 +1101,9 @@ pub(super) fn element_loop(f: &mut Frame, p: usize) -> Result<Option<Out>, Refus
         return Ok(Some(Out::Bound));
     }
     let shape = f.node(p).ty.shape.clone();
-    let (target, held) = match linalg::held_leaf(f, p)? {
-        Some(leaf) => (
-            super::layout::held_bind(f, p, leaf)?,
+    let (target, held) = match linalg::held_resident_of(f, p)? {
+        Some(resident) => (
+            super::layout::held_bind(f, p, resident)?,
             super::team::Held::Item,
         ),
         None => (
@@ -1335,7 +1335,7 @@ fn held(f: &mut Frame, p: usize, leaf: usize) -> Result<Out, Refusal> {
     // a value read where it lies, copied for the products that walk it down its columns: its one element loop fills the copy
     if f.node(value).rank() == 2 && lives(f, value)? == Lives::Memory {
         let shape = f.node(value).ty.shape.clone();
-        let slice = super::layout::held_bind(f, p, leaf)?;
+        let slice = super::layout::held_bind(f, p, p)?;
         let target = slice.clone();
         emit_element_loop(f, &shape, true, |f, at| {
             let slot = super::team::element(f, &target, &shape, super::team::Held::Item, at);
@@ -1363,13 +1363,13 @@ fn held(f: &mut Frame, p: usize, leaf: usize) -> Result<Out, Refusal> {
     }
     if text.is_empty() && f.placed && !is_absorbed(f, value)? {
         // a placed walk reads the value by element where it is used: its elements are written into the slice
-        let slice = super::layout::held_bind(f, p, leaf)?;
+        let slice = super::layout::held_bind(f, p, p)?;
         super::placed::store_by_element(f, value, &slice)?;
         f.set_text(p, slice);
         return Ok(Out::Bound);
     }
     let operand = product_operand(f, value)?;
-    let slice = super::layout::held_bind(f, p, leaf)?;
+    let slice = super::layout::held_bind(f, p, p)?;
     f.need(Need::Rt);
     f.emit(format!("aether::rt::store({slice}, {operand});"));
     f.set_text(p, slice);
