@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 #include "aether/macros.h"
 
@@ -23,9 +24,20 @@ namespace aether::edge {
 template<class Index>
 AETHER_DEVICEHOST() constexpr std::size_t clamp(Index index, std::size_t extent)
 {
-    const auto last = static_cast<std::int64_t>(extent) - 1;
-    const auto value = static_cast<std::int64_t>(index);
-    return static_cast<std::size_t>(value < 0 ? 0 : (value > last ? last : value));
+    if constexpr (sizeof(Index) <= sizeof(std::uint32_t)) {
+        // An index of 32 bits or fewer is compared in its own width: widening it to 64 bits first makes a device compiler keep
+        // the 64-bit form of every index alive at once.
+        if constexpr (std::is_signed_v<Index>) {
+            if (index < Index(0))
+                return 0;
+        }
+        const auto value = static_cast<std::size_t>(static_cast<std::uint32_t>(index));
+        return value < extent ? value : extent - 1;
+    } else {
+        const auto last = static_cast<std::int64_t>(extent) - 1;
+        const auto value = static_cast<std::int64_t>(index);
+        return static_cast<std::size_t>(value < 0 ? 0 : (value > last ? last : value));
+    }
 }
 
 /** @brief The index taken modulo the extent, a negative index counting from the end; `extent` must be at least 1. */

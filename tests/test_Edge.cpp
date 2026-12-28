@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 #include <gtest/gtest.h>
 
@@ -21,6 +22,28 @@ TEST_F(EdgeTest, ClampHoldsAnIndexAtTheNearestValidOne)
     const std::size_t out[] = { 0, 0, 0, 2, 3, 3, 3 };
     for (std::size_t k = 0; k < 7; ++k)
         EXPECT_EQ(aether::edge::clamp(in[k], 4), out[k]);
+}
+
+template<class Index>
+void expectClampOfTheWideIndex()
+{
+    const std::size_t extents[] = { 1, 4, std::size_t { 1 } << 31, (std::size_t { 1 } << 32) + 5 };
+    const Index values[] = { std::numeric_limits<Index>::min(), Index(0), Index(1), std::numeric_limits<Index>::max() };
+    for (const std::size_t extent : extents)
+        for (const Index value : values)
+            EXPECT_EQ(aether::edge::clamp(value, extent), aether::edge::clamp(static_cast<std::int64_t>(value), extent))
+                << +value << " in " << extent;
+}
+
+TEST_F(EdgeTest, ClampOfANarrowIndexIsTheClampOfTheSameIndexWidenedTo64Bits)
+{
+    expectClampOfTheWideIndex<std::int8_t>();
+    expectClampOfTheWideIndex<std::uint8_t>();
+    expectClampOfTheWideIndex<std::int16_t>();
+    expectClampOfTheWideIndex<std::uint16_t>();
+    expectClampOfTheWideIndex<std::int32_t>();
+    expectClampOfTheWideIndex<std::uint32_t>();
+    EXPECT_EQ(aether::edge::clamp(std::int32_t { -1 }, (std::size_t { 1 } << 32) + 5), 0U);
 }
 
 TEST_F(EdgeTest, WrapCountsAnOutOfRangeIndexAroundTheExtent)
