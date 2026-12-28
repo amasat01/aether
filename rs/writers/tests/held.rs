@@ -8336,9 +8336,8 @@ fn chain(depth: usize) -> Fixture {
     fixture(c, vec![assign(c, "y", acc, &line)], "Float64", slots)
 }
 
-/// The fastest of five host renders of the chain of `depth`.
-fn fastest_chain_render(depth: usize) -> std::time::Duration {
-    let f = chain(depth);
+/// The fastest of five host renders of `f`.
+fn fastest_render(f: &Fixture) -> std::time::Duration {
     (0..5)
         .map(|_| {
             let start = std::time::Instant::now();
@@ -8356,7 +8355,7 @@ fn fastest_chain_render(depth: usize) -> std::time::Duration {
 /// few milliseconds.
 #[test]
 fn a_deep_chain_is_written_in_time_that_grows_in_proportion_to_its_depth() {
-    let (shallow, deep) = (fastest_chain_render(300), fastest_chain_render(1200));
+    let (shallow, deep) = (fastest_render(&chain(300)), fastest_render(&chain(1200)));
     assert!(
         deep < shallow * 10,
         "depth 300 took {shallow:?} and depth 1200 took {deep:?}"
@@ -8419,6 +8418,70 @@ fn a_matrix_product_no_plane_holds_that_an_elementwise_value_reads_is_refused_by
             why.reason.contains("the plan holds nowhere (mm)"),
             "{}",
             why.reason
+        );
+    }
+}
+
+/// The forward derivative of the chain with respect to `a`: the value `acc` of each step is read by the next step's value and by
+/// the next step's derivative, so every value but the last has two readers.
+fn forward_chain(depth: usize) -> Fixture {
+    let (c, line) = (kinds(), [512i64]);
+    let leaf = |name: &str, wire: i64, shape: &[i64]| {
+        let fields = format!("(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', '{name}'), ('quantity', None), ('wire_index', {wire}), ('sorted', False))");
+        shaped(c, "Leaf", "f64", shape, &[], &fields)
+    };
+    let (a, da, x) = (leaf("a", 0, &[]), leaf("da", 1, &[]), leaf("x", 2, &line));
+    let (mut acc, mut dacc) = (x, typed(c, "mul", &[x, da], ""));
+    for _ in 0..depth {
+        let carried = typed(c, "mul", &[dacc, a], "");
+        let moved = typed(c, "mul", &[acc, da], "");
+        dacc = typed(c, "add", &[carried, moved], "");
+        acc = typed(c, "add", &[typed(c, "mul", &[acc, a], ""), x], "");
+    }
+    let slots = vec![
+        slot(Role::PlaneIn, "a", Dtype::F64, 0),
+        slot(Role::PlaneIn, "da", Dtype::F64, 1),
+        wide(Role::PlaneIn, "x", 2, &line),
+        wide(Role::Mutable, "y", 3, &line),
+    ];
+    fixture(c, vec![assign(c, "y", dacc, &line)], "Float64", slots)
+}
+
+/// Oracle: a value of the chain that two values read is computed once in the loop over the elements and read by its name, so the
+/// text grows by the same amount at every step. Spelt out again in each reader it grows with the square of the depth: the bytes
+/// of a step are 4 times as many at depth 1200 as at depth 300; the bound is between at 1.5.
+#[test]
+fn a_deep_forward_derivative_is_written_in_text_that_grows_in_proportion_to_its_depth() {
+    let (shallow, deep) = (written(&forward_chain(300)), written(&forward_chain(1200)));
+    for (which, (few, many)) in shallow.iter().zip(&deep).enumerate() {
+        let (per_few, per_many) = (few.len() as f64 / 300.0, many.len() as f64 / 1200.0);
+        assert!(
+            per_many < per_few * 1.5,
+            "writer {which}: {per_few:.0} bytes a step at depth 300 and {per_many:.0} at depth 1200"
+        );
+    }
+}
+
+/// Oracle: the same chain's derivative is written in time that grows in proportion to its depth (see the chain's row).
+#[test]
+fn a_deep_forward_derivative_is_written_in_time_that_grows_in_proportion_to_its_depth() {
+    let (shallow, deep) = (
+        fastest_render(&forward_chain(300)),
+        fastest_render(&forward_chain(1200)),
+    );
+    assert!(
+        deep < shallow * 10,
+        "depth 300 took {shallow:?} and depth 1200 took {deep:?}"
+    );
+}
+
+/// The derivative of three steps names each value two values read once, by element, and reads it by that name.
+#[test]
+fn a_value_two_values_read_is_named_once_in_the_loop_over_the_elements() {
+    for text in written(&forward_chain(3)) {
+        assert!(
+            text.matches(" hawk_e0 = ").count() == 1 && text.matches("hawk_e0").count() >= 3,
+            "{text}"
         );
     }
 }

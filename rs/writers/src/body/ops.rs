@@ -1187,7 +1187,13 @@ pub(super) struct Index {
     column: String,
     /// Whether any text asked for the row or the column, shared by every index derived from this one.
     asked: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The scalars a loop body names ahead of its statement, shared by every index derived from this one;
+    /// none for an index no loop body is written around, whose texts spell every value where it is read.
+    named: Option<Named>,
 }
+
+/// The scalars of one loop body, in the order they are declared: the value, the flat index it is at, its name, its declaration.
+type Named = std::rc::Rc<std::cell::RefCell<Vec<(usize, String, String, String)>>>;
 
 impl Index {
     /// The element `flat` of a matrix of `columns` columns, whose row and column are found by dividing.
@@ -1197,6 +1203,7 @@ impl Index {
             row: format!("{} / {columns}", grouped(flat)),
             column: format!("{} % {columns}", grouped(flat)),
             asked: Default::default(),
+            named: None,
         }
     }
 
@@ -1212,6 +1219,7 @@ impl Index {
             row: "hawk_lr".into(),
             column: "hawk_lc".into(),
             asked: Default::default(),
+            named: None,
         }
     }
 
@@ -1240,6 +1248,15 @@ impl Index {
             row,
             column,
             asked: self.asked.clone(),
+            named: self.named.clone(),
+        }
+    }
+
+    /// The element at `position` of a vector operand of the value this index is for, its body's scalars the same.
+    fn vector_at(&self, position: &str) -> Index {
+        Index {
+            named: self.named.clone(),
+            ..Index::of_vector(position)
         }
     }
 }
@@ -1259,12 +1276,25 @@ pub(super) fn emit_element_loop(
     let counter = spell::counter_type();
     let numel: usize = shape.iter().product();
     let marker = rolled_on_host || f.wing().facts.sample_per_thread;
-    let at = if shape.len() == 2 {
+    let mut at = if shape.len() == 2 {
         Index::nested()
     } else {
         Index::flat_of("hawk_lk", 1)
     };
-    let body = statement(f, &at)?;
+    at.named = Some(Default::default());
+    let statement_text = statement(f, &at)?;
+    let named = at.named.take().unwrap_or_default();
+    let declared: String = named
+        .borrow()
+        .iter()
+        .map(|(_, _, _, d)| format!("{d} "))
+        .collect();
+    // a value several readers share is computed once per element, ahead of the statement that reads it
+    let body = if declared.is_empty() || shape.len() == 2 {
+        format!("{declared}{statement_text}")
+    } else {
+        format!("{{ {declared}{statement_text} }}")
+    };
     if !at.asked.get() {
         if marker {
             f.emit_bare("AETHER_NO_UNROLL()".into());
@@ -1318,8 +1348,8 @@ fn element_text(f: &mut Frame, p: usize, at: &Index) -> Result<String, Refusal> 
     for (k, q) in f.opp(p).clone().into_iter().enumerate() {
         let here = match (outer, k) {
             (false, _) => at.clone(),
-            (true, 0) => Index::of_vector(at.row()),
-            (true, _) => Index::of_vector(at.column()),
+            (true, 0) => at.vector_at(at.row()),
+            (true, _) => at.vector_at(at.column()),
         };
         args.push(operand_element(f, q, &here)?);
     }
@@ -1354,8 +1384,14 @@ pub(super) fn operand_element(f: &mut Frame, q: usize, at: &Index) -> Result<Str
         return operand_element(f, f.opp(q)[0], at);
     }
     // a transpose is its operand's element at the swapped position, whatever else its other readers made of it
-    if is_wide_transpose(f, q) || f.node(q).rank() > 0 && is_fused(f, q)? {
+    if is_wide_transpose(f, q) {
         return element_text(f, q, at);
+    }
+    if f.node(q).rank() > 0 && is_fused(f, q)? {
+        return match &at.named {
+            Some(named) if f.fanout(q) > 1 => named_element(f, q, at, named),
+            _ => element_text(f, q, at),
+        };
     }
     f.record_read(q);
     let text = f.text(q).clone();
@@ -1379,6 +1415,30 @@ pub(super) fn operand_element(f: &mut Frame, q: usize, at: &Index) -> Result<Str
         (1, true) => format!("{text}.at({})", at.flat()),
         (_, true) => format!("{text}.at({}, {})", at.row(), at.column()),
     })
+}
+
+/// The element `at` of the fused value at `q`, which several readers read: a scalar of the loop body, declared the first time
+/// it is read and read by its name after, so that a chain of such values is as long as its depth and no longer.
+fn named_element(f: &mut Frame, q: usize, at: &Index, named: &Named) -> Result<String, Refusal> {
+    let known = named
+        .borrow()
+        .iter()
+        .find(|(p, flat, _, _)| *p == q && flat == at.flat())
+        .map(|(_, _, name, _)| name.clone());
+    if let Some(name) = known {
+        return Ok(name);
+    }
+    // the operands are named first, so the declarations come in the order they are read
+    let value = element_value(f, q, at)?;
+    let name = format!("hawk_e{}", named.borrow().len());
+    let declaration = format!(
+        "const {} {name} = {value};",
+        spell::element_type(&f.node(q).ty.dtype)?
+    );
+    named
+        .borrow_mut()
+        .push((q, at.flat().to_string(), name.clone(), declaration));
+    Ok(name)
 }
 
 /// A value the held plan placed in the held plane at `leaf`: the item in the sample's slice, which a library result, a product
