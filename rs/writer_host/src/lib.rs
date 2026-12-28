@@ -15,6 +15,7 @@ pub mod interchange;
 pub mod lane_text;
 pub mod render;
 pub mod split;
+pub mod stack;
 pub mod text;
 
 use aether_contract::refuse::Refusal;

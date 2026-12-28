@@ -562,6 +562,7 @@ ExprRt.LinalgProxiesMatchPointers
 ExprRt.MatDot
 ExprRt.MatMat
 ExprRt.MatVec
+ExprRt.ProductsMatchPlainLoops
 ExprRt.ReductionsN1
 ExprRt.ReductionsN144
 ExprRt.ReductionsN16

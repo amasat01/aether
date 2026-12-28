@@ -410,7 +410,7 @@ fn is_plain_frame(unit: &Unit, scanned: &BodyNeeds, sums: &[u32]) -> bool {
 fn sample_split_form(
     ctx: RxCtxPtr,
     walk: u32,
-    unit: &Unit,
+    (unit, others, shed): (&Unit, &[(String, usize)], i64),
     shape: &EntryShape,
     fin: &FinishLanes,
     m: &Mode,
@@ -427,6 +427,8 @@ fn sample_split_form(
             finish: &finish,
             count: &fin.count,
             real_bytes,
+            others,
+            shed,
         },
     )?;
     Ok(split.map(|split| Interchange {
@@ -445,7 +447,7 @@ fn sample_split_form(
 fn interchange_of(
     ctx: RxCtxPtr,
     walk: u32,
-    input: &Render,
+    (input, shed): (&Render, i64),
     shape: &EntryShape,
     sums: &[u32],
 ) -> Result<Interchange, Refusal> {
@@ -465,7 +467,8 @@ fn interchange_of(
     }
     if let Some(fin) = &shape.lane.finish {
         let m = mode_of(unit.scalar);
-        if let Some(found) = sample_split_form(ctx, walk, unit, shape, fin, &m)? {
+        let others = input.needs.stack_arrays.clone();
+        if let Some(found) = sample_split_form(ctx, walk, (unit, &others, shed), shape, fin, &m)? {
             return Ok(found);
         }
     }
@@ -497,6 +500,7 @@ fn interchange_of(
         } else {
             8
         },
+        vector_bytes: crate::stack::vector_bytes(unit.machine.vector_isa.as_deref()),
     };
     let text = interchange::loop_interchange_text(&segments, (&unit.name, &bound), &mut needs)?;
     Ok(Interchange {
@@ -629,6 +633,17 @@ fn companion_folds(
 /// The text of the unit and its facts, from the unit, the body written for it and the contract the
 /// frame reads.
 pub fn render(ctx: RxCtxPtr, walk: u32, input: &Render) -> Result<Written, Refusal> {
+    render_shedding(ctx, walk, input, 0)
+}
+
+/// `render`, the sample split's tile chosen so that its arrays shed `shed` bytes: zero at first, then the bytes by which the whole
+/// function was found over the build's stack.
+fn render_shedding(
+    ctx: RxCtxPtr,
+    walk: u32,
+    input: &Render,
+    shed: i64,
+) -> Result<Written, Refusal> {
     let unit = input.unit;
     let name = unit.name.clone();
     let m = mode_of(unit.scalar);
@@ -667,7 +682,7 @@ pub fn render(ctx: RxCtxPtr, walk: u32, input: &Render) -> Result<Written, Refus
         boxed: unit.thread_box.as_ref().map(|b| (b.t, b.stride)),
         two_path,
     };
-    let interchange = interchange_of(ctx, walk, input, &shape, &sums)?;
+    let interchange = interchange_of(ctx, walk, (input, shed), &shape, &sums)?;
     let needs = needs_of_unit(
         input,
         &shape,
@@ -702,18 +717,19 @@ pub fn render(ctx: RxCtxPtr, walk: u32, input: &Render) -> Result<Written, Refus
     parts.extend(companion_folds(ctx, walk, &shape.walk, &name, &companions)?);
     let vectorised =
         shape.boxed.is_none() && !two_path && vectorises(ctx, walk, &shape.walk, &unit.machine)?;
-    let arrays: Vec<(String, usize)> = input
-        .needs
-        .stack_arrays
-        .iter()
-        .chain(&interchange.needs.stack_arrays)
-        .cloned()
-        .collect();
-    check_stack(unit, &arrays)?;
     let mut text = aether_writers::body::function::resume_lines(&parts.join("\n"))
         .replace("HAWK_LANE_T", m.real);
+    let real_bytes = if m.real == "float" { 4 } else { 8 };
+    if let Some(over) = check_stack(
+        unit,
+        &text,
+        real_bytes,
+        shed == 0 && interchange.split.is_some(),
+    )? {
+        return render_shedding(ctx, walk, input, over);
+    }
     // a loop whose body declares an array of the frame carries no promise of independent iterations
-    if arrays.iter().any(|(name, _)| name.starts_with("hawk_fr")) {
+    if text.contains("alignas(64) Real hawk_fr") {
         text = text.replace(INDEPENDENT_ITERATIONS, FRAME_ITERATIONS);
         text = text.replace(TRIP_ITERATIONS, FRAME_TRIP_ITERATIONS);
     }
@@ -731,41 +747,56 @@ pub fn render(ctx: RxCtxPtr, walk: u32, input: &Render) -> Result<Written, Refus
     })
 }
 
-/// Refuses by name a host function whose frame arrays push its stack arrays, summed as if every one were live at once, past the
-/// bytes the build allows one host thread's stack, or that declares a frame array under a build that states no bound. The sum
-/// counts no reuse, so it holds at every optimisation level. The bound is of what the frame adds: a function with no frame array,
-/// or whose other arrays (rows, factor structs, a group's scratch) are alone past the bytes, was written before the frame
-/// existed and is written as it was.
-fn check_stack(unit: &Unit, arrays: &[(String, usize)]) -> Result<(), Refusal> {
+/// Refuses by name a host function whose stack arrays pass the bytes the build allows one host body, or that declares a frame array
+/// under a build that states none. Every array and work struct the text spells counts, each at its full size, with no reuse of one
+/// by another, so the sum holds at every optimisation level. The tile rule and the interchange tile have lowered the tiles first,
+/// so a function refused here does not fit at the smallest tile: the refusal names its largest arrays.
+fn check_stack(
+    unit: &Unit,
+    text: &str,
+    real_bytes: i64,
+    split_may_lower: bool,
+) -> Result<Option<i64>, Refusal> {
     let limit = unit.build.form.host_stack_bytes.unwrap_or(0);
-    let framed = arrays.iter().any(|(name, _)| name.starts_with("hawk_fr"));
-    // a build that states no bound (zero) gives no frame: a frame array is refused, any other array is the build's own concern
-    if !framed {
-        return Ok(());
+    let found = crate::stack::arrays(
+        text,
+        &crate::stack::Symbols::of(unit.machine.vector_isa.as_deref(), real_bytes),
+    );
+    if limit <= 0 {
+        if found.iter().any(|(name, _)| name.starts_with("hawk_fr")) {
+            let named: Vec<String> = found
+                .iter()
+                .filter(|(name, _)| name.starts_with("hawk_fr"))
+                .map(|(name, bytes)| format!("{name} {bytes} bytes"))
+                .collect();
+            return Err(nib(format!(
+                "{}: the build states no bound of one thread's stack, so it gives no frame ({})",
+                unit.name,
+                named.join(", ")
+            )));
+        }
+        return Ok(None);
     }
-    let sum: usize = arrays.iter().map(|a| a.1).sum();
-    let others: usize = arrays
-        .iter()
-        .filter(|(name, _)| !name.starts_with("hawk_fr"))
-        .map(|a| a.1)
-        .sum();
-    if limit > 0 && (sum as i64 <= limit || others as i64 > limit) {
-        return Ok(());
+    let sum: i64 = found.iter().map(|a| a.1).sum();
+    if sum <= limit {
+        return Ok(None);
     }
-    let named: Vec<String> = arrays
-        .iter()
-        .map(|(n, b)| format!("{n} {b} bytes"))
-        .collect();
-    let bound = if limit > 0 {
-        format!("past the {limit} bytes of one thread's stack the build allows")
-    } else {
-        "and the build states no bound of one thread's stack, so it gives no frame".to_string()
-    };
-    Err(nib(format!(
-        "{}: the stack arrays of the host function take {sum} bytes, {bound} ({})",
-        unit.name,
-        named.join(", ")
-    )))
+    // the sample split's tile is the one term the rule chose: it is lowered by what the whole function is over
+    if split_may_lower {
+        return Ok(Some(sum - limit));
+    }
+    Err(crate::stack::refuse(
+        &unit.name,
+        &found,
+        limit,
+        &format!(
+            "at the smallest tile of {} samples",
+            crate::stack::tile(
+                text,
+                &crate::stack::Symbols::of(unit.machine.vector_isa.as_deref(), real_bytes)
+            )
+        ),
+    ))
 }
 
 /// The lane form of a walk: whether the host loop runs its lanes side by side, the lane-guard names

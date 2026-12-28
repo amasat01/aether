@@ -518,13 +518,15 @@ fn factorisation(f: &mut Frame, p: usize, kind: OpKind) -> Result<Out, Refusal> 
         None => {
             let factor = f.names.factor();
             let name = factor.text.clone();
-            // a lower bound of the struct's bytes: its matrix
+            // the struct at its full size: its parts and its status words
             let element = if f.node(f.opp(p)[0]).ty.dtype == "f32" {
                 4
             } else {
                 8
             };
-            f.stack_arrays.push((name.clone(), n * n * element));
+            let bytes = crate::spell::group::factor_struct_bytes(structure, n, element)
+                .ok_or_else(|| nib(format!("the work struct {structure}")))?;
+            f.stack_arrays.push((name.clone(), bytes));
             f.declare_var(
                 factor,
                 format!("aether::linalg::{structure}<{elem}, {n}>"),

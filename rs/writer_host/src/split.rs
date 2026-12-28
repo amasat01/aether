@@ -703,45 +703,49 @@ pub struct SplitRequest<'a> {
     pub count: &'a str,
     /// The bytes of one real.
     pub real_bytes: i64,
+    /// The stack arrays the body outside the split's text declares (frame arrays, factor structs, a group's scratch).
+    pub others: &'a [(String, usize)],
+    /// The bytes the split's arrays must shed from what the tile rule chose, because the whole function was found over the build's
+    /// stack at that tile (zero when it was not tried).
+    pub shed: i64,
 }
 
-/// Lowers the tile, down to `tile_min`, until the lane rows (`lane_bytes` per sample of the tile) and the other stack arrays of
-/// the function (`arrays`) fit the bytes the build allows one host thread's stack; refuses by name when `tile_min` still passes
-/// them.
-fn lower_tile_for_stack(
+/// Lowers the tile, after the tile rule and down to the smaller of the tile and `tile_min` (at least `GUARD_BLOCK`), until every stack
+/// array the split spells and the body declares fits the bytes the build allows one host body. The arrays are counted as the text
+/// states them (`stack::arrays`): a fixed part and a part per sample of the tile, found from the text at two tiles. A split that does
+/// not fit at the floor keeps it; the refusal by name is the render's, over the whole function.
+fn lowered_tile(
     unit: &Unit,
     rule: &mut TileRule,
-    tile_min: i64,
-    arrays: &[(String, usize)],
+    (tile_min, others, shed): (i64, &[(String, usize)], i64),
+    text_at: &dyn Fn(i64) -> Result<String, Refusal>,
+    real_bytes: i64,
 ) -> Result<(), Refusal> {
     let Some(limit) = unit.build.form.host_stack_bytes.filter(|bytes| *bytes > 0) else {
         return Ok(());
     };
-    let (frames, kept): (Vec<_>, Vec<_>) = arrays
-        .iter()
-        .partition(|(name, _)| name.starts_with("hawk_fr"));
-    // the bound is of what the frame adds: a function with no frame array is written as it was
-    if frames.is_empty() {
+    let sym = crate::stack::Symbols::of(unit.machine.vector_isa.as_deref(), real_bytes);
+    let bytes = |tile: i64| -> Result<i64, Refusal> {
+        let mut found = crate::stack::arrays(&text_at(tile)?, &sym);
+        for (name, size) in others {
+            if !found.iter().any(|a| &a.0 == name) {
+                found.push((name.clone(), *size as i64));
+            }
+        }
+        Ok(found.iter().map(|a| a.1).sum())
+    };
+    let at_rule = bytes(rule.tile)?;
+    let limit = limit.min(at_rule - shed);
+    if at_rule <= limit {
         return Ok(());
     }
-    let others: i64 = arrays.iter().map(|a| a.1 as i64).sum();
-    let lanes = |tile: i64| rule.lane_bytes * tile;
-    if others + lanes(rule.tile) > limit {
-        let fits = ((limit - others).max(0) / rule.lane_bytes.max(1)).max(0);
-        let lowered = (fits - fits % GUARD_BLOCK).max(tile_min).min(rule.tile);
-        if others + lanes(lowered) > limit {
-            // the rows and structs alone, with no frame array, are past the bytes at the smallest tile: written as they were
-            if kept.iter().map(|a| a.1 as i64).sum::<i64>() + lanes(tile_min) > limit {
-                return Ok(());
-            }
-            return Err(nib(format!(
-                "{}: the stack arrays of the host function take {} bytes at the smallest tile of {tile_min} samples, past the {limit} bytes of one thread's stack the build allows",
-                unit.name,
-                others + lanes(lowered)
-            )));
-        }
-        rule.tile = lowered;
-    }
+    let floor = tile_min.max(GUARD_BLOCK).min(rule.tile);
+    let (low, high) = (GUARD_BLOCK, 2 * GUARD_BLOCK);
+    let (at_low, at_high) = (bytes(low)?, bytes(high)?);
+    let per_sample = ((at_high - at_low) / (high - low)).max(1);
+    let fixed = at_low - per_sample * low;
+    let fits = (limit - fixed).max(0) / per_sample;
+    rule.tile = (fits - fits % GUARD_BLOCK).max(floor).min(rule.tile);
     Ok(())
 }
 
@@ -760,6 +764,8 @@ pub fn split_unit(
         finish,
         count,
         real_bytes,
+        others,
+        shed,
     } = *request;
     let Some((split, needs)) = aether_writers::lanes::sample_split(
         ctx,
@@ -783,7 +789,17 @@ pub fn split_unit(
         unit.machine.caches.as_ref(),
         bounds,
     );
-    lower_tile_for_stack(unit, &mut rule, bounds.0, &needs.stack_arrays)?;
+    let spelled = |tile: i64| {
+        interchange_text(&split, guards, finish, tile)
+            .map_err(|_| nib("a lane row of an unspelled type"))
+    };
+    lowered_tile(
+        unit,
+        &mut rule,
+        (bounds.0, others, shed),
+        &spelled,
+        real_bytes,
+    )?;
     let text = interchange_text(&split, guards, finish, rule.tile)
         .map_err(|_| nib("a lane row of an unspelled type"))?;
     let masks = host_mask_helpers(Some(count)).replacen(

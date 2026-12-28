@@ -8366,7 +8366,7 @@ fn the_frame_arrays_of_an_interchanged_loop_stand_in_the_iteration_of_a_sample_t
 }
 
 /// Oracle: the sum counts every array the function spells, the interchange's rows among them. The rows of the loop hold three
-/// 8-byte lanes per sample of the widest tile (64 samples of reals); the frame arrays are 648 bytes each, counted from the text.
+/// 8-byte lanes per sample of the widest tile (16 samples of reals on 16-byte vectors); the frame arrays are 648 bytes each, counted from the text.
 /// A build that allows the sum writes the host's tile; one byte less lowers the tile to the sample that fits; one that allows
 /// less than the smallest tile the build states refuses by name.
 #[test]
@@ -8384,15 +8384,15 @@ fn the_stack_sum_of_an_interchanged_loop_counts_its_sample_rows_and_lowers_its_t
     assert!(arrays >= 2, "{text}");
     let (frame, rows) = (648 * arrays, 3 * 8);
     let whole = |limit: i64| render(limit).map(|written| written.text);
-    let at_widest = whole(frame + rows * 64).unwrap_or_else(|why| panic!("{}", why.reason));
+    let at_widest = whole(frame + rows * 16).unwrap_or_else(|why| panic!("{}", why.reason));
     assert!(
         at_widest.contains("hawk_tile = hawk_abi::kHostLoopTile;"),
         "{at_widest}"
     );
-    let lowered = whole(frame + rows * 64 - 1).unwrap_or_else(|why| panic!("{}", why.reason));
+    let lowered = whole(frame + rows * 16 - 1).unwrap_or_else(|why| panic!("{}", why.reason));
     assert!(
         lowered
-            .contains("hawk_tile = hawk_abi::kHostLoopTile < 63 ? hawk_abi::kHostLoopTile : 63;"),
+            .contains("hawk_tile = hawk_abi::kHostLoopTile < 15 ? hawk_abi::kHostLoopTile : 15;"),
         "{lowered}"
     );
     // one sample of the tile takes `rows` bytes, so a build allowing less than that is below any tile
@@ -8412,8 +8412,8 @@ fn the_stack_sum_of_an_interchanged_loop_counts_its_sample_rows_and_lowers_its_t
     );
 }
 
-/// Oracle: the sum counts the scratch a group declares: the keyed kernel's scratch `t` of 8 reals is 64 bytes on top of its
-/// frame arrays (648 bytes each, counted from the text). A build that allows the sum writes; one byte less refuses naming it.
+/// Oracle: the sum counts the scratch a group declares: the keyed kernel's scratch `t` of 8 reals is 64 bytes on top of its other
+/// arrays. A build that allows the sum writes; one byte less refuses, naming the scratch and the sum.
 #[test]
 fn the_stack_sum_of_a_keyed_kernel_counts_the_scratch_of_its_group() {
     let render = |bytes: i64| {
@@ -8421,14 +8421,23 @@ fn the_stack_sum_of_a_keyed_kernel_counts_the_scratch_of_its_group() {
         f.unit.build.form.host_stack_bytes = Some(bytes);
         render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
     };
+    let first = render(1).expect_err("one byte");
+    let sum = first
+        .reason
+        .split("take ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|n| n.parse::<i64>().ok())
+        .unwrap_or_else(|| panic!("{}", first.reason));
     let text = render(393_216)
         .unwrap_or_else(|why| panic!("{}", why.reason))
         .text;
-    let sum = 648 * text.matches("alignas(64) Real hawk_fr").count() as i64 + 64;
+    let frames = 648 * text.matches("alignas(64) Real hawk_fr").count() as i64;
+    assert_eq!(sum, frames + 64, "{}", first.reason);
     render(sum).unwrap_or_else(|why| panic!("{}", why.reason));
     let why = render(sum - 1).expect_err("one byte under the sum");
     assert!(
-        why.reason.contains("scratch t") && why.reason.contains(&format!("take {sum} bytes")),
+        why.reason.contains(&format!("take {sum} bytes")),
         "{}",
         why.reason
     );
@@ -8597,15 +8606,20 @@ fn a_select_over_values_in_the_frame_gives_the_bits_of_its_plane_build() {
     }
 }
 
-/// Oracle: the bound is of what the frame adds. The interchanged loop whose rows alone pass the build's stack bytes is written
-/// as it was written before the frame existed, with no frame at all and with one: in neither is a refusal new.
+/// Oracle: every stack array counts, frame or not. The interchanged loop whose rows are past the build's stack bytes is refused by
+/// name, with a frame and without one: no exemption is left for a function with no frame array.
 #[test]
-fn a_kernel_whose_rows_pass_the_stack_bytes_without_any_frame_is_still_written() {
+fn a_kernel_whose_rows_pass_the_stack_bytes_is_refused_by_name_with_or_without_a_frame() {
     for frame in [0, FRAME_BYTES] {
         let (mut f, _) = framed_loop(frame);
         f.unit.build.form.host_stack_bytes = Some(1);
-        render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
-            .unwrap_or_else(|why| panic!("frame {frame}: {}", why.reason));
+        let why = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+            .expect_err("rows past one byte");
+        assert!(
+            why.reason.contains("hawk_on") && why.reason.contains("past the 1 bytes"),
+            "frame {frame}: {}",
+            why.reason
+        );
     }
 }
 
@@ -9425,3 +9439,250 @@ fn a_value_two_values_read_is_named_once_in_the_loop_over_the_elements() {
         );
     }
 }
+
+/// The finishing stepping kernel `x = 2 x + t` over a mutable `x` of the `line` shape, until `t >= 3`, the trips counted by the
+/// uniform `steps`: the host splits it by sample, its rows the carry `x` and the loop's scalars.
+fn state_stepping(line: &[i64]) -> Fixture {
+    let c = kinds();
+    let fields = "(('kind', 'vocab_read'), ('role', 'uniform'), ('name', 'steps'), ('quantity', None), ('wire_index', 3), ('sorted', False))";
+    let steps = shaped(c, "Leaf", "i32", &[], &[], fields);
+    let value = steps_until_three_over(c, (line, Some(steps)), |scaled, t| {
+        typed(c, "add", &[typed(c, "add", &[scaled, scaled], ""), t], "")
+    });
+    let bound = make(c, "Const", "f64", &[], "(('literal', 1e30),)");
+    let first = make(
+        c,
+        "Op",
+        "f64",
+        &[value],
+        "(('kind', 'component'), ('literal', 0))",
+    );
+    let past = make(
+        c,
+        "Op",
+        "bool",
+        &[first, bound],
+        "(('kind', 'gt'), ('literal', None))",
+    );
+    let done = make(c, "Finish", "bool", &[past], "(('name', 'done'),)");
+    let slots = vec![
+        wide(Role::Mutable, "x", 2, line),
+        slot(Role::Uniform, "steps", Dtype::integer("i32"), 3),
+        slot(Role::Terminated, "done", Dtype::Bool, 4),
+        slot(Role::Lookup, "finished_count", Dtype::integer("uint64"), 5),
+        slot(Role::Lookup, "fused_steps", Dtype::integer("int32"), 6),
+    ];
+    let mut f = fixture(c, vec![assign(c, "x", value, line), done], "Float64", slots);
+    f.unit.walk.as_mut().unwrap().finish = Some("done".into());
+    f
+}
+
+/// The finishing stepping kernel over a state of `line`, built for the host the rows run on: the stack bytes the contract's form
+/// settings hold for one host body (the tile bounds a build states are set where the text is rendered).
+fn wide_state_unit(line: &[i64]) -> Fixture {
+    let mut f = state_stepping(line);
+    f.unit.build.form.host_stack_bytes = Some(HOST_BODY_STACK);
+    f
+}
+
+/// The stack bytes of one host body, as the contract's form settings state them (the build's figure, never read from the writer).
+const HOST_BODY_STACK: i64 = 2_097_152;
+
+/// The text of `wide_state_unit(line)` under `bytes` of stack for a body (the form's figure when none).
+fn wide_state_text(line: &[i64], bytes: Option<i64>) -> Result<String, Refusal> {
+    let mut f = wide_state_unit(line);
+    if let Some(bytes) = bytes {
+        f.unit.build.form.host_stack_bytes = Some(bytes);
+    }
+    // the tile bounds of a build whose tile rule has room: 64 to 1024 samples
+    let json = f
+        .unit
+        .to_json()
+        .replace("\"tile\":[4,64]", "\"tile\":[64,1024]");
+    render_with::<Host>(f.ctx, f.walk, json.as_bytes()).map(|written| written.text)
+}
+
+/// The tile the text spells for its interchanged loops, and the tile its rule chose.
+fn tiles_of(text: &str) -> (i64, i64) {
+    let number = |line: &str, key: &str| {
+        line.split(key)
+            .nth(1)
+            .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|n| n.parse::<i64>().ok())
+            .unwrap_or_else(|| panic!("{key} in {line}"))
+    };
+    let spelled = text
+        .lines()
+        .find(|l| l.contains("hawk_tile ="))
+        .expect(text);
+    let rule = text
+        .lines()
+        .find(|l| l.contains("host tile rule"))
+        .expect(text);
+    (number(spelled, "hawk_tile = "), number(rule, "tile="))
+}
+
+/// The bytes of every stack array the writer counts in `text`, which the build's bytes bound.
+fn counted_stack(text: &str) -> i64 {
+    writer_host::stack::arrays(text, &writer_host::stack::Symbols::of(Some("neon"), 8))
+        .iter()
+        .map(|a| a.1)
+        .sum()
+}
+
+/// The interchanged stepping kernel `x = 2 x + t` over a state of `width`, in the scalar `scalar`, built under the tile bounds the
+/// product's host build states (64 to 1024) and the form's stack bytes.
+fn interchanged_state_text(width: i64, scalar: &str) -> Result<String, Refusal> {
+    let c = kinds();
+    let line = [width];
+    let value = steps_until_three_over(c, (&line, None), |scaled, t| {
+        typed(c, "add", &[typed(c, "add", &[scaled, scaled], ""), t], "")
+    });
+    let slots = vec![wide(Role::Mutable, "x", 1, &line)];
+    let mut f = fixture(c, vec![assign(c, "x", value, &line)], scalar, slots);
+    f.unit.build.form.host_stack_bytes = Some(HOST_BODY_STACK);
+    let json = f
+        .unit
+        .to_json()
+        .replace("\"tile\":[4,64]", "\"tile\":[64,1024]");
+    render_with::<Host>(f.ctx, f.walk, json.as_bytes()).map(|written| written.text)
+}
+
+/// Oracle: the interchanged loop's rows are sized at the tile the host's constant gives on the target's vectors (16 reals of 8 bytes
+/// on 16-byte vectors), and the build's tile minimum never raises it: states of 1000, 1024 and 2048 reals build, and the text keeps
+/// the constant. A float32 state counts its rows at 4 bytes.
+#[test]
+fn an_interchanged_kernel_with_a_wide_state_builds_at_the_host_s_own_tile() {
+    for (scalar, widths) in [
+        ("Float64", [1000, 1024, 2048]),
+        ("Float32", [1024, 1500, 1984]),
+    ] {
+        for width in widths {
+            let text = interchanged_state_text(width, scalar)
+                .unwrap_or_else(|why| panic!("{scalar} {width}: {}", why.reason));
+            assert!(
+                text.contains("hawk_tile = hawk_abi::kHostLoopTile;"),
+                "{scalar} {width}"
+            );
+            let real = if scalar == "Float32" { 4 } else { 8 };
+            let sum: i64 = writer_host::stack::arrays(
+                &text,
+                &writer_host::stack::Symbols::of(Some("neon"), real),
+            )
+            .iter()
+            .map(|a| a.1)
+            .sum();
+            assert!(sum <= HOST_BODY_STACK, "{scalar} {width}: {sum}");
+        }
+    }
+}
+
+/// Oracle: a state vector of 1024 and of 2048 reals builds at the tile the tile rule chose, under the bytes the form settings
+/// state for one host body: the sum of its stack arrays at that tile is within them.
+#[test]
+fn a_stepping_kernel_with_a_wide_state_builds_at_the_tile_the_rule_chose() {
+    for width in [1024, 2048] {
+        let text =
+            wide_state_text(&[width], None).unwrap_or_else(|why| panic!("{width}: {}", why.reason));
+        let free = wide_state_text(&[width], Some(1 << 40)).unwrap();
+        let (spelled, rule) = tiles_of(&text);
+        assert_eq!(tiles_of(&free), (spelled, spelled), "{width}");
+        assert_eq!(spelled, rule, "{width}");
+        let sum = counted_stack(&text);
+        assert!(sum > 600_000 && sum <= HOST_BODY_STACK, "{width}: {sum}");
+    }
+}
+
+/// Oracle: a state whose arrays at the tile rule's tile pass the bytes of one host body (a state of 650 reals) builds at a
+/// tile lowered in steps of 64 that fits, below the rule's, and the text says it; the largest tile that fits is not left unused.
+#[test]
+fn a_stepping_kernel_past_the_stack_bytes_at_the_rule_s_tile_builds_at_a_lowered_tile() {
+    let line = [650];
+    let text = wide_state_text(&line, None).unwrap_or_else(|why| panic!("{}", why.reason));
+    let (rule_free, _) = tiles_of(&wide_state_text(&line, Some(1 << 40)).unwrap());
+    let (spelled, rule) = tiles_of(&text);
+    assert!(
+        spelled < rule_free && spelled % 64 == 0 && spelled >= 64,
+        "{spelled} of {rule_free}"
+    );
+    assert_eq!(rule, spelled, "the rule's record says the tile it ended at");
+    let sum = counted_stack(&text);
+    assert!(sum <= HOST_BODY_STACK, "{sum}");
+    // one more step of 64 would not have fit
+    let wider = text.replace(
+        &format!("hawk_tile = {spelled};"),
+        &format!("hawk_tile = {};", spelled + 64),
+    );
+    assert!(counted_stack(&wider) > HOST_BODY_STACK, "{spelled}");
+}
+
+/// Oracle: a state that does not fit at the smallest tile of 64 is refused by name: the unit, the sum, the bytes allowed, the
+/// largest arrays with their bytes and the way out.
+#[test]
+fn a_stepping_kernel_that_does_not_fit_at_the_smallest_tile_is_refused_by_name() {
+    let why = wide_state_text(&[4096], None).expect_err("past the bytes at the smallest tile");
+    let said = &why.reason;
+    for part in [
+        "k:",
+        "smallest tile of 64 samples",
+        &format!("past the {HOST_BODY_STACK} bytes"),
+        "hawk_lc0 2097152 bytes",
+        "hawk_rc0 524288 bytes",
+        "fewer or narrower state vectors",
+        "fewer steps fused per launch",
+        "narrower element type",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+}
+
+/// Oracle: the text the host writes never calls the runtime: no symbol of its entry points (`eg_`) in any text of these kernels.
+#[test]
+fn the_host_text_of_a_wide_kernel_calls_no_runtime_entry() {
+    let mut texts = vec![];
+    for line in [vec![1024], vec![650], vec![256]] {
+        texts.push(wide_state_text(&line, None).unwrap());
+    }
+    texts.push(
+        render_with::<Host>(
+            framed_loop(FRAME_BYTES).0.ctx,
+            framed_loop(FRAME_BYTES).0.walk,
+            framed_loop(FRAME_BYTES).0.unit.to_json().as_bytes(),
+        )
+        .unwrap()
+        .text,
+    );
+    for text in texts {
+        let calls = text
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|word| word.starts_with("eg_"))
+            .collect::<Vec<_>>();
+        assert!(calls.is_empty(), "{calls:?}");
+    }
+}
+
+/// Oracle: the stack the compiler gives the lowered-tile unit, at -O0 and at -O3, is within the allowance for what is not an array
+/// of the writer's sum, and the sum is within the bytes of one host body. Each compile has a folder of its own.
+#[test]
+fn the_stack_the_compiler_gives_a_lowered_tile_unit_is_within_the_writer_s_sum_and_the_stack_bytes()
+{
+    let text = wide_state_text(&[650], None).unwrap_or_else(|why| panic!("{}", why.reason));
+    let sum = counted_stack(&text) as u64;
+    assert!(sum <= HOST_BODY_STACK as u64, "{sum}");
+    for level in ["-O0", "-O3"] {
+        let usage = stack_usage(&format!("stack_lowered{level}"), &text, level);
+        let (name, bytes) = usage
+            .iter()
+            .find(|(name, _)| name.contains("k_host"))
+            .unwrap_or_else(|| panic!("{level}: {usage:?}"));
+        assert!(
+            bytes.saturating_sub(sum) < OTHER_FRAMES_BYTES,
+            "{level}: {name} takes {bytes} bytes, {} past the writer's sum of {sum}",
+            bytes.saturating_sub(sum)
+        );
+    }
+}
+
+/// The bytes the build reserves, over the bytes of one host body, for the frames that are not arrays (callees, libm) and for the
+/// matrices an unoptimised build gives every temporary.
+const OTHER_FRAMES_BYTES: u64 = 1 << 20;

@@ -430,10 +430,30 @@ pub fn element_bytes(dtype: &str) -> usize {
     }
 }
 
+/// The bytes of the work struct `aether::linalg::<structure><element, n>` held in the stack, every field and the padding to its
+/// alignment: the parts of reals, then the 32-bit status words. None for a name that is not a work struct.
+pub fn factor_struct_bytes(structure: &str, n: usize, element: usize) -> Option<usize> {
+    let (reals, ints) = match structure {
+        "Lu" => (n * n, n + 1),
+        "Cholesky" => (n * n, 1),
+        "Eigh" => (n + n * n, 1),
+        "EighValues" => (n, 1),
+        _ => return None,
+    };
+    Some((reals * element + ints * 4).div_ceil(element) * element)
+}
+
 #[cfg(test)]
 mod tests {
     //! The two realisations of a scratch plane: the array of the text, and the slice of the plane the runtime holds.
     use super::*;
+
+    #[test]
+    fn a_work_struct_is_its_parts_and_status_words_padded_to_its_element() {
+        assert_eq!(factor_struct_bytes("Eigh", 32, 8), Some(8456));
+        assert_eq!(factor_struct_bytes("EighValues", 3, 4), Some(16));
+        assert_eq!(factor_struct_bytes("Qr", 3, 4), None);
+    }
 
     /// Oracle: the declarations written by hand. A scalar plane is one array of `bound` elements named for the plane; a vector of
     /// three is three arrays, one per component, so both realisations are addressed by the same `scr_<name>[_k][lane]`.

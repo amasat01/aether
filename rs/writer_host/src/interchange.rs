@@ -249,20 +249,22 @@ pub struct StackBound<'a> {
     pub tile_min: i64,
     /// The bytes of the unit's real.
     pub real_bytes: i64,
+    /// The bytes of one vector register of the target the host text is built for.
+    pub vector_bytes: i64,
 }
 
 /// The most samples a tile holds: `kHostLoopRegisters` vectors of the widest the host spells (64 bytes), over the lane's bytes.
-fn widest_tile(real_bytes: i64) -> i64 {
-    8 * 64 / real_bytes.max(1)
+fn widest_tile(vector_bytes: i64, real_bytes: i64) -> i64 {
+    crate::stack::widest_loop_tile(vector_bytes, real_bytes)
 }
 
 /// The bytes of one lane of a value of the type: the lane's element, as many times as the value has entries.
 fn tile_row_bytes(ty: &Ty, real_bytes: i64) -> i64 {
-    let element = if is_real(ty) {
-        real_bytes
-    } else {
-        aether_writers::spell::group::element_bytes(&ty.dtype) as i64
-    };
+    // the row is declared with the element the lane spelling names, so it takes what that element takes
+    let element = lane_elem(ty)
+        .ok()
+        .and_then(|spelled| crate::stack::element_bytes(&spelled, real_bytes))
+        .unwrap_or_else(|| aether_writers::spell::group::element_bytes(&ty.dtype) as i64);
     element * width(ty) as i64
 }
 
@@ -302,7 +304,7 @@ fn bounded_tile(
     rows: &[(String, i64)],
     bound: &StackBound,
 ) -> Result<TileChoice, Refusal> {
-    let widest = widest_tile(bound.real_bytes);
+    let widest = widest_tile(bound.vector_bytes, bound.real_bytes);
     let per_sample: i64 = rows.iter().map(|r| r.1).sum();
     let others: i64 = bound.others.iter().map(|a| a.1 as i64).sum();
     let at = |tile: i64| -> Vec<(String, usize)> {
@@ -313,35 +315,24 @@ fn bounded_tile(
     let Some(limit) = bound.limit else {
         return Ok((None, at(widest)));
     };
-    // the bound is of what the frame adds: a function with no frame array is written as it was
-    if !bound
-        .others
-        .iter()
-        .any(|(name, _)| name.starts_with("hawk_fr"))
-    {
-        return Ok((None, at(widest)));
-    }
     if others + per_sample * widest <= limit {
         return Ok((None, at(widest)));
     }
     let fits = (limit - others).max(0) / per_sample.max(1);
     let cap = fits.max(bound.tile_min).min(widest);
     if others + per_sample * cap > limit {
-        let kept: i64 = bound
+        let mut found: Vec<(String, i64)> = bound
             .others
             .iter()
-            .filter(|(name, _)| !name.starts_with("hawk_fr"))
-            .map(|a| a.1 as i64)
-            .sum();
-        // the rows and structs alone are past the bytes at the smallest tile: written as they were
-        if kept + per_sample * bound.tile_min > limit {
-            return Ok((None, at(widest)));
-        }
-        return Err(nib(format!(
-            "{unit}: the stack arrays of the host function take {} bytes at the smallest interchange tile of {} samples, past the {limit} bytes of one thread's stack the build allows",
-            others + per_sample * cap,
-            bound.tile_min
-        )));
+            .map(|(name, bytes)| (name.clone(), *bytes as i64))
+            .collect();
+        found.extend(rows.iter().map(|(name, bytes)| (name.clone(), bytes * cap)));
+        return Err(crate::stack::refuse(
+            unit,
+            &found,
+            limit,
+            &format!("at the smallest interchange tile of {cap} samples"),
+        ));
     }
     Ok((Some(cap), at(cap)))
 }
