@@ -223,6 +223,9 @@ pub fn constant(f: &Frame, p: usize) -> Result<Out, Refusal> {
 /// A select between two values: a conditional expression when both wings may run freely, else the
 /// library's select.
 pub fn select(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
+    if let Some(out) = super::guarded::select_store(f, p)? {
+        return Ok(out);
+    }
     if let Some(out) = super::ops::element_loop(f, p)? {
         return Ok(out);
     }

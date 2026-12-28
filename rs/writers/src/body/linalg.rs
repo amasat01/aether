@@ -232,6 +232,10 @@ pub(super) fn fresh_item(f: &mut Frame, p: usize) -> Result<String, Refusal> {
     if super::ops::lives(f, p)? == crate::ir::analysis::Lives::Frame {
         return super::layout::frame_item(f, p, name);
     }
+    // a product the plan gave to a guarded store takes the store's slice, as a frame value takes its array
+    if super::ops::lives(f, p)? == crate::ir::analysis::Lives::SelectStore {
+        return super::guarded::destination(f, p);
+    }
     refuse_unplanned(f, p)?;
     let cty = item_type(f, p)?;
     let text = name.text.clone();

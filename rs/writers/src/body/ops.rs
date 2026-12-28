@@ -18,8 +18,18 @@ use safe::Scalar;
 /// a raw block, a store), scalar spellings, and tensor spellings (library calls, rays, expression
 /// methods).
 pub fn op(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
+    // a product the plan gave to a guarded store is written at its select, under the select's condition
+    if super::guarded::is_deferred(f, p)? {
+        f.set_text(p, String::new());
+        return Ok(Out::Bound);
+    }
+    op_written(f, p)
+}
+
+/// The text of the operation at `p`, written where it is asked for.
+pub(super) fn op_written(f: &mut Frame, p: usize) -> Result<Out, Refusal> {
     let kind = f.op_kind(p)?;
-    if is_absorbed(f, p)? {
+    if is_absorbed(f, p)? || super::guarded::is_spent_splat(f, p)? {
         f.set_text(p, String::new());
         return Ok(Out::Bound);
     }
@@ -1046,7 +1056,8 @@ fn is_stored_into_team(f: &Frame, p: usize) -> bool {
 /// render: the walk's rows, the plan, the unit and the wing's facts are fixed, a frame's group phase is set once before the first
 /// line, and the open loop scopes and the texts written so far are not read for a node of the walk: the operands and the readers
 /// of a walk node are walk nodes, a loop's carries and indices are slots of a scope and never one of them, and a product's
-/// text is read only for a matrix product of more than 64 elements that no held plane places, which the render refuses by name
+/// text is read only for a matrix product of more than 64 elements that no held plane places (a frame value and a guarded
+/// store's product have none), which the render refuses by name
 /// at that node. A slot of a loop scope is not kept: its position is the next scope's.
 #[derive(Default)]
 pub(crate) struct Settled {
@@ -1117,9 +1128,12 @@ fn written_straight_now(f: &Frame, p: usize) -> Result<bool, Refusal> {
             is_wide_elementwise(f, p) && f.opp(p).iter().all(|&q| reads_by_element(f, q)),
             false,
         ),
-        Lives::Memory | Lives::AtReader | Lives::View | Lives::Held | Lives::Factor => {
-            (false, false)
-        }
+        Lives::Memory
+        | Lives::AtReader
+        | Lives::View
+        | Lives::Held
+        | Lives::Factor
+        | Lives::SelectStore => (false, false),
     };
     Ok(planned
         && (team
@@ -1156,7 +1170,8 @@ fn fused_now(f: &Frame, p: usize) -> Result<bool, Refusal> {
         | Lives::View
         | Lives::Held
         | Lives::Factor
-        | Lives::Frame => (false, false),
+        | Lives::Frame
+        | Lives::SelectStore => (false, false),
     };
     if !planned || f.users(p).len() != f.fanout(p) {
         return Ok(false);

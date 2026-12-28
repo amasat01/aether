@@ -2916,7 +2916,7 @@ fn stage_over(
         facts,
         &aether_contract::types::Form::Plain,
         &frame_settings(frame),
-        grouping,
+        (grouping, &aether_contract::types::SinkPolicy::Plain),
     )
 }
 
@@ -2948,7 +2948,10 @@ fn a_stage_states_its_layout_from_the_wing_and_its_range_from_the_unit() {
             facts,
             form,
             &frame_settings(0),
-            aether_writers::ir::analysis::Grouping::None,
+            (
+                aether_writers::ir::analysis::Grouping::None,
+                &aether_contract::types::SinkPolicy::Plain,
+            ),
         );
         (stage.unit, stage.layout)
     };
@@ -8604,6 +8607,327 @@ fn a_select_over_values_in_the_frame_gives_the_bits_of_its_plane_build() {
         let poisoned = selecting_run("sel_poison", FRAME_BYTES, samples, &["-DHAWK_FRAME_POISON"]);
         assert_eq!(poisoned, want);
     }
+}
+
+/// The kernel `y = c ? a @ b : 0` (`c` false on the first two samples; `arm` 2 puts the product on the false arm) at order `n`,
+/// stored whole into `M`, with `extra` stores of the select into further planes (a second reader of the select).
+/// Optionally one thing changed, by name: `varying` (the other arm is the plane `A`), `matrix_condition`, `plane_read` (the
+/// product reads `M`, the plane it is stored into), `sum_reader` (the select feeds a product), `elementwise` (not a library
+/// product), `compensated` (a compensated sink), `group` (the stores in a group), `float32` (a float32 build).
+fn guarded_variant(
+    n: i64,
+    arm: u8,
+    extra: &[&str],
+    change: &str,
+) -> (Fixture, Vec<(String, usize)>) {
+    let (c, sq) = (kinds(), [n, n]);
+    let sample = make(c, "SampleIndex", "i32", &[], "()");
+    let s = typed(c, "cast", &[sample], "'f64'");
+    let limit = make(c, "Const", "f64", &[], "(('literal', 1.5),)");
+    let at = if change == "matrix_condition" {
+        sq.to_vec()
+    } else {
+        vec![]
+    };
+    let cond = shaped(
+        c,
+        "Op",
+        "bool",
+        &at,
+        &[
+            if change == "matrix_condition" {
+                square(c, "A", 0, n)
+            } else {
+                s
+            },
+            limit,
+        ],
+        "(('kind', 'gt'), ('literal', None))",
+    );
+    let zero = make(c, "Const", "f64", &[], "(('literal', 0.0),)");
+    let zeros = if change == "varying" {
+        square(c, "A", 0, n)
+    } else {
+        shaped(
+            c,
+            "Op",
+            "f64",
+            &sq,
+            &[zero],
+            "(('kind', 'splat'), ('literal', None))",
+        )
+    };
+    let left = if change == "plane_read" {
+        square_of(c, "mutable", "M", 2, n)
+    } else {
+        square(c, "A", 0, n)
+    };
+    let product = typed(
+        c,
+        if change == "elementwise" { "add" } else { "mm" },
+        &[left, square(c, "B", 1, n)],
+        "",
+    );
+    let ops = if arm == 1 {
+        [cond, product, zeros]
+    } else {
+        [cond, zeros, product]
+    };
+    let chosen = shaped(c, "Select", "f64", &sq, &ops, "()");
+    let stored = if change == "sum_reader" {
+        typed(c, "mm", &[chosen, square(c, "B", 1, n)], "")
+    } else {
+        chosen
+    };
+    let mut sinks = vec![assign(c, "M", stored, &sq)];
+    let mut slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::PlaneIn, "B", 1, &sq),
+        wide(Role::Mutable, "M", 2, &sq),
+    ];
+    for (k, name) in extra.iter().enumerate() {
+        sinks.push(assign(c, name, chosen, &sq));
+        slots.push(wide(Role::Mutable, name, 3 + k as i64, &sq));
+    }
+    use aether_writers::unit::wing::Wing;
+    let mut stage = plain_stage(Host::FACTS, FRAME_BYTES);
+    // a compensated sum and a group state stores that are not the slice of a plane
+    if matches!(change, "compensated" | "group") {
+        stage.stores = raptor_door::decl::RW_HELD_STORES_SLICED;
+    }
+    if change == "group" {
+        let members: String = sinks.iter().map(|n| format!("#{n},")).collect();
+        sinks = vec![make(
+            c,
+            "Group",
+            "bool",
+            &[],
+            &format!("(('membership', 'count'), ('count', 8), ('grid', ()), ('axes', ()), ('max_size', None), ('scratch', ()), ('body_sinks', ({members})))"),
+        )];
+    }
+    let (made, planes) = door_plan(c, &sinks, &stage);
+    if change == "compensated" {
+        slots.push(wide(Role::Mutable, "Mc", 3, &sq));
+    }
+    for (name, size) in &planes {
+        slots.push(held_slot(name, slots.len() as i64, *size as i64));
+    }
+    let scalar = if change == "float32" {
+        "Float32"
+    } else {
+        "Float64"
+    };
+    let mut f = fixture(c, made, scalar, slots);
+    if change == "compensated" {
+        f.unit.kind.sink = aether_contract::types::SinkPolicy::Compensated {
+            plane: "Mc".into(),
+            output_slot: None,
+            output_names: vec!["M".into()],
+        };
+    }
+    let stated = frame_settings(FRAME_BYTES);
+    f.unit.build.form.held_frame_bytes = stated.held_frame_bytes;
+    f.unit.build.form.host_stack_bytes = stated.host_stack_bytes;
+    (f, planes)
+}
+
+/// The host text of `guarded_variant`, or the refusal it is given, as one string.
+fn guarded_text(change: &str) -> String {
+    let (f, _) = guarded_variant(33, 1, &[], change);
+    match render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes()) {
+        Ok(host) => host.text,
+        Err(why) => format!("refused: {}", why.reason),
+    }
+}
+
+/// The FNV-1a digest of a text.
+fn digest(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The host text and the values of `M` over `samples` samples of `guarded_variant`.
+fn guarded_run(
+    test: &str,
+    n: i64,
+    arm: u8,
+    extra: &[&str],
+) -> (String, Vec<(String, usize)>, Vec<f64>) {
+    guarded_run_as(test, (n, arm), extra, "")
+}
+
+/// `guarded_run` of the variant `change`; a `float32` build is driven with planes of floats.
+fn guarded_run_as(
+    test: &str,
+    (n, arm): (i64, u8),
+    extra: &[&str],
+    change: &str,
+) -> (String, Vec<(String, usize)>, Vec<f64>) {
+    let (f, planes) = guarded_variant(n, arm, extra, change);
+    let (size, samples) = ((n * n) as usize, 4usize);
+    let input = |salt: usize| -> Vec<f64> {
+        (0..size * samples)
+            .map(|k| ((k * 7 + salt) % 11) as f64 * 0.37 - 1.1)
+            .collect()
+    };
+    let mut driven = vec![
+        ("A".to_string(), false, input(1)),
+        ("B".to_string(), false, input(5)),
+        ("M".to_string(), false, vec![0.0; size * samples]),
+    ];
+    for name in extra {
+        driven.push((name.to_string(), false, vec![0.0; size * samples]));
+    }
+    driven.extend(
+        planes
+            .iter()
+            .map(|(name, size)| (name.clone(), true, vec![0.0; size * samples])),
+    );
+    let host = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+        .unwrap_or_else(|why| panic!("host: {}", why.reason));
+    let got = build_and_run(
+        test,
+        &host.text,
+        &plane_driver(&lent(&driven), samples),
+        &[],
+    );
+    (
+        host.text,
+        planes,
+        got[2 * size * samples..3 * size * samples].to_vec(),
+    )
+}
+
+/// Oracle: the same kernel with the select read twice (a second store), which the plan holds in a plane as before. The guarded
+/// text has no plane for the product, spells the guard, and gives the bits of the held build on both arms and on the samples
+/// where the condition is false (which hold the constant); the plane it drops is the 8712 bytes of an order-33 matrix.
+#[test]
+fn a_product_selected_against_a_constant_and_stored_whole_has_no_plane_and_the_held_builds_bits() {
+    let n = 33;
+    for arm in [1u8, 2] {
+        let (text, planes, got) = guarded_run(&format!("guard_{arm}"), n, arm, &[]);
+        let (held_text, _, want) = guarded_run(&format!("guard_held_{arm}"), n, arm, &["N"]);
+        assert!(planes.is_empty(), "arm {arm}: {planes:?}");
+        assert!(!text.contains("hd0"), "arm {arm}: {text}");
+        assert!(
+            !text.contains("aether::constant<aether::extents<33, 33>>"),
+            "arm {arm}: the splat is declared: {text}"
+        );
+        let condition = if arm == 1 { "if (" } else { "if (!" };
+        assert!(text.contains(condition), "arm {arm}: {text}");
+        // the product is over the limit of an element loop that rolls, so the constant is one loop, as before the one predicate
+        assert!(text.contains("hawk_gk"), "arm {arm}: {text}");
+        assert!(
+            held_text.contains("hawk_fr"),
+            "arm {arm}: the second reader keeps the product in the frame: {held_text}"
+        );
+        assert_eq!(got, want, "arm {arm}");
+        // the sample is the last extent of the plane: element `e` of sample `k` lies at `e * 4 + k`
+        let of = |k: usize| got.iter().skip(k).step_by(4).copied().collect::<Vec<f64>>();
+        let (false_samples, true_samples) = ([of(0), of(1)], [of(2), of(3)]);
+        let (zeros, products) = if arm == 1 {
+            (false_samples, true_samples)
+        } else {
+            (true_samples, false_samples)
+        };
+        assert!(
+            zeros.iter().flatten().all(|v| *v == 0.0),
+            "arm {arm}: the constant arm"
+        );
+        assert!(
+            products.iter().flatten().any(|v| *v != 0.0),
+            "arm {arm}: the product arm"
+        );
+    }
+}
+
+/// Oracle: the shapes the guard does not cover keep the text they had: a varying other arm, a condition of rank two, a product that
+/// reads the plane it is stored into, a select that a product reads, and a product that is not a library call write no guard.
+#[test]
+fn a_select_that_is_not_the_guarded_shape_keeps_its_own_text() {
+    for change in [
+        "varying",
+        "matrix_condition",
+        "plane_read",
+        "sum_reader",
+        "elementwise",
+    ] {
+        let (f, _) = guarded_variant(9, 1, &[], change);
+        let host = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+            .unwrap_or_else(|why| panic!("{change}: {}", why.reason));
+        assert!(!host.text.contains("hawk_gd"), "{change}: {}", host.text);
+    }
+}
+
+/// Oracle: in a float32 build the constant is written in float32 and the guard gives the bits of the build that holds the product
+/// (the select read twice), on both arms.
+#[test]
+fn a_guarded_store_in_a_float32_build_writes_its_constant_in_float32_on_both_arms() {
+    for arm in [1u8, 2] {
+        let (text, planes, got) =
+            guarded_run_as(&format!("guard32_{arm}"), (33, arm), &[], "float32");
+        let (_, _, want) =
+            guarded_run_as(&format!("guard32_held_{arm}"), (33, arm), &["N"], "float32");
+        assert!(
+            planes.is_empty() && text.contains("hawk_gd"),
+            "arm {arm}: {text}"
+        );
+        assert!(text.contains("precision: float32"), "arm {arm}");
+        assert!(text.contains("static_cast<Real>(0.0)"), "arm {arm}: {text}");
+        assert_eq!(got, want, "arm {arm}");
+        assert!(
+            got.iter().any(|v| *v != 0.0) && got.contains(&0.0),
+            "arm {arm}"
+        );
+    }
+}
+
+/// Oracle: the kernel of the guarded shape under a compensated sink and under a group keeps the text it had before the guard existed:
+/// each digest is that of the text the tree before the guard wrote for the same request (the group's is the refusal that tree
+/// gave: a stage with a group holds no matrix of that size).
+#[test]
+fn a_compensated_store_and_a_group_keep_the_text_they_had() {
+    for (change, want) in [
+        ("compensated", 0xb58d_53a3_653d_9a17_u64),
+        ("group", 0x590b_5339_f858_25e5),
+    ] {
+        let text = guarded_text(change);
+        assert!(!text.contains("hawk_gd"), "{change}: {text}");
+        assert_eq!(digest(&text), want, "{change}");
+    }
+}
+
+/// Oracle: a compensated policy, a group and a unit that is not plain state stores that are not the sample's slice.
+#[test]
+fn only_a_plain_unit_with_no_group_and_no_compensated_sum_states_plain_stores() {
+    use aether_contract::types::{Form, SinkPolicy};
+    use aether_writers::ir::analysis::{stores_are_plain, Grouping};
+    let compensated = SinkPolicy::Compensated {
+        plane: "c".into(),
+        output_slot: None,
+        output_names: vec![],
+    };
+    assert!(stores_are_plain(
+        &Form::Plain,
+        Grouping::None,
+        &SinkPolicy::Plain
+    ));
+    assert!(!stores_are_plain(
+        &Form::Plain,
+        Grouping::None,
+        &compensated
+    ));
+    assert!(!stores_are_plain(
+        &Form::Plain,
+        Grouping::Key,
+        &SinkPolicy::Plain
+    ));
+    assert!(!stores_are_plain(
+        &Form::Once,
+        Grouping::None,
+        &SinkPolicy::Plain
+    ));
 }
 
 /// Oracle: every stack array counts, frame or not. The interchanged loop whose rows are past the build's stack bytes is refused by

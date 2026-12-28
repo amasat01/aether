@@ -4,10 +4,11 @@
 //! context.
 use crate::ir::refused;
 use aether_contract::refuse::{fault, nib, Refusal, RefusalKind};
-use aether_contract::types::{Form, FormSettings};
+use aether_contract::types::{Form, FormSettings, SinkPolicy};
 use aether_contract::wing::WingFacts;
 use raptor_door::decl::{rw_held_stage, rx_ctx};
 use raptor_door::decl::{RW_HELD_CONTIGUOUS, RW_HELD_ELEMENT_MAJOR, RW_HELD_ONCE, RW_HELD_SAMPLE};
+use raptor_door::decl::{RW_HELD_STORES_PLAIN, RW_HELD_STORES_SLICED};
 use raptor_door::decl::{RX_OK, RX_TRUNC};
 use raptor_door::safe::{self, RxCtxPtr};
 use std::ffi::{c_char, c_int, CString};
@@ -415,6 +416,9 @@ pub enum Lives {
     Factor,
     /// In an array of the host body's own frame, with no resident, leaf or plane.
     Frame,
+    /// A product whose one use is an arm of a per-sample select against a constant stored whole into an output (or that select):
+    /// it has no plane, and is written into the store's slice when the condition picks it.
+    SelectStore,
 }
 
 /// How a unit's lanes are grouped, as far as the frame of its body is concerned.
@@ -437,7 +441,7 @@ pub fn held_stage(
     facts: &WingFacts,
     form: &Form,
     settings: &FormSettings,
-    grouping: Grouping,
+    (grouping, sink): (Grouping, &SinkPolicy),
 ) -> rw_held_stage {
     let element_major = facts.sample_per_thread && !matches!(form, Form::TeamStage(_));
     let budget = settings.held_frame_bytes.unwrap_or(0);
@@ -461,7 +465,69 @@ pub fn held_stage(
             RW_HELD_CONTIGUOUS
         },
         frame_bytes,
+        stores: if stores_are_plain(form, grouping, sink) {
+            RW_HELD_STORES_PLAIN
+        } else {
+            RW_HELD_STORES_SLICED
+        },
     }
+}
+
+/// Whether every whole store of a stage is spelled `target[i]`, the sample's slice of its plane. The own-column store
+/// (`body/stores/sinks.rs` `store`) writes that form alone in a plain unit with no group and no compensated policy; a team stage,
+/// fused lanes, a warp stage and a stage that runs once write their stores another way, a group's pointer outputs are written
+/// through the lane pointer, and a compensated policy stores through its correction plane. The held plan is told the same fact.
+pub fn stores_are_plain(form: &Form, grouping: Grouping, sink: &SinkPolicy) -> bool {
+    matches!(form, Form::Plain)
+        && grouping == Grouping::None
+        && !matches!(sink, SinkPolicy::Compensated { .. })
+}
+
+/// The guard of a product or select of class `SelectStore`: the select, the store of its value, and the arm the product is.
+#[derive(Clone, Copy, Debug)]
+pub struct Guard {
+    /// The select, a node of the sinks.
+    pub select: u32,
+    /// The store of the select's whole value.
+    pub store: u32,
+    /// Whether the product is the select's value on a true condition (1) or on a false one (2).
+    pub arm: i32,
+}
+
+/// The guard the held plan gives `node`, a product or select of class `SelectStore` under `sinks`, planned for `stage`.
+///
+/// # Errors
+/// The wings' refusal: the node has another class.
+pub fn held_guard(
+    ctx: RxCtxPtr,
+    sinks: &[u32],
+    stage: &rw_held_stage,
+    node: u32,
+) -> Result<Guard, Refusal> {
+    let mut guard = raptor_door::decl::rw_held_guard {
+        select: 0,
+        store: 0,
+        arm: 0,
+    };
+    // SAFETY: the context is live, `sinks` is valid for its length, `stage` for one read and `guard` for one write.
+    let status = unsafe {
+        raptor_door::decl::rw_held_guard_of(
+            ctx.raw(),
+            sinks.as_ptr(),
+            sinks.len(),
+            stage,
+            node,
+            &mut guard,
+        )
+    };
+    if status != RX_OK {
+        return Err(refusal(ctx, "held_guard", status));
+    }
+    Ok(Guard {
+        select: guard.select,
+        store: guard.store,
+        arm: guard.arm,
+    })
 }
 
 /// The `Group` node among the unit's sinks, if there is one. A unit with no walk (`walk` is `u32::MAX`) has none: its sinks are
@@ -542,6 +608,7 @@ pub fn held_class(
         5 => Ok(Lives::Held),
         6 => Ok(Lives::Factor),
         7 => Ok(Lives::Frame),
+        8 => Ok(Lives::SelectStore),
         other => Err(fault(format!(
             "the held plan gave node {node} the unknown class {other}"
         ))),

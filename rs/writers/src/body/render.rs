@@ -110,7 +110,12 @@ pub(super) fn render_frame_over<'e>(
         &guard,
         sinks,
         (block_fold, crate::ir::thread_elements_max(ctx)?),
-        crate::ir::analysis::held_stage(wing.facts, &unit.form, &unit.build.form, grouping),
+        crate::ir::analysis::held_stage(
+            wing.facts,
+            &unit.form,
+            &unit.build.form,
+            (grouping, &unit.kind.sink),
+        ),
     );
     f.keyed = grouping == crate::ir::analysis::Grouping::Key;
     f.walk_reads = linalg::WalkReads::of(&f)?;
