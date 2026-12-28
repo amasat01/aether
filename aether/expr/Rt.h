@@ -115,12 +115,12 @@ struct SlotOf<X, 2> : SlotOf<X, 1> { };
  *        distance between neighbours that the operand's own addresses show, instead of forming the address of each element
  *        from its row, column and sample stride. An operand whose elements are not slots (a read-only view that loads
  *        through the data cache) is indexed element by element as before. Mode 0 is a vector, 1 the elements of a row of a
- *        matrix, 2 those of a column.
+ *        matrix, 2 those of a column. `Steps` false indexes every operand.
  */
-template<class X, int Mode>
+template<class X, int Mode, bool Steps = true>
 class Cursor {
     using Slot                    = typename SlotOf<X, Mode>::type;
-    static constexpr bool direct_ = std::is_lvalue_reference_v<Slot>;
+    static constexpr bool direct_ = Steps && std::is_lvalue_reference_v<Slot>;
 
 public:
     /** @brief The distances between neighbouring slots of `x`: along its first axis and along its second. */
@@ -250,6 +250,16 @@ AETHER_DEVICEHOST() constexpr void matVec(Out&& out, const M& m, const V& v)
     }
 }
 
+/**
+ * @brief Whether `matMat` steps pointers: in code compiled for a device only. A host compiler computes several columns at once
+ *        when it sees them side by side, which a distance known at run time hides from it.
+ */
+#if defined(AETHER_DEVICE_COMPILE)
+inline constexpr bool matmat_steps_v = true;
+#else
+inline constexpr bool matmat_steps_v = false;
+#endif
+
 /** @brief `out (=|+=|-=) l * r`, (row, col) row-major, `acc = l(i,0)*r(0,j); acc = l(i,k)*r(k,j) + acc`. */
 template<AssignOp Op, class Out, class L, class R>
 AETHER_DEVICEHOST() constexpr void matMat(Out&& out, const L& l, const R& r)
@@ -263,9 +273,9 @@ AETHER_DEVICEHOST() constexpr void matMat(Out&& out, const L& l, const R& r)
     constexpr std::size_t Rows = ext_t<L>::static_extent(0);
     constexpr std::size_t K    = ext_t<L>::static_extent(1);
     constexpr std::size_t Cols = ext_t<R>::static_extent(1);
-    using LeftCursor  = Cursor<const std::remove_reference_t<L>, 1>;
-    using RightCursor = Cursor<const std::remove_reference_t<R>, 2>;
-    using OutCursor   = Cursor<std::remove_reference_t<Out>, 1>;
+    using LeftCursor  = Cursor<const std::remove_reference_t<L>, 1, matmat_steps_v>;
+    using RightCursor = Cursor<const std::remove_reference_t<R>, 2, matmat_steps_v>;
+    using OutCursor   = Cursor<std::remove_reference_t<Out>, 1, matmat_steps_v>;
     const typename LeftCursor::Pitch lPitch(l);
     const typename RightCursor::Pitch rPitch(r);
     const typename OutCursor::Pitch oPitch(out);
