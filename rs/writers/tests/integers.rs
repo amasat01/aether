@@ -1013,6 +1013,8 @@ fn every_integer_operation_of_every_row_compiles_under_the_embedded_build_card()
             ("bxor", 2),
             ("min", 2),
             ("max", 2),
+            ("minimum", 2),
+            ("maximum", 2),
             ("clamp_index", 2),
             ("abs", 1),
             ("neg", 1),
@@ -1022,6 +1024,91 @@ fn every_integer_operation_of_every_row_compiles_under_the_embedded_build_card()
                 .unwrap_or_else(|why| panic!("{kind} of {dtype}: {why}"));
         }
     }
+}
+
+/// `y = outer(inner(a0, a1), a2)` over three planes of the integer dtype `dtype`, `y` of the same dtype.
+fn nested_extrema(dtype: &str, outer: &str, inner: &str) -> Fixture {
+    let slots = (0..3)
+        .map(|j| slot(Role::PlaneIn, &format!("a{j}"), dtype_of(dtype), j + 1))
+        .collect();
+    stored("Float64", dtype, slots, |c| {
+        let a: Vec<u32> = (0..3)
+            .map(|j| leaf(c, "plane_in", &format!("a{j}"), dtype, j as usize + 1))
+            .collect();
+        let smaller = op(c, inner, dtype, &[a[0], a[1]]);
+        op(c, outer, dtype, &[smaller, a[2]])
+    })
+}
+
+/// Oracle: the writers' own integer `max` and `min`: on integer elements no value is missing, so the maximum and minimum that
+/// keep one are written as exactly the text of the unit that takes `max` and `min`, in every writer.
+#[test]
+fn an_integer_maximum_and_minimum_are_written_as_the_integer_max_and_min() {
+    let keeping = nested_extrema("int32", "maximum", "minimum");
+    let plain = nested_extrema("int32", "max", "min");
+    let host = |f: &Fixture| {
+        render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+            .unwrap_or_else(|why| panic!("host: {}", why.reason))
+            .body
+    };
+    let device = |f: &Fixture| {
+        render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes())
+            .unwrap_or_else(|why| panic!("device: {}", why.reason))
+            .body
+    };
+    let c = |f: &Fixture| {
+        writer_c::c::write(f.ctx, f.walk, &f.unit)
+            .unwrap_or_else(|why| panic!("c: {}", why.reason))
+            .source
+    };
+    assert_eq!(host(&keeping), host(&plain));
+    assert_eq!(device(&keeping), device(&plain));
+    assert_eq!(c(&keeping), c(&plain));
+    assert!(
+        !host(&keeping).contains("aether::math::"),
+        "{}",
+        host(&keeping)
+    );
+}
+
+/// Oracle: Rust's `i32::max` and `i32::min` over the rows, the 32-bit bounds included.
+#[test]
+fn an_integer_maximum_of_a_minimum_computes_the_larger_of_the_smaller_in_the_host_and_c_texts() {
+    let values: [[i32; 3]; 5] = [
+        [1, 2, 0],
+        [-5, 3, -7],
+        [i32::MIN, 0, i32::MIN + 1],
+        [i32::MAX, i32::MAX - 1, -1],
+        [4, 4, 4],
+    ];
+    let texts: Vec<[String; 3]> = values
+        .iter()
+        .map(|r| {
+            r.map(|x| {
+                if x == i32::MIN {
+                    "-2147483647 - 1".into()
+                } else {
+                    x.to_string()
+                }
+            })
+        })
+        .collect();
+    let rows: Vec<Vec<&str>> = texts
+        .iter()
+        .map(|r| r.iter().map(String::as_str).collect())
+        .collect();
+    let rows: Vec<&[&str]> = rows.iter().map(Vec::as_slice).collect();
+    let want: Vec<String> = values
+        .iter()
+        .map(|r| r[0].min(r[1]).max(r[2]).to_string())
+        .collect();
+    let f = nested_extrema("int32", "maximum", "minimum");
+    let inputs = ["int32"; 3];
+    assert_eq!(
+        host_values("extrema_int32", &f, "int32", &inputs, &rows),
+        want
+    );
+    assert_eq!(c_values("extrema_int32", &f, "int32", &inputs, &rows), want);
 }
 
 /// `y = table[k]` under the edge rule `edge`, over a one-axis table of reals and an index plane `k` of dtype `index`.

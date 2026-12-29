@@ -634,10 +634,12 @@ fn arithmetic_op(
             Ok(format!("({l} {sym} {r})"))
         })(),
         OpKind::Mul | OpKind::Div => product_or_quotient(op, hoist),
-        OpKind::Min | OpKind::Max | OpKind::Pow => (|| {
+        OpKind::Min | OpKind::Max | OpKind::Maximum | OpKind::Minimum | OpKind::Pow => (|| {
             let f = match kind {
                 OpKind::Min => "cwiseMin",
                 OpKind::Max => "cwiseMax",
+                OpKind::Maximum => "cwiseMaximum",
+                OpKind::Minimum => "cwiseMinimum",
                 _ => "cwisePow",
             };
             let l = if ranks[0] > 0 {

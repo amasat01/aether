@@ -233,6 +233,16 @@ inline Real fmax(const Real& a, const Real& b)
     return Real(trace::makeOp("max", { a.node(), b.node() }));
 }
 
+inline Real maximum(const Real& a, const Real& b)
+{
+    return Real(trace::makeOp("maximum", { a.node(), b.node() }));
+}
+
+inline Real minimum(const Real& a, const Real& b)
+{
+    return Real(trace::makeOp("minimum", { a.node(), b.node() }));
+}
+
 inline Real atan2(const Real& a, const Real& b)
 {
     return Real(trace::makeOp("atan2", { a.node(), b.node() }));

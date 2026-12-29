@@ -339,6 +339,8 @@ pub static VOCABULARY: &[Row] = &[
     call(OpKind::Pow, 2, "pow"),
     call(OpKind::Min, 2, "fmin"),
     call(OpKind::Max, 2, "fmax"),
+    call(OpKind::Maximum, 2, "maximum"),
+    call(OpKind::Minimum, 2, "minimum"),
     call(OpKind::Atan2, 2, "atan2"),
     call(OpKind::Hypot, 2, "hypot"),
     call(OpKind::Copysign, 2, "copysign"),

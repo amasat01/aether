@@ -59,6 +59,10 @@ op_kinds! {
     Remainder = "remainder",
     /// Positive difference of two values, or zero.
     Fdim = "fdim",
+    /// The larger of two values, or not a number when either is.
+    Maximum = "maximum",
+    /// The smaller of two values, or not a number when either is.
+    Minimum = "minimum",
     /// Negation.
     Neg = "neg",
     /// Absolute value.
