@@ -23,6 +23,7 @@
 
 #include <cmath>
 #include <limits>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -62,6 +63,48 @@ TEST_F(MathDispatchTest, FmaxFminMinMatchKnownAnswers)
     EXPECT_DOUBLE_EQ(aether::math::min(3.0, 7.0), 3.0);
     EXPECT_DOUBLE_EQ(aether::math::min(-1.0, -5.0), -5.0);
     EXPECT_FLOAT_EQ(aether::math::fmax(3.0f, 7.0f), 7.0f);
+}
+
+/// The special pairs of a two-value row: finite values of both signs, both zeros, both infinities and NaN, each against
+/// each.
+template<class T>
+std::vector<T> specialValues()
+{
+    const T inf = std::numeric_limits<T>::infinity();
+    return { T(-3.5), T(-1), T(-0.0), T(0), T(1), T(2.25), -inf, inf, std::numeric_limits<T>::quiet_NaN() };
+}
+
+/// Oracle: `std::fmax` / `std::fmin`. `maximum` / `minimum` keep a missing value (NaN when either operand is NaN) and
+/// otherwise equal `std::fmax` / `std::fmin`, up to the sign of a zero (`==` treats `+0` and `-0` alike).
+template<class T>
+void checkKeepsTheMissingValue()
+{
+    for (const T a : specialValues<T>()) {
+        for (const T b : specialValues<T>()) {
+            const T larger = aether::math::maximum(a, b);
+            const T smaller = aether::math::minimum(a, b);
+            if (std::isnan(a) || std::isnan(b)) {
+                EXPECT_TRUE(std::isnan(larger)) << a << " " << b;
+                EXPECT_TRUE(std::isnan(smaller)) << a << " " << b;
+            } else {
+                EXPECT_EQ(larger, std::fmax(a, b)) << a << " " << b;
+                EXPECT_EQ(smaller, std::fmin(a, b)) << a << " " << b;
+            }
+        }
+    }
+}
+
+TEST_F(MathDispatchTest, MaximumAndMinimumKeepAMissingValueAndOtherwiseAreFmaxAndFmin)
+{
+    checkKeepsTheMissingValue<double>();
+    checkKeepsTheMissingValue<float>();
+}
+
+TEST_F(MathDispatchTest, MaximumAndMinimumNestedTakeTheirOperandsByValue)
+{
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_EQ(aether::math::maximum(aether::math::minimum(5.0, 2.0) + 1.0, 4.0), 4.0);
+    EXPECT_TRUE(std::isnan(aether::math::maximum(aether::math::minimum(nan, 2.0), 4.0)));
 }
 
 TEST_F(MathDispatchTest, FmaxFminMinAreExactOnIntegers)

@@ -54,6 +54,29 @@ TEST_F(ExprElementwiseTest, CwiseMaxBroadcastsScalarBoundComponentwise)
     EXPECT_DOUBLE_EQ(out(2), 5.0);
 }
 
+TEST_F(ExprElementwiseTest, CwiseMaximumAndMinimumKeepAMissingValueComponentwise)
+{
+    // Oracle: the scalar `aether::math::maximum` / `minimum` per component, against an expression and a scalar bound.
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    Vec3d a{ -2.0, nan, 5.0 };
+    Vec3d b{ 1.0, 0.5, nan };
+    Vec3d larger = aether::cwiseMaximum(a, b);
+    Vec3d smaller = aether::cwiseMinimum(a, b);
+    Vec3d bounded = aether::cwiseMaximum(a, 1.0);
+    for (std::size_t k = 0; k < 3; ++k) {
+        const double big = aether::math::maximum(a(k), b(k));
+        const double small = aether::math::minimum(a(k), b(k));
+        EXPECT_TRUE(larger(k) == big || (std::isnan(larger(k)) && std::isnan(big))) << k;
+        EXPECT_TRUE(smaller(k) == small || (std::isnan(smaller(k)) && std::isnan(small))) << k;
+    }
+    EXPECT_DOUBLE_EQ(larger(0), 1.0);
+    EXPECT_TRUE(std::isnan(larger(1)) && std::isnan(larger(2)));
+    EXPECT_DOUBLE_EQ(smaller(0), -2.0);
+    EXPECT_DOUBLE_EQ(bounded(0), 1.0);
+    EXPECT_TRUE(std::isnan(bounded(1)));
+    EXPECT_DOUBLE_EQ(bounded(2), 5.0);
+}
+
 TEST_F(ExprElementwiseTest, CwiseAbsComponentwise)
 {
     Vec3d a{ -3.5, 0.0, 4.25 };

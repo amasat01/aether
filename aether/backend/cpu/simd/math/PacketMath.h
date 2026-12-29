@@ -42,7 +42,7 @@
  * | sinh, cosh, tanh | 0.57, 0.52, 0.54 | |
  * | asinh, acosh, atanh | 0.50 | |
  * | cbrt, rsqrt, hypot | 0.50, 0.50, 0.75 | hypot: 0.75 for subnormal results |
- * | floor, ceil, trunc, round, rint, fabs, copysign, fmax, fmin, fdim, sqrt | exact / correctly rounded | |
+ * | floor, ceil, trunc, round, rint, fabs, copysign, fmax, fmin, maximum, minimum, fdim, sqrt | exact / correctly rounded | |
  *
  * Against glibc the distance is at most 1 ULP wherever glibc is itself
  * within 1 ULP of the exact result (log10, sinh, tanh, acosh, atanh: 2;
@@ -128,6 +128,8 @@ AETHER_PM_PACKET_UNARY(packetAbs, abs)
 AETHER_PM_PACKET_BINARY(packetCopysign, copysign)
 AETHER_PM_PACKET_BINARY(packetFmax, vfmax)
 AETHER_PM_PACKET_BINARY(packetFmin, vfmin)
+AETHER_PM_PACKET_BINARY(packetMaximum, vmaximum)
+AETHER_PM_PACKET_BINARY(packetMinimum, vminimum)
 AETHER_PM_PACKET_BINARY(packetFdim, vfdim)
 AETHER_PM_PACKET_UNARY(packetSqrt, sqrt)
 AETHER_PM_PACKET_UNARY(packetRsqrt, vrsqrt)

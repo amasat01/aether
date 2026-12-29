@@ -261,6 +261,9 @@ const std::vector<BinaryCase>& binaryCases()
         padPairs(gx, gy);
         c.push_back({ kFmax, "fmax", [](double a, double b) { return std::fmax(a, b); }, 0, gx, gy });
         c.push_back({ kFmin, "fmin", [](double a, double b) { return std::fmin(a, b); }, 0, gx, gy });
+        // the scalar select is the oracle: a packet makes the same choice per element, the sign of a zero included
+        c.push_back({ kMaximum, "maximum", [](double a, double b) { return aether::math::maximum(a, b); }, 0, gx, gy });
+        c.push_back({ kMinimum, "minimum", [](double a, double b) { return aether::math::minimum(a, b); }, 0, gx, gy });
         c.push_back({ kFdim, "fdim", [](double a, double b) { return std::fdim(a, b); }, 0, gx, gy });
         c.push_back({ kCopysign, "copysign", [](double a, double b) { return std::copysign(a, b); }, 0, gx, gy });
         return c;

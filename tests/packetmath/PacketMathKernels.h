@@ -54,7 +54,7 @@ enum Unary : int {
     kNumUnary
 };
 
-enum Binary : int { kPow, kAtan2, kHypot, kFmax, kFmin, kFdim, kCopysign, kNumBinary };
+enum Binary : int { kPow, kAtan2, kHypot, kFmax, kFmin, kMaximum, kMinimum, kFdim, kCopysign, kNumBinary };
 
 struct Kernels {
     std::size_t width;

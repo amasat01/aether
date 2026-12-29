@@ -5,10 +5,12 @@
 
 /**
  * @file PacketMisc.h
- * @brief Vectorised `fabs`, `copysign`, `fmax`, `fmin`, `fdim`, `sqrt`,
+ * @brief Vectorised `fabs`, `copysign`, `fmax`, `fmin`, `maximum`, `minimum`, `fdim`, `sqrt`,
  *        `rsqrt`, `cbrt`, `hypot` for `aether::simd::Packet<double, W>`.
  *
- * fmax/fmin follow C: a NaN operand is ignored when the other is a number.
+ * fmax/fmin follow C: a NaN operand is ignored when the other is a number;
+ * maximum/minimum keep it, element by element as `aether::math::maximum`/
+ * `minimum` do (either zero for `+0` against `-0`).
  * cbrt: x = m 2^(3q + r), m in [1,2); a quadratic seed for cbrt(m 2^r)
  * (Chebyshev fit on [1,2], 8e-4 relative, times 2^(r/3)), two Halley steps
  * and a final Newton correction with the residual y^3 - t carried in
@@ -39,6 +41,21 @@ AETHER_PM_INLINE D vfmin(D a, D b)
     D r = select(lt(b, a), b, a);
     r = select(isnan(a), b, r);
     return select(isnan(b), a, r);
+}
+
+/// The larger of `a` and `b` per element, NaN where either is NaN: `b` where `a < b` or `b` is NaN, else `a`, the
+/// select `aether::math::maximum` makes per scalar.
+template<class D>
+AETHER_PM_INLINE D vmaximum(D a, D b)
+{
+    return select(lt(a, b) | isnan(b), b, a);
+}
+
+/// The smaller of `a` and `b` per element, NaN where either is NaN. @see vmaximum.
+template<class D>
+AETHER_PM_INLINE D vminimum(D a, D b)
+{
+    return select(gt(a, b) | isnan(b), b, a);
 }
 
 template<class D>

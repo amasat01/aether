@@ -22,7 +22,7 @@
  * `Expression` member functions (unlike `cwiseMul`/`transpose`/...,
  * `aether/expr/nodes/Product.h`'s convention).
  *
- * Dispatches through `aether::math::{fmin,fmax,abs,sign}` per component.
+ * Dispatches through `aether::math::{fmin,fmax,maximum,minimum,abs,sign}` per component.
  *
  * Also carries, further down this file:
  *  - rank>=1 unary transcendentals — `sqrt`, `rsqrt`, `exp`, `log`, `sin`,
@@ -773,6 +773,77 @@ template<aether_expression L, aether_expression R>
 AETHER_DEVICEHOST() constexpr detail::CWiseMaxExpr<L, R> cwiseMax(const L& l, const R& r)
 {
     return detail::CWiseMaxExpr<L, R>(l, r);
+}
+
+namespace detail {
+
+/** @brief How a `CWiseExtremum` keeps its right operand `R`: an expression as every node keeps one, a scalar bound by
+ *         value as `T`. */
+template<class R, class T, bool = aether_expression<R>>
+struct ExtremumOperand {
+    using type = T;
+};
+
+template<class R, class T>
+struct ExtremumOperand<R, T, true> {
+    using type = std::conditional_t<R::isLeaf, const R&, const R>;
+};
+
+/** @brief `maximum(l, r)` (`Larger`) or `minimum(l, r)`, component-wise through `math::maximum` / `math::minimum`: NaN
+ *         where either operand is NaN. `R` is an expression of `L`'s shape, or a scalar bound broadcast across every
+ *         component. */
+template<bool Larger, aether_expression L, class R>
+class CWiseExtremum : public Expression<CWiseExtremum<Larger, L, R>, typename L::element_type> {
+    static constexpr bool boundIsScalar = !aether_expression<R>;
+
+public:
+    using element_type = typename L::element_type;
+    using working_type = working_type_t<element_type>;
+    using element_extents = typename L::element_extents;
+    static constexpr bool isLeaf = false;
+
+    typename std::conditional_t<L::isLeaf, const L&, const L> l_;
+    typename ExtremumOperand<R, element_type>::type r_;
+
+    AETHER_DEVICEHOST() constexpr CWiseExtremum(const L& l, const R& r)
+        : l_{ l }
+        , r_{ r }
+    {
+        if constexpr (!boundIsScalar) {
+            static_assert(std::is_same_v<typename L::element_extents, typename R::element_extents>,
+                "CWiseExtremum: operand element_extents must match");
+        }
+    }
+
+    template<std::size_t... Is>
+    AETHER_DEVICEHOST() constexpr working_type eval(const SampleIndex& i) const
+    {
+        const working_type a = evalW<Is...>(l_, i);
+        working_type b;
+        if constexpr (boundIsScalar) {
+            b = toWorkingValue(r_);
+        } else {
+            b = evalW<Is...>(r_, i);
+        }
+        return Larger ? math::maximum(a, b) : math::minimum(a, b);
+    }
+};
+
+} // namespace detail
+
+/** @brief `maximum(l, r)`, component-wise, NaN where either is NaN; `r` an expression of `l`'s shape or a scalar bound
+ *         broadcast across every component. Either zero for `+0` against `-0`. */
+template<aether_expression L, class R>
+AETHER_DEVICEHOST() constexpr detail::CWiseExtremum<true, L, R> cwiseMaximum(const L& l, const R& r)
+{
+    return detail::CWiseExtremum<true, L, R>(l, r);
+}
+
+/** @brief `minimum(l, r)`, component-wise, NaN where either is NaN. @see cwiseMaximum. */
+template<aether_expression L, class R>
+AETHER_DEVICEHOST() constexpr detail::CWiseExtremum<false, L, R> cwiseMinimum(const L& l, const R& r)
+{
+    return detail::CWiseExtremum<false, L, R>(l, r);
 }
 
 // =============================================================================
