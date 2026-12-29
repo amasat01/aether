@@ -8570,10 +8570,12 @@ fn stack_usage(test: &str, text: &str, level: &str) -> Vec<(String, u64)> {
             let mut parts = line.split('\t');
             let name = parts.next()?.to_string();
             let bytes = parts.next()?.parse().ok()?;
-            assert_eq!(
-                parts.next(),
-                Some("static"),
-                "{name} has a stack the compiler cannot state"
+            // clang states `static`; gcc states a frame it realigns for an `alignas` local as `dynamic,bounded`, whose figure is the
+            // upper bound of that frame. A plain `dynamic` frame (alloca, a variable-length array) has no bound and is refused.
+            let kind = parts.next();
+            assert!(
+                matches!(kind, Some("static" | "dynamic,bounded")),
+                "{name} has a stack the compiler cannot bound: {kind:?}"
             );
             Some((name, bytes))
         })
