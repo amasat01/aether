@@ -334,25 +334,34 @@ fn local(slot: &Slot, bytes: i64, indent: &str) -> Vec<String> {
 
 /// The lines of one host function with its slots laid out; the bytes its layout takes.
 ///
-/// The rule: when every row of the function (its values, its arrays, its factor structs and their work) together take at most
-/// `STAY_SUM_MAX` bytes, the function keeps them all as locals and needs no scratch. Otherwise a row of at most the wing's
-/// `stack_value_bytes` stays a local while the rows that stay take at most `STAY_SUM_MAX`, and every other row takes a slot at
-/// the next offset of the function's scratch. The sum is the bytes the writer models for the rows; the compiler checks each
-/// row's size against it. It is a count of the rows, not a bound on the function's frame, which the compiler's own temporaries
-/// and spills also fill.
+/// The rule: a row that is a value (an object, not an array) of at most the wing's `stack_value_bytes` is always a local of the
+/// function: the compiler keeps such a value in registers and splits it, which forcing it through memory would stop, and a
+/// function with very many of them would then take the compiler's instruction selection a time that grows with the square of its
+/// size. Only the arrays are subject to the budget: when the arrays of the function together take at most `STAY_SUM_MAX` bytes
+/// they are locals too, and otherwise each takes a slot at the next offset of the function's scratch, as does an object wider
+/// than the wing keeps. A function whose rows of every kind together take at most `STAY_SUM_MAX` keeps them all as locals and
+/// needs no scratch. The sums are the bytes the writer models for the rows; the compiler checks each row's size against it. They
+/// count the rows, not the function's frame, which the compiler's own temporaries and spills also fill.
 fn lay_out_function(function: &[&str], model: &Model) -> Result<(Vec<String>, i64), Refusal> {
     let sizes = Sizes::of(function, model);
     let mut rows = vec![];
+    let (mut every_row, mut arrays) = (0i64, 0i64);
     for line in function {
         if let Some(slot) = Slot::of_line(line) {
-            rows.push(modelled(&slot, &sizes, model)?);
+            let bytes = modelled(&slot, &sizes, model)?;
+            every_row += bytes;
+            if slot.array {
+                arrays += bytes;
+            }
+            rows.push(bytes);
         }
     }
-    let all_fit = rows.iter().sum::<i64>() <= STAY_SUM_MAX;
+    let all_fit = every_row <= STAY_SUM_MAX;
+    let arrays_fit = arrays <= STAY_SUM_MAX;
+    let value_bytes = <crate::Host as aether_writers::unit::wing::Wing>::FACTS.stack_value_bytes;
     let mut rows = rows.into_iter();
     let mut out = vec![];
     let mut cursor = 0i64;
-    let mut kept = 0i64;
     let mut opened = false;
     for line in function {
         if !opened && line.trim() == "{" {
@@ -366,18 +375,14 @@ fn lay_out_function(function: &[&str], model: &Model) -> Result<(Vec<String>, i6
             continue;
         };
         let modelled = rows.next().unwrap_or(0);
-        if all_fit {
+        let stays = if slot.array {
+            arrays_fit
+        } else {
+            all_fit || modelled <= value_bytes
+        };
+        if stays {
             out.extend(local(&slot, modelled, indent_of(line)));
             continue;
-        }
-        if modelled <= <crate::Host as aether_writers::unit::wing::Wing>::FACTS.stack_value_bytes
-            && kept + modelled <= STAY_SUM_MAX
-        {
-            if let Some(stays) = staying(&slot, indent_of(line)) {
-                kept += modelled;
-                out.push(stays);
-                continue;
-            }
         }
         let bytes = (modelled + ALIGN - 1) / ALIGN * ALIGN;
         out.extend(declaration(&slot, (cursor, bytes), indent_of(line)));
@@ -542,23 +547,44 @@ mod tests {
         );
     }
 
-    /// Oracle: by hand, 300 values of 256 bytes are 76,800 bytes; the stack keeps 32 KiB of them (128 values) and the other 172
-    /// take slots, so the sum the stack takes of them stays under the frame bound however many rows there are.
+    /// Oracle: by hand, 300 values of 256 bytes are 76,800 bytes and one array of 40,000 bytes: past the 32 KiB, yet every value is
+    /// a local of the function (none is written through the scratch, whatever the rows total) and only the array takes a slot, so
+    /// the unit states the array's 40,000 bytes (to the alignment) and nothing for the values.
     #[test]
-    fn narrow_values_past_the_sum_the_stack_keeps_take_slots() {
-        let ty = "aether::Item<std::uint8_t, 256>";
-        let slots: Vec<String> = (0..300)
-            .map(|k| item(ty, &format!("x{k}"), "load()").unwrap())
+    fn values_past_the_sum_stay_locals_and_only_arrays_take_slots() {
+        let mut slots: Vec<String> = (0..300)
+            .map(|k| object_of(&format!("x{k}"), 256, Init::From("make()".into())))
             .collect();
+        slots.push(array("std::uint8_t", "big", "40000", false));
         let (laid, total) = lay_out(&function_of(&slots), "k_host", &NEON()).unwrap();
+        assert_eq!(total, 40_000, "{laid}");
         assert_eq!(
             laid.matches("const aether::Item<std::uint8_t, 256> x")
                 .count(),
-            128
+            300,
+            "{laid}"
         );
-        assert_eq!(laid.matches("::new (hawk_abi::scratch_at").count(), 172);
-        assert_eq!(total, 172 * 256);
+        assert_eq!(laid.matches("::new (hawk_abi::scratch_at").count(), 1);
+        assert!(
+            laid.contains("scratch_at(hawk_scratch, 0)) std::uint8_t[40000]"),
+            "{laid}"
+        );
     }
+
+    /// Oracle: by hand, the arrays of a function take 8,192 bytes and its values 40,000: the rows together are past the 32 KiB, the
+    /// arrays alone are under it, so the arrays are locals as well and the function needs no scratch.
+    #[test]
+    fn arrays_that_fit_alone_are_locals_beside_values_that_do_not() {
+        let mut slots: Vec<String> = (0..150)
+            .map(|k| object_of(&format!("x{k}"), 256, Init::From("make()".into())))
+            .collect();
+        slots.push(array("Real", "mid", "1024", true));
+        let (laid, total) = lay_out(&function_of(&slots), "k_host", &NEON()).unwrap();
+        assert_eq!(total, 0, "{laid}");
+        assert!(!laid.contains("scratch_at"), "{laid}");
+        assert!(laid.contains("alignas(64) Real mid[1024] = {};"), "{laid}");
+    }
+
     /// An object slot of `bytes` modelled bytes of the item type of that many bytes, built from nothing the layout reads.
     fn object_of(name: &str, bytes: i64, init: Init) -> String {
         Slot {

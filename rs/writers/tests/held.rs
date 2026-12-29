@@ -10220,7 +10220,7 @@ const HOST_TEXTS_BEFORE_THE_FLAT_LOOPS: [(&str, u64); 19] = [
     ("where 6 x 4", 0x76fc350a3c22d8c8),
     ("least squares in a step 6 x 4", 0x4c52c41f9efcee5c),
     ("gram cholesky 5", 0xa51f1f3e71fefadc),
-    ("gram cholesky 6", 0x8d5ce840a895acb0),
+    ("gram cholesky 6", 0x22c50ba9efd40b36),
     ("gram cholesky 7", 0x979467f37a4bac22),
     ("gram cholesky 8", 0x5d73f03f5f536cb1),
     ("table stepping 5 false", 0x949f4222ab75e2d0),
