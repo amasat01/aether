@@ -782,7 +782,50 @@ void expectLuEntriesAgree(Stream& rng)
     }
 }
 
-/** @brief Every output member of `cholesky` and `choleskyInPlace` at order `N` equals the reference's, bit for bit. */
+/**
+ * @brief Whether the factor `l` with the status `info` of the symmetric part `S = (A + A^T) / 2` of `a` is within the backward
+ *        error of the column algorithm at order `N`: every entry of a complete column (before column `info`, or all when
+ *        `info` is 0) satisfies `|S - L L^T|_ij <= gamma_(2N+3) (|S| + |L| |L^T|)_ij`, and every other entry of `l` is zero.
+ *
+ * Derivation (u the unit roundoff of `T`, `gamma_m = m u / (1 - m u)`): a computed factor satisfies `L L^T = S + dS` with
+ * `|dS| <= gamma_(N+1) |L| |L^T|` (Higham, Accuracy and Stability of Numerical Algorithms, Theorem 10.3), whether or not a
+ * product is fused into its subtraction, so in either rounding of the same source; the symmetrisation rounds `S_ij` once (u);
+ * this check's own sum of at most `N` products rounds by at most `gamma_(N+1)` of the same magnitudes. The three add to at
+ * most `gamma_(2N+3)`. No number here is fitted to what a compiler gives.
+ */
+template<class T, std::size_t N>
+::testing::AssertionResult withinCholeskyBackwardError(const T* a, const T* l, std::int32_t info)
+{
+    const std::size_t complete = info == 0 ? N : static_cast<std::size_t>(info) - 1;
+    const double u = std::numeric_limits<T>::epsilon() / 2;
+    const double gamma = (2 * N + 3) * u / (1 - (2 * N + 3) * u);
+    for (std::size_t i = 0; i < N; ++i) {
+        for (std::size_t j = 0; j < N; ++j) {
+            const double got = l[i * N + j];
+            if (j > i || j >= complete) {
+                if (got != 0.0)
+                    return ::testing::AssertionFailure() << "entry (" << i << ", " << j << ") is " << got << ", not zero";
+                continue;
+            }
+            const double sij = 0.5 * a[i * N + j] + 0.5 * a[j * N + i];
+            double product = 0, magnitude = std::fabs(sij);
+            for (std::size_t k = 0; k <= j; ++k) {
+                product += static_cast<double>(l[i * N + k]) * l[j * N + k];
+                magnitude += std::fabs(static_cast<double>(l[i * N + k]) * l[j * N + k]);
+            }
+            if (!(std::fabs(sij - product) <= gamma * magnitude))
+                return ::testing::AssertionFailure() << "entry (" << i << ", " << j << "): |S - L L^T| = "
+                                                     << std::fabs(sij - product) << " past " << gamma * magnitude;
+        }
+    }
+    return ::testing::AssertionSuccess();
+}
+
+/** @brief Every output member of `cholesky` and `choleskyInPlace` at order `N` equals the reference's, bit for bit, where the
+ *         reference is compiled as the library is. Under contraction the two forms are two inlined copies of the column
+ *         algorithm that a compiler may fuse differently, so each factor is held to the algorithm's backward error instead
+ *         (`withinCholeskyBackwardError`); the status is exact in every build, and `cholesky` of its own storage, which runs
+ *         `choleskyInPlace` itself, gives its bits. */
 template<class T, std::size_t N>
 void expectCholeskyEntriesAgree(Stream& rng)
 {
@@ -794,7 +837,14 @@ void expectCholeskyEntriesAgree(Stream& rng)
         al::Cholesky<T, N> placed;
         std::memcpy(placed.l, a.data(), sizeof placed.l);
         al::choleskyInPlace<N>(placed);
-        EXPECT_EQ(std::memcmp(placed.l, made.l, sizeof want), 0) << "choleskyInPlace, " << label << ", N = " << N;
+        if (kReferenceSameArithmetic) {
+            EXPECT_EQ(std::memcmp(placed.l, made.l, sizeof want), 0) << "choleskyInPlace, " << label << ", N = " << N;
+        } else {
+            EXPECT_TRUE((withinCholeskyBackwardError<T, N>(a.data(), placed.l, placed.ints[0])))
+                << "choleskyInPlace, " << label << ", N = " << N;
+            EXPECT_TRUE((withinCholeskyBackwardError<T, N>(a.data(), made.l, made.ints[0])))
+                << "cholesky, " << label << ", N = " << N;
+        }
         EXPECT_EQ(placed.ints[0], made.ints[0]) << "choleskyInPlace info, " << label << ", N = " << N;
         al::Cholesky<T, N> aliased;
         std::memcpy(aliased.l, a.data(), sizeof aliased.l);
@@ -841,7 +891,7 @@ TEST(LinalgLu, InPlaceAndCopyingEntriesGiveTheReferenceBitsAtEveryOrder)
     atEveryOrder<double, LuAgrees>(rng);
 }
 
-TEST(LinalgCholesky, InPlaceAndCopyingEntriesGiveTheReferenceBitsAtEveryOrder)
+TEST(LinalgCholesky, InPlaceAndCopyingEntriesGiveTheReferenceBitsOrItsBackwardErrorAtEveryOrder)
 {
     Stream rng(72);
     atEveryOrder<float, CholeskyAgrees>(rng);
