@@ -236,19 +236,14 @@ impl Frame<'_> {
         };
         let line = spell::declare(&name.text, dtype, shape, value, held, mode)?;
         let cty = spell::declared_type(dtype, shape, held, mode)?;
-        if self.place_wide(&name, &cty, Some(value)) {
+        if self.place_wide(&name, &cty, Some(value), false) {
             return Ok(());
         }
         // a value of the IR type wider than the wing keeps on the stack is built in a slot the IR type sizes; the compiler holds the
         // value's own type to it
         let limit = self.wing().facts.stack_value_bytes;
         let bytes = shape.iter().product::<usize>() * spell::group::element_bytes(dtype);
-        if limit > 0
-            && !shape.is_empty()
-            && !held
-            && mode == spell::Mode::Plain
-            && bytes as i64 > limit
-        {
+        if limit > 0 && !shape.is_empty() && mode == spell::Mode::Plain && bytes as i64 > limit {
             self.place_modelled(name, value, bytes, (&cty, true));
             return Ok(());
         }
@@ -264,7 +259,7 @@ impl Frame<'_> {
     /// Declares a local of the given C++ type (unset when `value` is none) and records it: a constant when it is set, a
     /// variable a later line fills when it is not.
     pub(crate) fn declare_as(&mut self, name: Name, cty: String, value: Option<&str>) {
-        if self.place_wide(&name, &cty, value) {
+        if self.place_wide(&name, &cty, value, false) {
             return;
         }
         let line = match value {
@@ -306,7 +301,9 @@ impl Frame<'_> {
         (cty, constant): (&str, bool),
     ) {
         let value = match &slot.init {
-            crate::spell::slot::Init::From(value) => Some(value.clone()),
+            crate::spell::slot::Init::From(value) | crate::spell::slot::Init::Var(value) => {
+                Some(value.clone())
+            }
             _ => None,
         };
         self.record(name, cty.to_string(), value, slot.line(), constant);
@@ -345,19 +342,25 @@ impl Frame<'_> {
         bytes: usize,
         decl: (&str, bool),
     ) {
+        // the object is the matrix item the IR sizes, whatever lazy type the text has: an expression is evaluated into its item
+        let built = if is_made_item(value) {
+            value.to_string()
+        } else {
+            format!("hawk_abi::bounded<0>({value})")
+        };
         let slot = Slot {
             array: false,
-            ty: format!("std::remove_cvref_t<decltype({value})>"),
+            ty: format!("std::remove_cvref_t<decltype({built})>"),
             name: name.text.clone(),
             count: bytes.to_string(),
-            init: Init::From(value.to_string()),
+            init: Init::From(built),
         };
         self.declare_slot_as(name, &slot, decl);
     }
 
     /// Declares the value as a slot when the wing keeps wide values off the stack and the value is a matrix item wider than that;
     /// whether it did.
-    fn place_wide(&mut self, name: &Name, cty: &str, value: Option<&str>) -> bool {
+    fn place_wide(&mut self, name: &Name, cty: &str, value: Option<&str>, variable: bool) -> bool {
         let limit = self.wing().facts.stack_value_bytes;
         if limit <= 0 || cty.contains('&') {
             return false;
@@ -370,7 +373,13 @@ impl Frame<'_> {
             ty: cty.to_string(),
             name: name.text.clone(),
             count: bytes.to_string(),
-            init: value.map_or(Init::None, |v| Init::From(v.to_string())),
+            init: value.map_or(Init::None, |v| {
+                if variable {
+                    Init::Var(v.to_string())
+                } else {
+                    Init::From(v.to_string())
+                }
+            }),
         };
         self.declare_slot_as(name.clone(), &slot, (cty, value.is_some()));
         true
@@ -379,7 +388,7 @@ impl Frame<'_> {
     /// Declares a variable (not a constant) of the given C++ type, set from `value` when there is
     /// one.
     pub(crate) fn declare_var(&mut self, name: Name, cty: String, value: Option<&str>) {
-        if self.place_wide(&name, &cty, value) {
+        if self.place_wide(&name, &cty, value, true) {
             return;
         }
         let line = match value {
@@ -395,6 +404,17 @@ impl Frame<'_> {
         self.buf.marks.push((mark, at));
     }
 
+    /// Whether the single line `line` declares a constant of inferred type from the expression `value`: its object may be a lazy
+    /// expression, whatever form the expression has (a copy of another local, a node of the graph, an operator over locals, a
+    /// call's result) but an item itself.
+    fn is_inferred_constant(cty: &str, line: &str, value: &str) -> bool {
+        cty == "auto"
+            && line.starts_with("const auto ")
+            && !line.contains('\n')
+            && !is_made_item(value)
+            && line.ends_with(&format!("= {value};"))
+    }
+
     /// Writes the declaration line and notes it in the buffer's table.
     fn record(
         &mut self,
@@ -407,6 +427,21 @@ impl Frame<'_> {
         let limit = self.wing().facts.stack_value_bytes;
         // a value that stays on the stack is checked against the wing's bound by the compiler: a wide one the writer did not place
         // is a compile error naming it
+        // a local of inferred type built over earlier ones is a lazy expression that holds them by value: its object grows with
+        // every term, whatever the matrix's own bytes, so the library's helper keeps the expression while it is within the bound
+        // and evaluates it into the matrix item once it is past it
+        let line = match &value {
+            Some(v) if limit > 0 && Self::is_inferred_constant(&cty, &line, v) => {
+                let wrapped = line.replacen(
+                    &format!("= {v};"),
+                    &format!("= hawk_abi::bounded<{limit}>({v});"),
+                    1,
+                );
+                debug_assert_ne!(wrapped, line);
+                wrapped
+            }
+            _ => line,
+        };
         let line = if limit > 0 && owns_stack(&cty, &line) {
             format!(
                 "{line} static_assert(sizeof({0}) <= {limit}, \"host stack: {0} is wide\");",
@@ -431,6 +466,17 @@ impl Frame<'_> {
         }
         self.buf.decls.push(decl);
     }
+}
+
+/// Whether the text `value` reads an item or makes one in place (a read's `.get()`, a plane's element, a brace list or a constant): it is an item, never
+/// a lazy expression, and a call over it would keep a temporary past its line.
+fn is_made_item(value: &str) -> bool {
+    value.contains(".get()")
+        || value.contains(".eval()")
+        || (value.ends_with(']') && !value.contains('('))
+        || ["aether::Item<", "aether::constant<", "view_item<"]
+            .iter()
+            .any(|made| value.contains(made))
 }
 
 /// Whether the declaration `line` of type `cty` holds a value of a type the writer cannot size by its spelling (`auto`) or a

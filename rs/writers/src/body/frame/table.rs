@@ -533,6 +533,10 @@ impl Positions {
         self.scope.opp.truncate(keep);
         self.scope.fanout.truncate(keep);
         self.scope.users.truncate(keep);
+        // a surviving slot of an outer scope was read by the slots just dropped; it keeps no reader that no longer exists
+        for readers in &mut self.scope.users {
+            readers.retain(|&(user, _)| user < base);
+        }
         self.scope.spans.truncate(keep);
         for dropped in self.pos.iter().skip(base).filter(|p| p.read.get()) {
             self.retired.merge(&dropped.needs)
@@ -596,6 +600,17 @@ mod tests {
         assert_eq!((t.count(), t.node(3).h, t.opp(3).clone()), (4, 8, vec![2]));
         t.truncate(2);
         assert_eq!((t.count(), t.nodes().count(), t.node(1).h), (2, 2, 2));
+    }
+
+    #[test]
+    fn an_inner_loop_closing_leaves_no_reader_of_an_outer_slot_that_it_dropped() {
+        let mut t = two_rows();
+        t.push_slot(node(7));
+        t.push_slot(node(8));
+        t.set_opp(3, vec![2]);
+        assert_eq!(t.users(2), &vec![(3, 0)]);
+        t.truncate(3);
+        assert_eq!(t.users(2), &Vec::<(usize, usize)>::new());
     }
 
     #[test]

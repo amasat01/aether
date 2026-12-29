@@ -306,7 +306,8 @@ fn a_matrix_of_at_most_the_fold_threshold_keeps_its_forms() {
         assert_eq!(lines_with(&text, "mut_E[i] = (").len(), 1, "{text}");
         // the comparison is held in a local of its own, as every operand that is not a name, and the select reads it
         assert_eq!(
-            lines_with(&text, " = aether::cwiseLt(mtx_A_i, mtx_B_i);").len(),
+            lines_with(&text, "aether::cwiseLt(mtx_A_i, mtx_B_i))").len()
+                + lines_with(&text, " = aether::cwiseLt(mtx_A_i, mtx_B_i);").len(),
             1,
             "{text}"
         );
@@ -1438,6 +1439,11 @@ fn a_held_vector_of_parts_read_by_a_placed_product_is_written_and_read_in_its_sl
 /// `r = v; for j in range(n): r[j] = 2 v[j]`, the carry `r` held in `hd0` and each next value, a write of one element, in
 /// `hd1`, as the held plan places them.
 fn doubled_by_element(n: i64) -> Fixture {
+    doubled_by_element_held(n, true)
+}
+
+/// `doubled_by_element`, the carry and its next value held by the plan when `planned`, else the loop's own variable.
+fn doubled_by_element_held(n: i64, planned: bool) -> Fixture {
     let (c, line) = (kinds(), [n]);
     let fields = "(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', 'v'), ('quantity', None), ('wire_index', 0), ('sorted', False))";
     let v = shaped(c, "Leaf", "f64", &line, &[], fields);
@@ -1463,13 +1469,12 @@ fn doubled_by_element(n: i64) -> Fixture {
         &[typed(c, "component_at", &[v, index], ""), two],
         "",
     );
-    let next = held(
-        c,
-        typed(c, "set_component_at", &[carry, index, entry], ""),
-        "hd1",
-        &line,
-    );
-    let init = held(c, v, "hd0", &line);
+    let set = typed(c, "set_component_at", &[carry, index, entry], "");
+    let (next, init) = if planned {
+        (held(c, set, "hd1", &line), held(c, v, "hd0", &line))
+    } else {
+        (set, v)
+    };
     let mut lp = u32::MAX;
     // SAFETY: every array holds live handles of the context and is as long as its count; `lp` receives the loop.
     let status = unsafe {
@@ -1499,9 +1504,12 @@ fn doubled_by_element(n: i64) -> Fixture {
     let slots = vec![
         wide(Role::PlaneIn, "v", 0, &line),
         wide(Role::Mutable, "X", 1, &line),
-        held_slot("hd0", 2, n),
-        held_slot("hd1", 3, n),
     ];
+    let slots = if planned {
+        [slots, vec![held_slot("hd0", 2, n), held_slot("hd1", 3, n)]].concat()
+    } else {
+        slots
+    };
     let mut f = fixture(c, vec![assign(c, "X", value, &line)], "Float64", slots);
     // a store at a run-time index is costed for either width of the scalar
     f.unit.machine.select_weight.float32 = Some(1.5);
@@ -1907,7 +1915,11 @@ fn a_window_value_read_whole_by_the_host_per_sample_form_is_an_item_of_the_host_
     let [host, device] =
         texts(&windowed_sum(64)).map(|text| text.unwrap_or_else(|why| panic!("{}", why.reason)));
     assert_eq!(
-        lines_with(&host, "hawk_type_hawk_it0(vin_a_i.cwiseMul(vin_b_i));").len(),
+        lines_with(
+            &host,
+            "const aether::Item<Real, 64> hawk_it0 = vin_a_i.cwiseMul(vin_b_i);"
+        )
+        .len(),
         1,
         "{host}"
     );
@@ -2708,6 +2720,135 @@ fn a_nested_loop_with_an_early_exit_runs_whether_or_not_its_outer_carry_is_held(
         nested_early_exit_run(true, &e, &matrix),
         nested_early_exit_wanted(true, &e, &matrix)
     );
+}
+
+/// Two loops of 2 trips, the inner reading a value of the outer body (and, when `by_index`, the outer index), then the outer
+/// step reading that value again: a value of `shape` `v` is carried and `X` is its final value. The inner body holds more
+/// values than the outer scope keeps, so a reader the inner scope leaves behind would name a position past the outer scope.
+fn inner_loop_reads_outer(shape: &[i64], by_index: bool) -> Fixture {
+    let c = kinds();
+    let fields = "(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', 'v'), ('quantity', None), ('wire_index', 0), ('sorted', False))";
+    let v = shaped(c, "Leaf", "f64", shape, &[], fields);
+    let konst = |literal: f64| {
+        make(
+            c,
+            "Const",
+            "f64",
+            &[],
+            &format!("(('literal', {literal:?}),)"),
+        )
+    };
+    let (half, quarter, tenth) = (konst(0.5), konst(0.25), konst(0.1));
+    let outer_index = make(
+        c,
+        "LoopIndex",
+        "i32",
+        &[],
+        "(('depth', 0), ('name', 'j0'), ('bounds', None))",
+    );
+    let outer_carry = shaped(
+        c,
+        "LoopCarry",
+        "f64",
+        shape,
+        &[],
+        "(('depth', 0), ('slot', 0), ('name', 'acc'))",
+    );
+    // a value of the outer body that the inner body reads and the outer step reads again after the inner loop closed
+    let shared = typed(c, "mul", &[outer_carry, quarter], "");
+    let inner = one_carry_loop(
+        c,
+        (1, 2, "w", shape),
+        outer_carry,
+        |w| {
+            let mut term = shared;
+            if by_index {
+                let at = typed(c, "mul", &[outer_index, tenth], "");
+                term = typed(c, "add", &[term, at], "");
+            }
+            let kept = typed(c, "add", &[term, typed(c, "mul", &[w, half], "")], "");
+            typed(c, "add", &[kept, typed(c, "mul", &[w, tenth], "")], "")
+        },
+        |_| None,
+    );
+    let next = typed(
+        c,
+        "add",
+        &[typed(c, "add", &[outer_carry, inner], ""), shared],
+        "",
+    );
+    let mut lp = u32::MAX;
+    // SAFETY: every array holds live handles of the context and is as long as its count; `lp` receives the loop.
+    let status = unsafe {
+        rx_new_loop(
+            c.raw(),
+            outer_index,
+            &outer_carry,
+            1,
+            &v,
+            &next,
+            0,
+            2,
+            1,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            &mut lp,
+        )
+    };
+    assert_eq!(status, 0, "{}", safe::last_error(c));
+    let value = shaped(c, "LoopValue", "f64", shape, &[lp], "(('literal', 0),)");
+    fixture(
+        c,
+        vec![assign(c, "X", value, shape)],
+        "Float64",
+        vec![
+            wide(Role::PlaneIn, "v", 0, shape),
+            wide(Role::Mutable, "X", 1, shape),
+        ],
+    )
+}
+
+/// The host's `X` of `inner_loop_reads_outer` for `v`.
+fn inner_loop_reads_outer_run(shape: &[i64], by_index: bool, v: &[f64]) -> Vec<f64> {
+    let planes = [("v", false, v.to_vec()), ("X", false, vec![0.0; v.len()])];
+    let got = run(
+        &format!("inner_loop_reads_outer_{by_index}"),
+        &inner_loop_reads_outer(shape, by_index),
+        &plane_driver(&planes, 1),
+    );
+    got[v.len()..].to_vec()
+}
+
+#[test]
+fn a_vector_carried_through_an_inner_loop_that_reads_the_outer_carry_is_written_and_run() {
+    let v = [0.3, -0.2, 0.5];
+    // the inner step is `w 0.6 + acc 0.25`: from `acc` it gives `0.85 acc`, then `0.76 acc`; the outer step adds it and `0.25 acc`
+    let want: Vec<f64> = v.iter().map(|a| a * 2.01 * 2.01).collect();
+    let got = inner_loop_reads_outer_run(&[3], false, &v);
+    for (g, w) in got.iter().zip(&want) {
+        assert!((g - w).abs() < 1e-12, "{got:?} against {want:?}");
+    }
+}
+
+#[test]
+fn an_inner_loop_that_reads_the_outer_index_and_carry_is_written_and_run() {
+    let v = [0.3, -0.2, 0.5];
+    let got = inner_loop_reads_outer_run(&[3], true, &v);
+    let step = |acc: f64, j: f64| {
+        let w1 = acc * 0.6 + acc * 0.25 + j * 0.1;
+        let w2 = w1 * 0.6 + acc * 0.25 + j * 0.1;
+        acc + w2 + acc * 0.25
+    };
+    for (g, a) in got.iter().zip(&v) {
+        let want = step(step(*a, 0.0), 1.0);
+        assert!((g - want).abs() < 1e-12, "{got:?} against {want}");
+    }
 }
 
 /// `steps="auto"`: each step `b = (A (t + 1)) A`, with `A (t + 1)` placed in `hd0` and `b` in `hd1`, then `x = b (1 x)`
@@ -8216,7 +8357,11 @@ fn three_trips(c: RxCtxPtr, start: u32, step: u32) -> u32 {
 
 /// `three_trips` whose step is made from the carry `m` by `step`.
 fn three_trips_over(c: RxCtxPtr, start: u32, step: impl Fn(u32) -> u32) -> u32 {
-    let shape = [HELD_ORDER, HELD_ORDER];
+    three_trips_of(c, (start, &[HELD_ORDER, HELD_ORDER]), step)
+}
+
+/// `three_trips_over` whose carry `m` has the shape `shape`.
+fn three_trips_of(c: RxCtxPtr, (start, shape): (u32, &[i64]), step: impl Fn(u32) -> u32) -> u32 {
     let index = make(
         c,
         "LoopIndex",
@@ -8228,7 +8373,7 @@ fn three_trips_over(c: RxCtxPtr, start: u32, step: impl Fn(u32) -> u32) -> u32 {
         c,
         "LoopCarry",
         "f64",
-        &shape,
+        shape,
         &[],
         "(('depth', 0), ('slot', 0), ('name', 'm'))",
     );
@@ -8274,7 +8419,7 @@ fn three_trips_over(c: RxCtxPtr, start: u32, step: impl Fn(u32) -> u32) -> u32 {
         )
     };
     assert_eq!(status, 0, "{}", safe::last_error(c));
-    shaped(c, "LoopValue", "f64", &shape, &[lp], "(('literal', 0),)")
+    shaped(c, "LoopValue", "f64", shape, &[lp], "(('literal', 0),)")
 }
 
 /// The host run of the unit that holds values over `samples` samples: `y` and `z` of each sample.
@@ -8368,7 +8513,7 @@ fn the_frame_arrays_of_an_interchanged_loop_stand_in_the_iteration_of_a_sample_t
         .text;
     let tile = text.find("hawk_tile").expect("the interchanged form");
     let on = text.find("if (hawk_lane_on) {").expect(&text);
-    let array = text.find("Real* const hawk_fr").expect(&text);
+    let array = text.find("alignas(64) Real hawk_fr").expect(&text);
     assert!(tile < on && on < array, "{text}");
     // the carries keep their planes; the products made in the iteration have none
     assert!(planes.len() < framed_loop(0).1.len(), "{planes:?}");
@@ -8868,7 +9013,7 @@ fn a_value_in_the_frame_is_an_operand_of_every_consumer_as_a_value_in_a_plane_is
         let text = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
             .unwrap_or_else(|why| panic!("{label}: {}", why.reason))
             .text;
-        assert!(text.contains("Real* const hawk_fr"), "{label}: {text}");
+        assert!(text.contains("alignas(64) Real hawk_fr"), "{label}: {text}");
         for level in ["-O0", "-O3"] {
             let usage = stack_usage(&format!("operand_{label}{level}"), &text, level);
             let (name, bytes) = usage
@@ -8928,7 +9073,11 @@ fn the_frame_arrays_of_a_split_step_stand_in_the_sample_iteration_of_its_chunk()
         .text;
     let trip = text.find("hawk_trip = 0;;").expect(&text);
     let inner = trip + text[trip..].find("hawk_l = 0").expect(&text);
-    let array = text.find("Real* const hawk_fr").expect(&text);
+    // a function whose rows together pass the sum it keeps whole holds its frame arrays in slots
+    let array = text
+        .find("alignas(64) Real hawk_fr")
+        .or_else(|| text.find("Real* const hawk_fr"))
+        .expect(&text);
     assert!(inner < array, "{text}");
     assert!(!text.contains("ivdep"), "{text}");
 }
@@ -8944,7 +9093,7 @@ fn a_host_unit_with_a_frame_holds_its_values_in_arrays_of_the_sample_s_iteration
     let host = render_with::<Host>(framed.ctx, framed.walk, framed.unit.to_json().as_bytes())
         .unwrap_or_else(|why| panic!("host: {}", why.reason))
         .text;
-    assert!(host.contains("Real* const hawk_fr"), "{host}");
+    assert!(host.contains("alignas(64) Real hawk_fr"), "{host}");
     assert!(!host.contains("lut_hd"), "{host}");
     assert!(!host.contains("ivdep"), "{host}");
     assert!(
@@ -8956,7 +9105,7 @@ fn a_host_unit_with_a_frame_holds_its_values_in_arrays_of_the_sample_s_iteration
         .find("for (aether::offset_t hawk_j")
         .expect("the sample loop");
     assert!(
-        host.find("Real* const hawk_fr").unwrap() > loop_at,
+        host.find("alignas(64) Real hawk_fr").unwrap() > loop_at,
         "{host}"
     );
     let (plain, planes) = holding_values_in(0);
@@ -9219,7 +9368,7 @@ fn a_sink_beside_a_keyed_group_holds_its_arrays_at_the_top_of_the_key_iteration_
         .text;
     let key = text.find("hawk_g = base").expect(&text);
     let first = text.find("hawk_rank = 0").expect(&text);
-    let last_array = text.rfind("Real* const hawk_fr").expect(&text);
+    let last_array = text.rfind("alignas(64) Real hawk_fr").expect(&text);
     assert!(key < last_array && last_array < first, "{text}");
     assert!(
         text.contains("hawk_fr1_"),
@@ -9256,7 +9405,7 @@ fn the_arrays_of_a_keyed_kernel_stand_at_the_top_of_the_key_iteration_with_no_pl
         .text;
     let key = text.find("hawk_g = base").expect("the key iteration");
     let inner = text.find("hawk_rank = 0").expect("a lane loop");
-    let array = text.find("Real* const hawk_fr").expect(&text);
+    let array = text.find("alignas(64) Real hawk_fr").expect(&text);
     assert!(key < array && array < inner, "{text}");
     assert!(
         !text.contains("lut_hd") && !text.contains("ivdep"),
@@ -9306,7 +9455,7 @@ fn the_frame_arrays_of_an_active_set_and_of_a_segment_stand_in_the_scope_of_one_
             .text;
         let at = text.find(opens).unwrap_or_else(|| panic!("{form}: {text}"));
         let array = text
-            .find("Real* const hawk_fr")
+            .find("alignas(64) Real hawk_fr")
             .unwrap_or_else(|| panic!("{form}: {text}"));
         assert!(array > at, "{form}: {text}");
         assert!(
@@ -10062,25 +10211,25 @@ fn a_matrix_of_25_is_one_expression_in_the_thread_and_a_loop_when_held() {
 /// The host texts the flat loops once moved, by the FNV-1a digest of the text the host writes with the flat limit the wing states
 /// (none): the text it wrote before the flat loops, with the scratch layout the host unit carries since.
 const HOST_TEXTS_BEFORE_THE_FLAT_LOOPS: [(&str, u64); 19] = [
-    ("outer", 0xa93c98898f8cde2c),
-    ("spread", 0x58702310afec2520),
-    ("least squares in a step 10 x 8", 0x51ba4a74d6c7fa47),
-    ("where 5 x 5", 0xaf24f2b6c215b1fd),
-    ("where 6 x 4", 0xb8379515db058da1),
-    ("least squares in a step 6 x 4", 0xc9c24e05fc567a1f),
-    ("gram cholesky 5", 0xbcf7d8d6e22118d1),
-    ("gram cholesky 6", 0xa3534524a705ef5c),
-    ("gram cholesky 7", 0x9d608bba41610e56),
-    ("gram cholesky 8", 0xc94739417a8b51ed),
-    ("table stepping 5 false", 0x2ae7dfcb7766cfaf),
-    ("table stepping 8 false", 0x8b2a8de74316e08c),
-    ("table stepping 8 true", 0x11c82c25bdb7668a),
-    ("cholesky reverse 5", 0x698f140f37b59682),
-    ("cholesky forward 5", 0xa4368a5ed61ae3e0),
-    ("cholesky reverse 8", 0x04e547ccc98f11d6),
-    ("cholesky forward 8", 0xe1a33db3baef4af0),
-    ("truth select 5", 0x603f329110b8781f),
-    ("truth select 8", 0x0768786ca1fcf8b0),
+    ("outer", 0xf13a354b27c970ae),
+    ("spread", 0x89241df8be85d7ae),
+    ("least squares in a step 10 x 8", 0xcc0c9f2da2f5d41c),
+    ("where 5 x 5", 0x1ce2013d59540f84),
+    ("where 6 x 4", 0x76fc350a3c22d8c8),
+    ("least squares in a step 6 x 4", 0x4c52c41f9efcee5c),
+    ("gram cholesky 5", 0xa51f1f3e71fefadc),
+    ("gram cholesky 6", 0x11783f395235798c),
+    ("gram cholesky 7", 0x346bb92893f99902),
+    ("gram cholesky 8", 0xc0256550e0ed6999),
+    ("table stepping 5 false", 0x949f4222ab75e2d0),
+    ("table stepping 8 false", 0x9cb11be786e81628),
+    ("table stepping 8 true", 0xad9848443e984fff),
+    ("cholesky reverse 5", 0x2d2d5d86838790bf),
+    ("cholesky forward 5", 0xe733b776dc287109),
+    ("cholesky reverse 8", 0xbeb29e7d2e332ce0),
+    ("cholesky forward 8", 0x652b4efafd8a56a1),
+    ("truth select 5", 0x23d9d3dc839af3f0),
+    ("truth select 8", 0x1ad617eb15873f02),
 ];
 
 /// Oracle: the text of the host wing before the flat loops: the host states no flat limit, so a value the thread keeps rolls from
@@ -10279,4 +10428,339 @@ fn the_row_loads_of_a_narrow_state_are_values_of_the_function_not_slots() {
         "{loads:?}"
     );
     assert!(!text.contains("hawk_type_hawk_v"), "{text}");
+}
+
+/// Oracle: by hand, the matrices, the factor and its work of an eigendecomposition of order 9 are a few KiB, under the 32 KiB a
+/// function keeps: the host text of the stepping kernel has no scratch slot and its unit states 0 bytes.
+#[test]
+fn the_text_of_an_eigendecomposition_of_order_9_has_no_slot() {
+    let fixtures = every_held_fixture();
+    for name in ["Eigh stepping 9", "EighValues stepping 9"] {
+        let (_, f) = fixtures.iter().find(|(n, _)| n == name).expect(name);
+        let host = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+            .unwrap_or_else(|why| panic!("{name}: {}", why.reason));
+        assert!(
+            !host.text.contains("scratch_at(hawk_scratch"),
+            "{name}: {}",
+            host.text
+        );
+        assert_eq!(host.facts.host_scratch_bytes, Some(0), "{name}");
+    }
+}
+
+/// `Z = sum over j of (A + B) * (A + j)` over the 3 x 3 inputs `A` and `B`, `terms` terms deep: a sum of matrix values the host
+/// writes as one lazy expression of the library.
+fn deep_matrix_sum(terms: usize) -> Fixture {
+    let (c, sq) = (kinds(), [3, 3]);
+    let a = square(c, "A", 0, 3);
+    let b = square(c, "B", 1, 3);
+    let ab = typed(c, "add", &[a, b], "");
+    let mut sum = typed(c, "mul", &[ab, a], "");
+    for j in 1..terms {
+        let k = make(c, "Const", "f64", &[], &format!("(('literal', {j}.5),)"));
+        let shifted = typed(c, "add", &[a, k], "");
+        sum = typed(c, "add", &[sum, typed(c, "mul", &[ab, shifted], "")], "");
+    }
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::PlaneIn, "B", 1, &sq),
+        wide(Role::Mutable, "Z", 2, &sq),
+    ];
+    fixture(c, vec![assign(c, "Z", sum, &sq)], "Float64", slots)
+}
+
+/// Oracle: the compiler. A sum of many matrix values is a lazy expression whose own object is as wide as every operand it holds by
+/// value, however few bytes the matrix is; the host text of it compiles whatever the number of terms.
+#[test]
+fn a_lazy_sum_of_many_matrix_values_compiles_on_the_host() {
+    for terms in [2, 8, 24] {
+        let f = deep_matrix_sum(terms);
+        let text = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+            .unwrap_or_else(|why| panic!("{terms}: {}", why.reason))
+            .text;
+        if let Some(refused) = compile_refusal(&format!("lazy_sum_{terms}"), &text) {
+            panic!(
+                "{terms} terms: {}\n{refused}",
+                refused.lines().take(4).collect::<Vec<_>>().join("\n")
+            );
+        }
+    }
+}
+
+/// The unit `w = sum(v)` of the loop of three trips from `v` the vector of 8 entries of the sample, whose step is `x_depth`,
+/// `x_0 = v` and `x_k = x_(k-1) + x_(k-1)`: a body in which every value reads the one before it twice.
+fn doubling_loop(depth: usize) -> Fixture {
+    let c = kinds();
+    let sample = make(c, "SampleIndex", "i32", &[], "()");
+    let s = typed(c, "cast", &[sample], "'f64'");
+    let v = shaped(
+        c,
+        "Op",
+        "f64",
+        &[8],
+        &[s],
+        "(('kind', 'splat'), ('literal', None))",
+    );
+    let looped = three_trips_of(c, (v, &[8]), |m| {
+        (0..depth).fold(m, |x, _| typed(c, "add", &[x, x], ""))
+    });
+    let w = typed(c, "sum", &[looped], "");
+    fixture(
+        c,
+        vec![assign(c, "w", w, &[])],
+        "Float64",
+        vec![slot(Role::Mutable, "w", Dtype::F64, 0)],
+    )
+}
+
+/// Oracle: the writers' own bound. Whether a value of a loop's body reads a held value is asked once per node, so a body in
+/// which every value reads the one before it twice is written in time linear in its depth, on both writers; asked afresh
+/// at every read, a depth of 40 takes 2^40 questions.
+#[test]
+fn a_loop_body_whose_values_each_read_the_one_before_twice_is_written_in_seconds() {
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        if finished
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .is_err()
+        {
+            // the test harness captures the test's own prints, and an exit discards them: the line goes to the stream itself
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "the render of a 40-deep loop body did not return within 30 s"
+            );
+            std::process::exit(101);
+        }
+    });
+    let f = doubling_loop(40);
+    render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+        .unwrap_or_else(|why| panic!("host: {}", why.reason));
+    render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes())
+        .unwrap_or_else(|why| panic!("device: {}", why.reason));
+    done.send(()).unwrap();
+    watchdog.join().unwrap();
+}
+
+/// The first line of a host text that assigns to a name its latest declaration made `const`.
+fn assigned_constant(text: &str) -> Option<String> {
+    let mut constant: std::collections::HashMap<&str, bool> = std::collections::HashMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let Some((head, _)) = line.split_once(" = ").filter(|_| !line.starts_with("for ")) else {
+            continue;
+        };
+        let name = head.rsplit(' ').next().unwrap_or(head);
+        if head.contains(' ') && !head.contains('(') && !head.contains('[') {
+            constant.insert(name, line.starts_with("const "));
+        } else if constant.get(name) == Some(&true) {
+            return Some(line.to_string());
+        }
+    }
+    None
+}
+
+/// Oracle: the compiler's rule that a constant is not assigned. No host text of a held fixture assigns to a local it declared
+/// `const`, whether the local sits among the function's locals or in its scratch.
+#[test]
+fn no_host_text_of_a_held_fixture_assigns_to_a_constant() {
+    let mut found = vec![];
+    for (name, f) in every_held_fixture() {
+        let Ok(text) =
+            render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes()).map(|r| r.text)
+        else {
+            continue;
+        };
+        if let Some(line) = assigned_constant(&text) {
+            found.push(format!("{name}: {line}"));
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// `X = (A + B)` with the element `K` of it set to 7, over a vector of `n` reals.
+fn last_element_set(n: i64) -> Fixture {
+    let (c, line) = (kinds(), [n]);
+    let read = |name: &str, index: i64| {
+        let fields = format!("(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', '{name}'), ('quantity', None), ('wire_index', {index}), ('sorted', False))");
+        shaped(c, "Leaf", "f64", &line, &[], &fields)
+    };
+    let sum = typed(c, "add", &[read("A", 0), read("B", 1)], "");
+    let fields = "(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', 'K'), ('quantity', None), ('wire_index', 3), ('sorted', False))";
+    let at = shaped(c, "Leaf", "i32", &[], &[], fields);
+    let seven = make(c, "Const", "f64", &[], "(('literal', 7.0),)");
+    let set = shaped(
+        c,
+        "Op",
+        "f64",
+        &line,
+        &[sum, at, seven],
+        "(('kind', 'set_component_at'),)",
+    );
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &line),
+        wide(Role::PlaneIn, "B", 1, &line),
+        wide(Role::Mutable, "X", 2, &line),
+        slot(Role::PlaneIn, "K", Dtype::integer("i32"), 3),
+    ];
+    fixture(c, vec![assign(c, "X", set, &line)], "Float64", slots)
+}
+
+/// `X = (A + T) (A + 2 T)` with `T` the transpose of `A`, over `n x n` matrices: the transpose and the sums are read twice, so each
+/// is a local of the text, a lazy object as wide as the matrix and more.
+fn transposed_sums(n: i64) -> Fixture {
+    let (c, sq) = (kinds(), [n, n]);
+    let a = square(c, "A", 0, n);
+    let t = typed(c, "transpose", &[a], "");
+    let two = make(c, "Const", "f64", &[], "(('literal', 2.0),)");
+    let s = typed(c, "add", &[a, t], "");
+    let u = typed(c, "add", &[a, typed(c, "mul", &[t, two], "")], "");
+    let product = typed(c, "mul", &[s, u], "");
+    let sum = typed(c, "add", &[product, typed(c, "mul", &[s, t], "")], "");
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::Mutable, "X", 1, &sq),
+    ];
+    fixture(c, vec![assign(c, "X", sum, &sq)], "Float64", slots)
+}
+
+/// `X = S + S^T` with `S` the scalar-chosen matrix `a > 0 ? (A + A^T) / 2 : 0`, over `n x n` matrices: the choice is read twice, so
+/// it is a local of the text and a copy of it is a local too.
+fn chosen_symmetric(n: i64) -> Fixture {
+    let (c, sq) = (kinds(), [n, n]);
+    let a = square(c, "A", 0, n);
+    let fields = "(('kind', 'vocab_read'), ('role', 'plane_in'), ('name', 'k'), ('quantity', None), ('wire_index', 2), ('sorted', False))";
+    let k = shaped(c, "Leaf", "f64", &[], &[], fields);
+    let zero = make(c, "Const", "f64", &[], "(('literal', 0.0),)");
+    let half = make(c, "Const", "f64", &[], "(('literal', 0.5),)");
+    let cond = typed(c, "gt", &[k, zero], "");
+    let mean = typed(
+        c,
+        "mul",
+        &[
+            typed(c, "add", &[a, typed(c, "transpose", &[a], "")], ""),
+            half,
+        ],
+        "",
+    );
+    let nothing = shaped(
+        c,
+        "Op",
+        "f64",
+        &sq,
+        &[zero],
+        "(('kind', 'splat'), ('literal', (0, 0)))",
+    );
+    let chosen = shaped(c, "Select", "f64", &sq, &[cond, mean, nothing], "()");
+    let sum = typed(
+        c,
+        "add",
+        &[chosen, typed(c, "transpose", &[chosen], "")],
+        "",
+    );
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::Mutable, "X", 1, &sq),
+        slot(Role::PlaneIn, "k", Dtype::F64, 2),
+    ];
+    fixture(c, vec![assign(c, "X", sum, &sq)], "Float64", slots)
+}
+
+/// Oracle: the rule that no object of inferred type is left past the stack bound. Every constant of inferred type in a host text
+/// (a node of the graph, a copy of another local, an operator over locals, a call's result) is written through the helper that
+/// evaluates an expression wider than the bound into its item; the guard line after it is the compiler's check of the rest.
+#[test]
+fn every_constant_of_inferred_type_in_a_host_text_is_written_through_the_bound() {
+    let mut bare = vec![];
+    let mut fixtures = every_held_fixture();
+    fixtures.push(("a chosen symmetric part".into(), chosen_symmetric(6)));
+    fixtures.push(("transposed sums".into(), transposed_sums(6)));
+    for (name, f) in fixtures {
+        let Ok(text) =
+            render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes()).map(|r| r.text)
+        else {
+            continue;
+        };
+        for line in text.lines().map(str::trim) {
+            let Some(rest) = line.strip_prefix("const auto ") else {
+                continue;
+            };
+            let Some((_, value)) = rest.split_once(" = ") else {
+                continue;
+            };
+            let value = value.split(';').next().unwrap_or(value);
+            let item = value.contains(".get()")
+                || value.contains(".eval()")
+                || (value.ends_with(']') && !value.contains('('))
+                || ["aether::Item<", "aether::constant<", "view_item<"]
+                    .iter()
+                    .any(|made| value.contains(made));
+            if line.contains("static_assert(sizeof(")
+                && !item
+                && !value.starts_with("hawk_abi::bounded<")
+            {
+                bare.push(format!("{name}: {line}"));
+            }
+        }
+    }
+    assert!(bare.is_empty(), "{}", bare[..bare.len().min(8)].join("\n"));
+}
+
+/// Oracle: the compiler. The host text of every held fixture compiles, so a local form written only in some functions (a wide
+/// carry kept as a local, a value a later line assigns) is held to the compiler's own rules where it is written.
+#[test]
+fn the_host_text_of_every_held_fixture_compiles() {
+    let mut fixtures = every_held_fixture();
+    // a carry the loop's own variable holds, wide and narrow, whose elements a trip writes
+    fixtures.push((
+        "a wide carry written by element".into(),
+        doubled_by_element_held(64, false),
+    ));
+    fixtures.push((
+        "a narrow carry written by element".into(),
+        doubled_by_element_held(8, false),
+    ));
+    // the derivatives of a factor, whose first-level nodes and copies of them are lazy objects wider than a stack value
+    for n in 2..=9 {
+        for reverse in [false, true] {
+            fixtures.push((
+                format!("a factor derivative {n} {reverse}"),
+                cholesky_derivative(n, reverse),
+            ));
+        }
+    }
+    // a transpose and sums over it, read twice, as wide as a stack value or wider
+    for n in [3, 4, 5, 6, 7] {
+        fixtures.push((format!("transposed sums of order {n}"), transposed_sums(n)));
+    }
+    for n in [3, 5, 6, 7] {
+        fixtures.push((
+            format!("a chosen symmetric part of order {n}"),
+            chosen_symmetric(n),
+        ));
+    }
+    // a wide value one element of which is set
+    fixtures.push((
+        "a wide value with an element set".into(),
+        last_element_set(64),
+    ));
+    fixtures.push((
+        "a narrow value with an element set".into(),
+        last_element_set(8),
+    ));
+    let refused: Vec<String> = fixtures
+        .into_iter()
+        .enumerate()
+        .filter_map(|(k, (name, f))| {
+            let text = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+                .ok()?
+                .text;
+            let why = compile_refusal(&format!("held_all_{k}"), &text)?;
+            Some(format!(
+                "{name}: {}",
+                why.lines().find(|l| l.contains("error")).unwrap_or("")
+            ))
+        })
+        .collect();
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
 }

@@ -125,8 +125,7 @@ fn item_slot(ty: &str, name: &str, init: Init) -> Option<String> {
     )
 }
 
-/// The most bytes of values one function keeps on its stack as lane rows' loads and puts, whatever their number: a quarter of the
-/// function's frame bound; a value past it takes a slot though it is narrow.
+/// The most bytes the rows of one function may take together for the function to keep them as locals (see `lay_out_function`).
 const STAY_SUM_MAX: i64 = 32 * 1024;
 
 /// The line a narrow load or put of a slot is written as, when it stays a value of the function.
@@ -269,7 +268,9 @@ fn declaration(slot: &Slot, (offset, bytes): (i64, i64), indent: &str) -> Vec<St
         return lines;
     }
     let built = match &slot.init {
-        Init::From(value) | Init::Load(value) | Init::Put(_, value) => format!("({value})"),
+        Init::From(value) | Init::Var(value) | Init::Load(value) | Init::Put(_, value) => {
+            format!("({value})")
+        }
         Init::Zero => "()".into(),
         Init::None => String::new(),
     };
@@ -282,9 +283,73 @@ fn declaration(slot: &Slot, (offset, bytes): (i64, i64), indent: &str) -> Vec<St
     lines
 }
 
+/// The lines that declare a slot as a local of the function: an array as it was written before scratch (aligned, zero-filled
+/// with `= {}` when asked), a value or a factor struct as its own object, with the size the writer modelled checked by the
+/// compiler.
+fn local(slot: &Slot, bytes: i64, indent: &str) -> Vec<String> {
+    let name = &slot.name;
+    if let Some(stays) = staying(slot, indent) {
+        return vec![stays];
+    }
+    if slot.array {
+        let (ty, count) = (&slot.ty, &slot.count);
+        let fill = if slot.init == Init::Zero { " = {}" } else { "" };
+        return vec![
+            format!("{indent}alignas({ALIGN}) {ty} {name}[{count}]{fill};"),
+            format!(
+                "{indent}static_assert(sizeof({ty}[{count}]) <= {bytes}, \"host scratch: {name} is larger than the writer modelled\");"
+            ),
+        ];
+    }
+    let (Init::From(value) | Init::Var(value) | Init::Load(value) | Init::Put(_, value)) =
+        &slot.init
+    else {
+        return vec![
+            format!("{indent}{} {name};", slot.ty),
+            format!(
+                "{indent}static_assert(sizeof({}) <= {bytes}, \"host scratch: {name} is larger than the writer modelled\");",
+                slot.ty
+            ),
+        ];
+    };
+    // a value of a type only its expression spells (`decltype`) is an `auto` local, as it was written before scratch
+    let ty = if slot.ty.contains("decltype(") {
+        "auto"
+    } else {
+        &slot.ty
+    };
+    // a variable a later line assigns is not a constant
+    let constant = if matches!(slot.init, Init::Var(_)) {
+        ""
+    } else {
+        "const "
+    };
+    vec![
+        format!("{indent}{constant}{ty} {name} = {value};"),
+        format!(
+            "{indent}static_assert(sizeof({name}) <= {bytes}, \"host scratch: {name} is larger than the writer modelled\");"
+        ),
+    ]
+}
+
 /// The lines of one host function with its slots laid out; the bytes its layout takes.
+///
+/// The rule: when every row of the function (its values, its arrays, its factor structs and their work) together take at most
+/// `STAY_SUM_MAX` bytes, the function keeps them all as locals and needs no scratch. Otherwise a row of at most the wing's
+/// `stack_value_bytes` stays a local while the rows that stay take at most `STAY_SUM_MAX`, and every other row takes a slot at
+/// the next offset of the function's scratch. The sum is the bytes the writer models for the rows; the compiler checks each
+/// row's size against it. It is a count of the rows, not a bound on the function's frame, which the compiler's own temporaries
+/// and spills also fill.
 fn lay_out_function(function: &[&str], model: &Model) -> Result<(Vec<String>, i64), Refusal> {
     let sizes = Sizes::of(function, model);
+    let mut rows = vec![];
+    for line in function {
+        if let Some(slot) = Slot::of_line(line) {
+            rows.push(modelled(&slot, &sizes, model)?);
+        }
+    }
+    let all_fit = rows.iter().sum::<i64>() <= STAY_SUM_MAX;
+    let mut rows = rows.into_iter();
     let mut out = vec![];
     let mut cursor = 0i64;
     let mut kept = 0i64;
@@ -300,7 +365,11 @@ fn lay_out_function(function: &[&str], model: &Model) -> Result<(Vec<String>, i6
             out.push((*line).to_string());
             continue;
         };
-        let modelled = modelled(&slot, &sizes, model)?;
+        let modelled = rows.next().unwrap_or(0);
+        if all_fit {
+            out.extend(local(&slot, modelled, indent_of(line)));
+            continue;
+        }
         if modelled <= <crate::Host as aether_writers::unit::wing::Wing>::FACTS.stack_value_bytes
             && kept + modelled <= STAY_SUM_MAX
         {
@@ -372,17 +441,17 @@ mod tests {
         let text = format!(
             "{open}k_host(void* const* params,\n    void* __restrict hawk_scratch)\n{{\n{a}\n{b}\n}}\n",
             open = FUNCTION_OPEN,
-            a = array("Real", "x", "10", false),
+            a = array("Real", "x", "4096", false),
             b = array("Real", "y", "8", true),
         );
         let (laid, total) = lay_out(&text, "k_host", &NEON()).unwrap();
-        assert_eq!(total, 128 + 64);
+        assert_eq!(total, 32768 + 64);
         assert!(
-            laid.contains("scratch_at(hawk_scratch, 0)) Real[10]"),
+            laid.contains("scratch_at(hawk_scratch, 0)) Real[4096]"),
             "{laid}"
         );
         assert!(
-            laid.contains("scratch_at(hawk_scratch, 128)) Real[8]"),
+            laid.contains("scratch_at(hawk_scratch, 32768)) Real[8]"),
             "{laid}"
         );
         assert!(
@@ -452,15 +521,23 @@ mod tests {
     fn an_item_row_of_257_bytes_takes_a_slot_and_one_of_256_stays() {
         let at = |bytes: i64| {
             let ty = format!("aether::Item<std::uint8_t, {bytes}>");
-            let text = function_of(&[item(&ty, "x", "load()").unwrap()]);
+            // a first row of 33,000 bytes puts the function past the sum it keeps whole
+            let text = function_of(&[
+                object_of("big", 33_000, Init::None),
+                item(&ty, "x", "load()").unwrap(),
+            ]);
             lay_out(&text, "k_host", &NEON()).unwrap()
         };
         let (kept, none) = at(256);
-        assert_eq!((none, kept.contains("scratch_at")), (0, false), "{kept}");
-        let (slot, total) = at(257);
-        assert_eq!(total, 320, "{slot}");
+        assert_eq!(none, 33_024, "{kept}");
         assert!(
-            slot.contains("scratch_at(hawk_scratch, 0)) hawk_type_x(load())"),
+            kept.contains("const aether::Item<std::uint8_t, 256> x = load();"),
+            "{kept}"
+        );
+        let (slot, total) = at(257);
+        assert_eq!(total, 33_024 + 320, "{slot}");
+        assert!(
+            slot.contains("scratch_at(hawk_scratch, 33024)) hawk_type_x(load())"),
             "{slot}"
         );
     }
@@ -481,5 +558,88 @@ mod tests {
         );
         assert_eq!(laid.matches("::new (hawk_abi::scratch_at").count(), 172);
         assert_eq!(total, 172 * 256);
+    }
+    /// An object slot of `bytes` modelled bytes of the item type of that many bytes, built from nothing the layout reads.
+    fn object_of(name: &str, bytes: i64, init: Init) -> String {
+        Slot {
+            array: false,
+            ty: format!("aether::Item<std::uint8_t, {bytes}>"),
+            name: name.to_string(),
+            count: format!("{bytes}"),
+            init,
+        }
+        .line()
+    }
+
+    /// Oracle: by hand, ten rows of 768 bytes are 7,680 bytes, under the 32 KiB the function may keep; every one is a local of
+    /// the function and the function needs 0 bytes of scratch, though each is past the 256 bytes of a single stay.
+    #[test]
+    fn a_function_whose_rows_together_fit_keeps_every_row_a_local() {
+        let slots: Vec<String> = (0..10)
+            .map(|k| object_of(&format!("x{k}"), 768, Init::From("make()".into())))
+            .collect();
+        let (laid, total) = lay_out(&function_of(&slots), "k_host", &NEON()).unwrap();
+        assert_eq!(total, 0, "{laid}");
+        assert!(!laid.contains("scratch_at"), "{laid}");
+        assert!(
+            laid.contains("const aether::Item<std::uint8_t, 768> x0 = make();"),
+            "{laid}"
+        );
+        assert!(
+            laid.contains("k_host_scratch_bytes = hawk_scratch_total"),
+            "{laid}"
+        );
+    }
+
+    /// Oracle: by hand, 32 rows of 1,024 bytes and one of 1 byte are 32,769 bytes, one past the 32 KiB: the function is laid out
+    /// as it was, the 1,024-byte rows in slots and the 1-byte row a value.
+    #[test]
+    fn a_function_whose_rows_sum_past_the_cap_is_laid_out_in_slots() {
+        let mut slots: Vec<String> = (0..32)
+            .map(|k| object_of(&format!("x{k}"), 1024, Init::From("make()".into())))
+            .collect();
+        slots.push(item("aether::Item<std::uint8_t, 1>", "tiny", "load()").unwrap());
+        let (laid, total) = lay_out(&function_of(&slots), "k_host", &NEON()).unwrap();
+        assert_eq!(total, 32 * 1024, "{laid}");
+        assert_eq!(
+            laid.matches("::new (hawk_abi::scratch_at").count(),
+            32,
+            "{laid}"
+        );
+        assert!(
+            laid.contains("const aether::Item<std::uint8_t, 1> tiny = load();"),
+            "{laid}"
+        );
+    }
+
+    /// Oracle: an array and a factor struct are rows like a value: under the cap they are locals, the array as it was written
+    /// before scratch (aligned, zero-filled with `= {}`) and the struct left unset for the library call that fills it.
+    #[test]
+    fn an_array_and_a_factor_struct_stay_under_the_rule_like_a_value() {
+        let factor = Slot {
+            array: false,
+            ty: "aether::linalg::Cholesky<Real, 5>".into(),
+            name: "hawk_lf0".into(),
+            count: "256".into(),
+            init: Init::None,
+        }
+        .line();
+        let slots = [
+            array("Real", "hawk_on", "10", true),
+            array("Real", "hawk_tg", "10", false),
+            factor,
+        ];
+        let (laid, total) = lay_out(&function_of(&slots), "k_host", &NEON()).unwrap();
+        assert_eq!(total, 0, "{laid}");
+        assert!(
+            laid.contains("alignas(64) Real hawk_on[10] = {};"),
+            "{laid}"
+        );
+        assert!(laid.contains("alignas(64) Real hawk_tg[10];"), "{laid}");
+        assert!(
+            laid.contains("aether::linalg::Cholesky<Real, 5> hawk_lf0;"),
+            "{laid}"
+        );
+        assert!(!laid.contains("scratch_at"), "{laid}");
     }
 }

@@ -999,21 +999,20 @@ pub(super) fn roll_above(f: &Frame, p: usize) -> usize {
 
 /// Whether the plan holds the value at `p`, or it reads a held value (a `resident` of a plane) through any chain of operands: a
 /// loop over it reads the plane by element, so it rolls whatever its size. A refusal of the door is the next honest question's to
-/// report, as `held_resident` leaves it.
+/// report, as `held_resident` leaves it. The answer is the graph's, so it is kept by node, for a loop scope's slot too: asked
+/// afresh at every read, a body whose values each read the one before twice costs two to the power of its depth.
 fn tied_to_held(f: &Frame, p: usize) -> bool {
-    settled(
-        f,
-        p,
-        |s| &s.tied,
-        |f, p| {
-            let held = linalg::held_resident_of(f, p).ok().flatten().is_some();
-            Ok(held
-                || f.opp(p)
-                    .iter()
-                    .any(|&q| f.node(q).kind == Some(OpKind::Resident) || tied_to_held(f, q)))
-        },
-    )
-    .unwrap_or(false)
+    let node = f.node(p).h;
+    if let Some(&known) = f.settled.tied.borrow().get(&node) {
+        return known;
+    }
+    let held = linalg::held_resident_of(f, p).ok().flatten().is_some();
+    let tied = held
+        || f.opp(p)
+            .iter()
+            .any(|&q| f.node(q).kind == Some(OpKind::Resident) || tied_to_held(f, q));
+    f.settled.tied.borrow_mut().insert(node, tied);
+    tied
 }
 
 /// Whether an element loop over the value at `p` is rolled (see `roll_above`).
@@ -1067,8 +1066,8 @@ pub(crate) struct Settled {
     fused: std::cell::RefCell<Vec<Option<bool>>>,
     /// `is_written_straight` by position of the walk.
     straight: std::cell::RefCell<Vec<Option<bool>>>,
-    /// `tied_to_held` by position of the walk.
-    tied: std::cell::RefCell<Vec<Option<bool>>>,
+    /// `tied_to_held` by node, of the walk and of every loop scope.
+    tied: std::cell::RefCell<std::collections::HashMap<u32, bool>>,
 }
 
 impl Settled {
@@ -1077,7 +1076,7 @@ impl Settled {
         Settled {
             fused: std::cell::RefCell::new(vec![None; walk_nodes]),
             straight: std::cell::RefCell::new(vec![None; walk_nodes]),
-            tied: std::cell::RefCell::new(vec![None; walk_nodes]),
+            tied: std::cell::RefCell::default(),
         }
     }
 }

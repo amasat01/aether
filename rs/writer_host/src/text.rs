@@ -4,6 +4,18 @@ pub const SCRATCH_HELPER: &str = r####"#include <cstddef>
 #include <new>
 #include <type_traits>
 namespace hawk_abi {
+// A local of inferred type keeps a lazy expression while the expression object is within `Limit` bytes, and the matrix item the
+// expression evaluates to once it is wider: the object holds every operand node it is built from by value.
+template <std::size_t Limit, class E>
+static inline auto bounded(const E& e)
+{
+    if constexpr (aether::aether_expression<E> && requires { typename E::element_extents; } && sizeof(E) > Limit) {
+        return aether::detail::ItemFromExtents<std::remove_const_t<typename E::element_type>,
+                                               typename E::element_extents>(e);
+    } else {
+        return e;
+    }
+}
 static inline void* scratch_at(void* base, std::size_t offset)
 {
     return static_cast<char*>(base) + offset;

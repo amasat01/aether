@@ -31,6 +31,8 @@ pub enum Init {
     Zero,
     /// Built from the expression, in place; the name is a constant reference.
     From(String),
+    /// Built from the expression, in place; the name is a variable a later line assigns.
+    Var(String),
     /// A value read from a row of lanes: a value of the function's own when it is no wider than the wing's stack bound, a slot
     /// built from the expression otherwise.
     Load(String),
@@ -47,6 +49,7 @@ impl Slot {
             Init::None => ("none", String::new()),
             Init::Zero => ("zero", String::new()),
             Init::From(e) => ("from", e.clone()),
+            Init::Var(e) => ("var", e.clone()),
             Init::Load(e) => ("load", e.clone()),
             Init::Put(row, e) => ("put", format!("{row}|{e}")),
         };
@@ -70,6 +73,7 @@ impl Slot {
         let init = match kind {
             "zero" => Init::Zero,
             "from" => Init::From(init.to_string()),
+            "var" => Init::Var(init.to_string()),
             "load" => Init::Load(init.to_string()),
             "put" => {
                 let (row, value) = init.split_once('|')?;
