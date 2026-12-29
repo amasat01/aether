@@ -342,11 +342,12 @@ impl Frame<'_> {
         bytes: usize,
         decl: (&str, bool),
     ) {
-        // the object is the matrix item the IR sizes, whatever lazy type the text has: an expression is evaluated into its item
+        // an expression stays lazy while its object fits the bytes the slot was sized for, and is evaluated into the matrix item the IR
+        // sizes once it would not (a node holds the operands it is built over by value, so its object can be wider than its item)
         let built = if is_made_item(value) {
             value.to_string()
         } else {
-            format!("hawk_abi::bounded<0>({value})")
+            format!("hawk_abi::bounded<{bytes}>({value})")
         };
         let slot = Slot {
             array: false,

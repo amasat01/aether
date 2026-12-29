@@ -10218,18 +10218,18 @@ const HOST_TEXTS_BEFORE_THE_FLAT_LOOPS: [(&str, u64); 19] = [
     ("where 6 x 4", 0x76fc350a3c22d8c8),
     ("least squares in a step 6 x 4", 0x4c52c41f9efcee5c),
     ("gram cholesky 5", 0xa51f1f3e71fefadc),
-    ("gram cholesky 6", 0x11783f395235798c),
-    ("gram cholesky 7", 0x346bb92893f99902),
-    ("gram cholesky 8", 0xc0256550e0ed6999),
+    ("gram cholesky 6", 0x8d5ce840a895acb0),
+    ("gram cholesky 7", 0x979467f37a4bac22),
+    ("gram cholesky 8", 0x5d73f03f5f536cb1),
     ("table stepping 5 false", 0x949f4222ab75e2d0),
     ("table stepping 8 false", 0x9cb11be786e81628),
     ("table stepping 8 true", 0xad9848443e984fff),
     ("cholesky reverse 5", 0x2d2d5d86838790bf),
     ("cholesky forward 5", 0xe733b776dc287109),
-    ("cholesky reverse 8", 0xbeb29e7d2e332ce0),
-    ("cholesky forward 8", 0x652b4efafd8a56a1),
+    ("cholesky reverse 8", 0xf583b8fc4aa85c0c),
+    ("cholesky forward 8", 0x885e2356eb9ae5a9),
     ("truth select 5", 0x23d9d3dc839af3f0),
-    ("truth select 8", 0x1ad617eb15873f02),
+    ("truth select 8", 0x10da1a3987cc76f6),
 ];
 
 /// Oracle: the text of the host wing before the flat loops: the host states no flat limit, so a value the thread keeps rolls from
@@ -10763,4 +10763,29 @@ fn the_host_text_of_every_held_fixture_compiles() {
         })
         .collect();
     assert!(refused.is_empty(), "{}", refused.join("\n"));
+}
+
+/// Oracle: the slot lines of a host text. A value built in a slot is written through the bound of its own slot, the bytes the layout
+/// gave it, so a lazy expression that fits the slot stays lazy and only one wider than its slot is evaluated into its item.
+#[test]
+fn a_value_built_in_a_slot_is_bounded_by_its_slot_and_not_by_zero() {
+    for (name, f) in every_held_fixture() {
+        let Ok(text) =
+            render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes()).map(|r| r.text)
+        else {
+            continue;
+        };
+        assert!(!text.contains("bounded<0>"), "{name}");
+    }
+    let f = every_held_fixture()
+        .into_iter()
+        .find(|(n, _)| n == "least squares 10x8")
+        .expect("the fixture")
+        .1;
+    let [host, _] = texts(&f);
+    let host = host.unwrap();
+    assert!(
+        host.contains("const auto t1 = hawk_abi::bounded<640>(hz0.transpose());"),
+        "{host}"
+    );
 }
