@@ -11,8 +11,10 @@
 #   ARM-BUDGET     the shim directory holds exactly the allowed set.
 # NVRTC is found via $NVRTC_ROOT, else $CUDA_PATH, else the pip wheel next to $PYTHON.
 # Not finding it is a FAILURE (rc 2), never a skip.
+# AETHER_INTEGERS_DIR names the directory holding raptor_integers.h, which the headers include.
 # Usage: tests/rtc/check_banded_rtc.sh [<scratch dir>]
 set -u
+: "${AETHER_INTEGERS_DIR:?set AETHER_INTEGERS_DIR to the directory holding raptor_integers.h}"
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 scratch="${1:-$(mktemp -d)}"
@@ -43,11 +45,16 @@ fi
 "${CXX:-g++}" -std=c++17 -I"$inc" "$here/nvrtc_compile.cpp" -o "$scratch/nvrtc_compile" "$libfile" -Wl,-rpath,"$lib" \
     || { echo "FAIL: driver build"; exit 2; }
 
-"$scratch/nvrtc_compile" "$here/banded_ok.cu" "$root" "$root/rtc" "${CCCL_INCLUDE:-${CUDA_PATH:-}/include}" 2> "$scratch/ok.log"
+# The integer header is a C header and includes <stdint.h>, which NVRTC does not have: the cstdint shim answers that name,
+# as every runtime compile serves it.
+mkdir -p "$scratch/integers"
+cp "$AETHER_INTEGERS_DIR/raptor_integers.h" "$scratch/integers/" && cp "$root/rtc/cstdint" "$scratch/integers/stdint.h" || exit 2
+
+"$scratch/nvrtc_compile" "$here/banded_ok.cu" "$root" "$root/rtc" "$scratch/integers" "${CCCL_INCLUDE:-${CUDA_PATH:-}/include}" 2> "$scratch/ok.log"
 rc=$?
 if [ $rc -ne 0 ]; then echo "FAIL ARM-COMPILES (rc $rc)"; head -40 "$scratch/ok.log"; exit 1; fi
 
-"$scratch/nvrtc_compile" "$here/banded_host_symbol.cu" "$root" "$root/rtc" "${CCCL_INCLUDE:-${CUDA_PATH:-}/include}" 2> "$scratch/red.log"
+"$scratch/nvrtc_compile" "$here/banded_host_symbol.cu" "$root" "$root/rtc" "$scratch/integers" "${CCCL_INCLUDE:-${CUDA_PATH:-}/include}" 2> "$scratch/red.log"
 rc=$?
 if [ $rc -ne 1 ]; then echo "FAIL ARM-RED: host-only symbol was not rejected (rc $rc)"; exit 1; fi
 if ! grep -q "fromDouble" "$scratch/red.log"; then echo "FAIL ARM-RED: rejected, but not for fromDouble"; head -20 "$scratch/red.log"; exit 1; fi

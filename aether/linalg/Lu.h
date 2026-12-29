@@ -42,7 +42,7 @@ namespace linalg {
  *        in the thread), or a sample's held slices (an item, or the proxy of a view at the sample) that the routines read
  *        and write in place.
  */
-template<class T, std::size_t N, class A = T[N * N], class P = std::int32_t[N + 1]>
+template<class T, std::size_t N, class A = detail::array_t<T, N * N>, class P = detail::array_t<std::int32_t, N + 1>>
 struct Lu {
     /** @brief The elements of the INT32 part `ints`. */
     static constexpr std::size_t ints_count = N + 1;

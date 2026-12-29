@@ -98,7 +98,7 @@ if [ ! -f "${AETHER_FACTS_DIR}/raptor_facts.h" ]; then
     echo "WARNING [fatal]: ${AETHER_FACTS_DIR} holds no raptor_facts.h; this gate cannot run"
     exit 1
 fi
-: "${AETHER_INTEGERS_DIR:?set AETHER_INTEGERS_DIR to the directory holding the IR contract's raptor_integers.h}"
+: "${AETHER_INTEGERS_DIR:?set AETHER_INTEGERS_DIR to the directory holding the raptor_integers.h of the IR contract}"
 NVFLAGS=(-forward-unknown-to-host-compiler -std=c++20 -arch=sm_61
          -DAETHER_HAS_CUDA=1 -Wno-deprecated-gpu-targets -march=x86-64-v3 -fopenmp
          -I"${AETHER_INTEGERS_DIR}" -I"${AETHER_FACTS_DIR}" --pre-include raptor_facts.h)

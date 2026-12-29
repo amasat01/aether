@@ -246,6 +246,7 @@ TEST_F(TransportOrderingTest, OrderingWitnessAcrossDevicesTwoGpuRedWithoutWaitGr
     ASSERT_EQ(cudaStreamDestroy(streamA), cudaSuccess);
     ASSERT_EQ(cudaSetDevice(1), cudaSuccess);
     ASSERT_EQ(cudaStreamDestroy(streamB), cudaSuccess);
+    ASSERT_EQ(cudaSetDevice(0), cudaSuccess);   // the tests that follow run on device 0
 }
 
 /** @brief A staged (pageable host to device) copy leaves the transport's bounce buffer busy; the next staged copy

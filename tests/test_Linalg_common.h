@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <type_traits>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -29,6 +30,17 @@ namespace {
 
 namespace al = aether::linalg;
 namespace gold = aether_test_linalg;
+
+// The storage a factor has by default is the plain array, whatever name the headers write it by.
+template<class T, std::size_t N>
+constexpr bool defaultsAreArrays()
+{
+    return std::is_same_v<al::Lu<T, N>, al::Lu<T, N, T[N * N], std::int32_t[N + 1]>>
+           && std::is_same_v<al::Cholesky<T, N>, al::Cholesky<T, N, T[N * N], std::int32_t[1]>>
+           && std::is_same_v<al::Eigh<T, N>, al::Eigh<T, N, T[N], T[N * N], std::int32_t[1]>>
+           && std::is_same_v<al::EighValues<T, N>, al::EighValues<T, N, T[N], std::int32_t[1]>>;
+}
+static_assert(defaultsAreArrays<float, 1>() && defaultsAreArrays<double, 5>() && defaultsAreArrays<double, 32>());
 
 using Mat = std::vector<double>;
 

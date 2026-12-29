@@ -43,7 +43,8 @@ AETHER_DEVICEHOST() constexpr std::size_t eighSweeps(std::size_t n)
  *        arrays by default (the result in the thread), or a sample's held slices (an item, or the proxy of a view at the
  *        sample) that the routines write in place.
  */
-template<class T, std::size_t N, class W = T[N], class V = T[N * N], class I = std::int32_t[1]>
+template<class T, std::size_t N, class W = detail::array_t<T, N>, class V = detail::array_t<T, N * N>,
+         class I = detail::array_t<std::int32_t, 1>>
 struct Eigh {
     /** @brief The elements of the INT32 part `ints`. */
     static constexpr std::size_t ints_count = 1;
@@ -53,7 +54,7 @@ struct Eigh {
 };
 
 /** @brief Result of `eighValues`: the eigenvalues and status bits of `Eigh`, without the eigenvectors, stored as `Eigh`'s. */
-template<class T, std::size_t N, class W = T[N], class I = std::int32_t[1]>
+template<class T, std::size_t N, class W = detail::array_t<T, N>, class I = detail::array_t<std::int32_t, 1>>
 struct EighValues {
     /** @brief The elements of the INT32 part `ints`. */
     static constexpr std::size_t ints_count = 1;

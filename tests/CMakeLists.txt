@@ -105,6 +105,9 @@ if (AETHER_CPP_MODE)
   endforeach()
   # the linalg suite with contraction on is its own binary, aether_linalg_contracted, defined below
   set_source_files_properties(linalg_contracted.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=fast")
+elseif (EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/test_Linalg.cu)
+  # the host code of test_Linalg.cu shares its instantiations with test_LinalgTeam.cu; its device code may contract
+  set_source_files_properties(test_Linalg.cu PROPERTIES COMPILE_OPTIONS "-Xcompiler=-ffp-contract=off")
 endif()
 
 # test_Bundle.{cpp,cu} compares the bundle/DeviceBundle path against the
@@ -302,7 +305,7 @@ endif()
 # shadows the root project's PROJECT_VERSION with an empty string in this
 # scope.
 target_compile_definitions(aether_tests PRIVATE AETHER_TEST_EXPECTED_VERSION="${AETHER_VERSION}")
-target_compile_definitions(aether_tests PRIVATE AETHER_RTC_ROW="${CMAKE_CURRENT_SOURCE_DIR}/rtc")
+target_compile_definitions(aether_tests PRIVATE AETHER_RTC_ROW="${CMAKE_CURRENT_SOURCE_DIR}/rtc" AETHER_RTC_INTEGERS="${AETHER_INTEGERS_DIR}")
 
 # CUDA device TUs are capped at C++20 (nvcc's device-code ceiling); fix it
 # explicitly on the test binary target so the requirement holds regardless

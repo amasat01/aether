@@ -119,6 +119,7 @@ TEST_F(PartitionedArrayTest, ScatterAxpyGatherRoundTripMatchesSingleDeviceRefere
         partitionedAxpyKernel<<<cfg.blocks, cfg.threads>>>(aPart.deviceView(r), bPart.deviceView(r), s, outPart.deviceView(r));
         aether::cuda::checkLastLaunch("partitionedAxpyKernel(partitioned)");
     }
+    ASSERT_EQ(cudaSetDevice(0), cudaSuccess);   // the tests that follow run on device 0
 
     outPart.gather();
 

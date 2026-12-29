@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <type_traits>
 #include <vector>
 
@@ -90,6 +91,42 @@ std::vector<std::int64_t> indicesAround(std::int64_t extent)
     return in;
 }
 
+// The clamp of each index in its own type and of the same index widened to 64 bits, one thread per index.
+template<class Index>
+__global__ void narrowClampKernel(const Index* in, int n, std::size_t extent, std::size_t* narrow, std::size_t* wide)
+{
+    const int k = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+    if (k >= n) return;
+    narrow[k] = aether::edge::clamp(in[k], extent);
+    wide[k]   = aether::edge::clamp(static_cast<std::int64_t>(in[k]), extent);
+}
+
+template<class Index>
+void expectClampOfTheWideIndex()
+{
+    constexpr int n             = 4;
+    const Index values[n]       = { std::numeric_limits<Index>::min(), Index(0), Index(1), std::numeric_limits<Index>::max() };
+    const std::size_t extents[] = { 1, 4, std::size_t { 1 } << 31, (std::size_t { 1 } << 32) + 5 };
+    Index* dIn;
+    std::size_t* dOut;
+    ASSERT_EQ(cudaMalloc(&dIn, sizeof values), cudaSuccess);
+    ASSERT_EQ(cudaMalloc(&dOut, 2 * n * sizeof(std::size_t)), cudaSuccess);
+    cudaMemcpy(dIn, values, sizeof values, cudaMemcpyHostToDevice);
+    for (const std::size_t extent : extents) {
+        narrowClampKernel<Index><<<1, n>>>(dIn, n, extent, dOut, dOut + n);
+        std::size_t out[2 * n];
+        ASSERT_EQ(cudaMemcpy(out, dOut, sizeof out, cudaMemcpyDeviceToHost), cudaSuccess);
+        for (int k = 0; k < n; ++k) {
+            const auto value = static_cast<std::int64_t>(values[k]);
+            const auto last  = static_cast<std::int64_t>(extent) - 1;
+            EXPECT_EQ(out[k], static_cast<std::size_t>(value < 0 ? 0 : (value > last ? last : value))) << +values[k] << " in " << extent;
+            EXPECT_EQ(out[k], out[n + k]) << +values[k] << " in " << extent;
+        }
+    }
+    cudaFree(dIn);
+    cudaFree(dOut);
+}
+
 class EdgeTest : public ::testing::Test { };
 
 TEST_F(EdgeTest, ClampHoldsAnIndexAtTheNearestValidOne)
@@ -104,6 +141,16 @@ TEST_F(EdgeTest, ClampHoldsAnIndexAtTheNearestValidOne)
             EXPECT_EQ(got.clamp[k], static_cast<std::size_t>(want)) << "extent " << E << " index " << in[k];
         }
     });
+}
+
+TEST_F(EdgeTest, ClampOfANarrowIndexIsTheClampOfTheSameIndexWidenedTo64Bits)
+{
+    expectClampOfTheWideIndex<std::int8_t>();
+    expectClampOfTheWideIndex<std::uint8_t>();
+    expectClampOfTheWideIndex<std::int16_t>();
+    expectClampOfTheWideIndex<std::uint16_t>();
+    expectClampOfTheWideIndex<std::int32_t>();
+    expectClampOfTheWideIndex<std::uint32_t>();
 }
 
 TEST_F(EdgeTest, WrapCountsAnOutOfRangeIndexAroundTheExtent)

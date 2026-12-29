@@ -137,6 +137,7 @@ TEST_F(PeerAccessTest, ForcedStagingTwoGpuBitIdenticalDespiteP2p)
     EXPECT_EQ(std::memcmp(stagedReadback.data(), refReadback.data(), N), 0)
         << "forced-staging across devices must be bit-identical to the P2P direct path despite P2P being available";
     EXPECT_EQ(std::memcmp(stagedReadback.data(), pattern.data(), N), 0);
+    ASSERT_EQ(cudaSetDevice(0), cudaSuccess);   // the tests that follow run on device 0
 }
 
 } // namespace

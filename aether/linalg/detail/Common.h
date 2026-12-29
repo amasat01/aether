@@ -43,6 +43,11 @@ inline constexpr bool supported_v = (std::is_same_v<T, float> || std::is_same_v<
 template<class T>
 inline constexpr T epsilon_v = static_cast<T>(std::is_same_v<T, float> ? 1.1920928955078125e-07 : 2.220446049250313e-16);
 
+/** @brief The array type `T[Count]`. A default template argument uses this name, because nvcc 12.9 aborts on an array type
+ *         written there with a bound computed from the template's own parameters. */
+template<class T, std::size_t Count>
+using array_t = T[Count];
+
 /** @brief `P` is a per-sample operand (`view[i]` or an `Item`): it names its element type and extents. */
 template<class P>
 concept sample_operand = requires {
