@@ -27,6 +27,9 @@ const CACHE_SHARE: f64 = 0.5;
 const GUARD_BLOCK: i64 = 64;
 /// A step of at most this many operations is short.
 const SHORT_STEP_OPS: usize = 256;
+/// The samples of the widest chunk the host's interchanged loop advances together (`kHostChunk * kHostChunkVectors * 2`: 16 on
+/// aarch64 and with AVX-512, fewer elsewhere, and a divisor of this one); a tile is a whole number of chunks.
+const TILE_CHUNK: i64 = 16;
 /// The caches a build that states none is assumed to have: 32 KiB of L1d and 1 MiB of L2.
 const FALLBACK_CACHES: (i64, i64) = (32 * 1024, 1024 * 1024);
 
@@ -48,8 +51,11 @@ pub struct TileRule {
     l2: i64,
 }
 
-/// The interchanged loop's tile size, from the lane arrays' bytes per sample and the machine's
-/// cache sizes.
+/// The interchanged loop's tile size, from the lane arrays' bytes per sample and the machine's cache sizes. `l1d_bytes` is the
+/// first-level data cache of one core. `l2_bytes` is the second-level cache one core owns (the share of a cache several cores
+/// use), so half of it holds the rows of one tile whatever the other cores run. A tile whose lanes fit the first level keeps its
+/// size, rounded down to a lane block; past that it is the most whole chunks whose rows fit half of `l2_bytes`, and one chunk
+/// at least.
 pub fn tile_rule(
     lane_bytes: i64,
     op_count: usize,
@@ -60,15 +66,18 @@ pub fn tile_rule(
     let (l1d, l2) = caches.map_or(FALLBACK_CACHES, |c| (c.l1d_bytes, c.l2_bytes));
     let lane_bytes = lane_bytes.max(1);
     let l1 = (l1d as f64 * CACHE_SHARE) as i64;
-    let budget = if lane_bytes * GUARD_BLOCK <= l1 {
-        l1
+    let tile = if lane_bytes * GUARD_BLOCK <= l1 {
+        let tile = l1 / lane_bytes;
+        (tile - tile % GUARD_BLOCK)
+            .max(tile_bounds.0)
+            .min(tile_bounds.1)
     } else {
-        (l2 as f64 * CACHE_SHARE) as i64
+        // the most whole chunks whose rows fit the share of the second-level cache; one chunk when not even one fits
+        let fits = (l2 as f64 * CACHE_SHARE) as i64 / lane_bytes;
+        (fits - fits % TILE_CHUNK)
+            .max(TILE_CHUNK)
+            .min(tile_bounds.1)
     };
-    let tile = budget / lane_bytes;
-    let tile = (tile - tile % GUARD_BLOCK)
-        .max(tile_bounds.0)
-        .min(tile_bounds.1);
     TileRule {
         tile,
         lane_bytes,
@@ -835,5 +844,79 @@ mod tests {
         ] {
             assert!(text.contains(line), "{line}\n{text}");
         }
+    }
+    /// The caches of a core that owns a fifth of a 16 MiB second-level cache, beside a first level of 64 KiB.
+    const CORE_CACHES: Caches = Caches {
+        l1d_bytes: 64 * 1024,
+        l2_bytes: 3_355_443,
+    };
+
+    fn tile_at(lane_bytes: i64, caches: &Caches) -> i64 {
+        tile_rule(lane_bytes, 1, 10, Some(caches), (64, 1024)).tile
+    }
+
+    /// Oracle: by hand, half of 3,355,443 bytes is 1,677,721; over 36,905 bytes a sample that is 45 samples, and 45 samples are
+    /// two whole chunks of 16, so 32; the old rule rounded to 64 and took the floor 64.
+    #[test]
+    fn a_sample_row_past_the_first_level_takes_the_most_whole_chunks_its_rows_fit_in_half_the_cores_second_level(
+    ) {
+        assert_eq!(tile_at(36_905, &CORE_CACHES), 32);
+        for lane_bytes in [12_296, 52_000, 100_000, 200_000] {
+            let tile = tile_at(lane_bytes, &CORE_CACHES);
+            let budget = 1_677_721;
+            assert_eq!(tile % TILE_CHUNK, 0, "{lane_bytes}");
+            assert!(
+                tile * lane_bytes <= budget || tile == TILE_CHUNK,
+                "{lane_bytes}: {tile}"
+            );
+            assert!(
+                (tile + TILE_CHUNK) * lane_bytes > budget || tile == 1024,
+                "{lane_bytes}: {tile}"
+            );
+        }
+    }
+
+    /// Oracle: by hand, a lane of 3 x 512 reals of 8 bytes and one of 4 x 512, each carried and read again as a live value, hold
+    /// 8 + 2 x 8 x rows x 512 bytes by hand; the writer's own count of the rows of such a split is the lane the rule is given.
+    #[test]
+    fn the_row_bytes_the_writer_counts_for_a_state_of_three_or_four_by_five_hundred_twelve_sets_the_tile(
+    ) {
+        for rows in [3usize, 4] {
+            let ty = |dtype: &str| aether_writers::body::Ty {
+                dtype: dtype.into(),
+                shape: vec![rows * 512],
+            };
+            let mut split = split();
+            split.live_ins = vec![("x".into(), ty("f64")), ("y".into(), ty("f64"))];
+            let lane = lane_bytes(&split, 0, 8);
+            assert_eq!(lane, 8 + 2 * rows as i64 * 512 * 8, "{rows}");
+            let tile = tile_at(lane, &CORE_CACHES);
+            assert_eq!(tile, ((1_677_721 / lane) / 16 * 16).max(16), "{rows}");
+        }
+    }
+
+    /// Oracle: the first level's rule is not changed: lanes of 100 bytes fit 64 samples in 32 KiB (half of 64 KiB) and keep
+    /// the tile that level gave, whatever the second level is.
+    #[test]
+    fn a_sample_row_that_fits_the_first_level_keeps_its_tile() {
+        assert_eq!(tile_at(100, &CORE_CACHES), 320);
+        let small = Caches {
+            l1d_bytes: 64 * 1024,
+            l2_bytes: 1 << 20,
+        };
+        assert_eq!(tile_at(100, &small), 320);
+    }
+
+    /// Oracle: a lane of 513 bytes is the least past the first level (513 x 64 > 32 KiB), and its rows still fit the second
+    /// level 3,000 times over, so the tile is the upper bound.
+    #[test]
+    fn a_sample_row_just_past_the_first_level_with_small_rows_reaches_the_largest_tile() {
+        assert_eq!(tile_at(513, &CORE_CACHES), 1024);
+    }
+
+    /// Oracle: a lane whose rows do not fit even one chunk takes one chunk, not the lower bound of the build.
+    #[test]
+    fn a_sample_row_too_wide_for_one_chunk_takes_one_chunk() {
+        assert_eq!(tile_at(1_000_000, &CORE_CACHES), TILE_CHUNK);
     }
 }
