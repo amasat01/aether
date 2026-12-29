@@ -74,26 +74,19 @@ pub(super) fn lane_type(ty: &Ty) -> Result<String, Declines> {
 fn row_put(row: &str, name: &str, ty: &Ty, value: Option<&str>) -> Result<Vec<String>, Declines> {
     let lane = lane_type(ty)?;
     if let Some(v) = value {
-        let held = format!("hawk_pv_{row}");
-        let mut lines = vec![];
-        let cast = if ty.shape.is_empty() {
-            format!("static_cast<{lane}>({v})")
-        } else {
-            lines.extend(scratch::item(&lane, &held, v));
-            held
-        };
-        lines.push(format!(
-            "hawk_abi::lane_put<hawk_tile>({row}, hawk_t, {cast});"
-        ));
-        return Ok(lines);
+        if !ty.shape.is_empty() {
+            return Ok(scratch::put(&lane, &format!("hawk_pv_{row}"), row, v)
+                .into_iter()
+                .collect());
+        }
+        return Ok(vec![format!(
+            "hawk_abi::lane_put<hawk_tile>({row}, hawk_t, static_cast<{lane}>({v}));"
+        )]);
     }
     if !ty.shape.is_empty() {
-        let held = format!("hawk_pv_{row}");
-        let mut lines: Vec<String> = scratch::item(&lane, &held, name).into_iter().collect();
-        lines.push(format!(
-            "hawk_abi::lane_put<hawk_tile>({row}, hawk_t, {held});"
-        ));
-        return Ok(lines);
+        return Ok(scratch::put(&lane, &format!("hawk_pv_{row}"), row, name)
+            .into_iter()
+            .collect());
     }
     let same = format!("std::is_same_v<std::remove_cv_t<decltype({name})>, {lane}>");
     Ok(vec![

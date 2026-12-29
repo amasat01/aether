@@ -52,8 +52,8 @@ pub struct TileRule {
 }
 
 /// The interchanged loop's tile size, from the lane arrays' bytes per sample and the machine's cache sizes. `l1d_bytes` is the
-/// first-level data cache of one core. `l2_bytes` is the second-level cache one core owns (the share of a cache several cores
-/// use), so half of it holds the rows of one tile whatever the other cores run. A tile whose lanes fit the first level keeps its
+/// first-level data cache of one core. `l2_bytes` is the second-level cache divided by the processors that share
+/// it, so half of it holds the rows of one tile whatever the other cores run. A tile whose lanes fit the first level keeps its
 /// size, rounded down to a lane block; past that it is the most whole chunks whose rows fit half of `l2_bytes`, and one chunk
 /// at least.
 pub fn tile_rule(
@@ -294,10 +294,9 @@ fn lane_puts(split: &SampleSplit, rows: &[Row]) -> Result<Vec<String>, Declines>
         let value = if ty.shape.is_empty() {
             format!("static_cast<{lt}>({init})")
         } else {
-            // an item is built in a slot of the thread's scratch
-            let held = format!("hawk_pv_{arr}");
-            puts.extend(scratch::item(&lt, &held, init));
-            held
+            // an item wider than the wing's stack bound is built in a slot of the thread's scratch
+            puts.extend(scratch::put(&lt, &format!("hawk_pv_{arr}"), arr, init));
+            continue;
         };
         puts.push(format!(
             "hawk_abi::lane_put<hawk_tile>({arr}, hawk_t, {value});"
@@ -306,11 +305,7 @@ fn lane_puts(split: &SampleSplit, rows: &[Row]) -> Result<Vec<String>, Declines>
     for (arr, name, ty) in rows.iter().skip(ncar) {
         let lt = lane_type(ty)?;
         if !ty.shape.is_empty() {
-            let held = format!("hawk_pv_{arr}");
-            puts.extend(scratch::item(&lt, &held, name));
-            puts.push(format!(
-                "hawk_abi::lane_put<hawk_tile>({arr}, hawk_t, {held});"
-            ));
+            puts.extend(scratch::put(&lt, &format!("hawk_pv_{arr}"), arr, name));
         } else {
             let same = format!("std::is_same_v<std::remove_cv_t<decltype({name})>, {lt}>");
             puts.push(format!(

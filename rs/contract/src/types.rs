@@ -479,7 +479,7 @@ pub enum Isa {
 pub struct Caches {
     /// The first-level data cache, in bytes.
     pub l1d_bytes: i64,
-    /// The share of the second-level cache one core owns, in bytes.
+    /// The second-level cache divided by the processors that share it, in bytes.
     pub l2_bytes: i64,
 }
 

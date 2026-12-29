@@ -10064,17 +10064,17 @@ fn a_matrix_of_25_is_one_expression_in_the_thread_and_a_loop_when_held() {
 const HOST_TEXTS_BEFORE_THE_FLAT_LOOPS: [(&str, u64); 19] = [
     ("outer", 0xa93c98898f8cde2c),
     ("spread", 0x58702310afec2520),
-    ("least squares in a step 10 x 8", 0xdecd3020793cf819),
+    ("least squares in a step 10 x 8", 0x51ba4a74d6c7fa47),
     ("where 5 x 5", 0xaf24f2b6c215b1fd),
     ("where 6 x 4", 0xb8379515db058da1),
-    ("least squares in a step 6 x 4", 0x93a1dc48145deba1),
-    ("gram cholesky 5", 0xbefba0c352e22cc4),
-    ("gram cholesky 6", 0x73e531e8def67b2a),
-    ("gram cholesky 7", 0xab9ff00392c48b12),
-    ("gram cholesky 8", 0x85b7066e98179b13),
-    ("table stepping 5 false", 0x7ca13b84962af749),
-    ("table stepping 8 false", 0xfe229955ba98f05a),
-    ("table stepping 8 true", 0x467cc1414313d0d8),
+    ("least squares in a step 6 x 4", 0xc9c24e05fc567a1f),
+    ("gram cholesky 5", 0xbcf7d8d6e22118d1),
+    ("gram cholesky 6", 0xa3534524a705ef5c),
+    ("gram cholesky 7", 0x9d608bba41610e56),
+    ("gram cholesky 8", 0xc94739417a8b51ed),
+    ("table stepping 5 false", 0x2ae7dfcb7766cfaf),
+    ("table stepping 8 false", 0x8b2a8de74316e08c),
+    ("table stepping 8 true", 0x11c82c25bdb7668a),
     ("cholesky reverse 5", 0x698f140f37b59682),
     ("cholesky forward 5", 0xa4368a5ed61ae3e0),
     ("cholesky reverse 8", 0x04e547ccc98f11d6),
@@ -10239,4 +10239,44 @@ fn a_coupled_state_keeps_its_stack_under_the_bound_at_both_levels() {
             .unwrap_or(0);
         assert!(entry + others <= OBJECT_STACK_BYTES, "{level}: {usage:?}");
     }
+}
+
+/// Oracle: the compiler. A kernel whose rows are all within the wing's stack bound holds nothing in scratch: the unit states 0
+/// bytes and the text exports the same figure.
+#[test]
+fn a_kernel_with_only_narrow_rows_states_no_scratch_and_exports_the_figure() {
+    let f = pair_sum(8);
+    let host = render_with::<Host>(f.ctx, f.walk, f.unit.to_json().as_bytes())
+        .unwrap_or_else(|why| panic!("host: {}", why.reason));
+    assert_eq!(host.facts.host_scratch_bytes, Some(0), "{}", host.text);
+    assert!(
+        host.text
+            .contains("k_host_scratch_bytes = hawk_scratch_total"),
+        "{}",
+        host.text
+    );
+    assert!(
+        host.text.contains("hawk_scratch_total = 0;"),
+        "{}",
+        host.text
+    );
+}
+
+/// Oracle: the text before host scratch spelled the loads of a state of 8 reals (64 bytes, within the wing's 256) as values of the
+/// function, `const aether::Item<Real, 8> x = lane_get<...>(...)`; so does the text now, and no slot holds one.
+#[test]
+fn the_row_loads_of_a_narrow_state_are_values_of_the_function_not_slots() {
+    let text = coupled_state(8).text;
+    let loads: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("hawk_abi::lane_get<aether::Item<Real, 8>"))
+        .collect();
+    assert!(loads.len() >= 2, "{text}");
+    assert!(
+        loads
+            .iter()
+            .all(|l| l.trim_start().starts_with("const aether::Item<Real, 8> ")),
+        "{loads:?}"
+    );
+    assert!(!text.contains("hawk_type_hawk_v"), "{text}");
 }

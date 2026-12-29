@@ -94,9 +94,21 @@ pub fn array(ty: &str, name: &str, count: &str, zero: bool) -> String {
     .line()
 }
 
-/// The slot line of an object of the matrix item type `ty` named `name`, built from `value`: its bytes are the type's elements.
-/// None when `ty` is not an item type.
+/// The slot line of the matrix item type `ty` named `name`, read from a row of lanes as `value`: its bytes are the type's
+/// elements. The layout keeps it a value of the function when it is no wider than the wing's stack bound. None when `ty` is not
+/// an item type.
 pub fn item(ty: &str, name: &str, value: &str) -> Option<String> {
+    item_slot(ty, name, Init::Load(value.to_string()))
+}
+
+/// The slot line of the matrix item type `ty` that `value` makes and the statement puts into the lane row `row` as `held`. None
+/// when `ty` is not an item type.
+pub fn put(ty: &str, held: &str, row: &str, value: &str) -> Option<String> {
+    item_slot(ty, held, Init::Put(row.to_string(), value.to_string()))
+}
+
+/// The slot line of the item type `ty` named `name`, with the initialiser `init`; none when `ty` is not an item type.
+fn item_slot(ty: &str, name: &str, init: Init) -> Option<String> {
     let args = ty.strip_prefix("aether::Item<")?.strip_suffix('>')?;
     let mut parts = args.split(',').map(str::trim);
     let element = parts.next()?;
@@ -107,10 +119,29 @@ pub fn item(ty: &str, name: &str, value: &str) -> Option<String> {
             ty: ty.to_string(),
             name: name.to_string(),
             count: format!("{}*{element}", count.join("*")),
-            init: Init::From(value.to_string()),
+            init,
         }
         .line(),
     )
+}
+
+/// The most bytes of values one function keeps on its stack as lane rows' loads and puts, whatever their number: a quarter of the
+/// function's frame bound; a value past it takes a slot though it is narrow.
+const STAY_SUM_MAX: i64 = 32 * 1024;
+
+/// The line a narrow load or put of a slot is written as, when it stays a value of the function.
+fn staying(slot: &Slot, indent: &str) -> Option<String> {
+    match &slot.init {
+        Init::Load(value) => Some(format!(
+            "{indent}const {} {} = {value};",
+            slot.ty, slot.name
+        )),
+        Init::Put(row, value) => Some(format!(
+            "{indent}hawk_abi::lane_put<hawk_tile>({row}, hawk_t, {}({value}));",
+            slot.ty
+        )),
+        _ => None,
+    }
 }
 
 /// The tile one function's text states for its interchanged loops, in samples, and the lanes of its chunk; both 0 when it states
@@ -238,11 +269,16 @@ fn declaration(slot: &Slot, (offset, bytes): (i64, i64), indent: &str) -> Vec<St
         return lines;
     }
     let built = match &slot.init {
-        Init::From(value) => format!("({value})"),
+        Init::From(value) | Init::Load(value) | Init::Put(_, value) => format!("({value})"),
         Init::Zero => "()".into(),
         Init::None => String::new(),
     };
     lines.push(format!("{indent}{ty}& {name} = *{place} {ty}{built};"));
+    if let Init::Put(row, _) = &slot.init {
+        lines.push(format!(
+            "{indent}hawk_abi::lane_put<hawk_tile>({row}, hawk_t, {name});"
+        ));
+    }
     lines
 }
 
@@ -251,6 +287,7 @@ fn lay_out_function(function: &[&str], model: &Model) -> Result<(Vec<String>, i6
     let sizes = Sizes::of(function, model);
     let mut out = vec![];
     let mut cursor = 0i64;
+    let mut kept = 0i64;
     let mut opened = false;
     for line in function {
         if !opened && line.trim() == "{" {
@@ -263,7 +300,17 @@ fn lay_out_function(function: &[&str], model: &Model) -> Result<(Vec<String>, i6
             out.push((*line).to_string());
             continue;
         };
-        let bytes = (modelled(&slot, &sizes, model)? + ALIGN - 1) / ALIGN * ALIGN;
+        let modelled = modelled(&slot, &sizes, model)?;
+        if modelled <= <crate::Host as aether_writers::unit::wing::Wing>::FACTS.stack_value_bytes
+            && kept + modelled <= STAY_SUM_MAX
+        {
+            if let Some(stays) = staying(&slot, indent_of(line)) {
+                kept += modelled;
+                out.push(stays);
+                continue;
+            }
+        }
+        let bytes = (modelled + ALIGN - 1) / ALIGN * ALIGN;
         out.extend(declaration(&slot, (cursor, bytes), indent_of(line)));
         cursor += bytes;
     }
@@ -361,5 +408,78 @@ mod tests {
             .unwrap_err()
             .reason
             .contains("y"));
+    }
+    /// The text of one host function holding the given slot lines.
+    fn function_of(slots: &[String]) -> String {
+        format!(
+            "{open}k_host(void* const* params,\n    void* __restrict hawk_scratch)\n{{\n{}\n}}\n",
+            slots.join("\n"),
+            open = FUNCTION_OPEN
+        )
+    }
+
+    /// Oracle: by hand, an item of 8 reals of 8 bytes is 64 bytes, within the host's 256: it is a value of the function (a load
+    /// as `const T name = value;`, a put as the lane put of `T(value)`), and the function needs no scratch.
+    #[test]
+    fn an_item_row_within_the_stack_bound_stays_a_value_and_needs_no_scratch() {
+        let ty = "aether::Item<Real, 8>";
+        let text = function_of(&[
+            item(ty, "hawk_v1_x", "load_x()").unwrap(),
+            put(ty, "hawk_pv_row", "row", "hawk_v1_x").unwrap(),
+        ]);
+        let (laid, total) = lay_out(&text, "k_host", &NEON()).unwrap();
+        assert_eq!(total, 0, "{laid}");
+        assert!(
+            laid.contains("const aether::Item<Real, 8> hawk_v1_x = load_x();"),
+            "{laid}"
+        );
+        assert!(
+            laid.contains(
+                "hawk_abi::lane_put<hawk_tile>(row, hawk_t, aether::Item<Real, 8>(hawk_v1_x));"
+            ),
+            "{laid}"
+        );
+        assert!(!laid.contains("scratch_at"), "{laid}");
+        assert!(
+            laid.contains("k_host_scratch_bytes = hawk_scratch_total"),
+            "{laid}"
+        );
+    }
+
+    /// Oracle: the bound is the wing's 256 bytes: an item of 256 bytes stays, one of 257 takes a slot of 320 bytes (rounded to the
+    /// alignment) and states it.
+    #[test]
+    fn an_item_row_of_257_bytes_takes_a_slot_and_one_of_256_stays() {
+        let at = |bytes: i64| {
+            let ty = format!("aether::Item<std::uint8_t, {bytes}>");
+            let text = function_of(&[item(&ty, "x", "load()").unwrap()]);
+            lay_out(&text, "k_host", &NEON()).unwrap()
+        };
+        let (kept, none) = at(256);
+        assert_eq!((none, kept.contains("scratch_at")), (0, false), "{kept}");
+        let (slot, total) = at(257);
+        assert_eq!(total, 320, "{slot}");
+        assert!(
+            slot.contains("scratch_at(hawk_scratch, 0)) hawk_type_x(load())"),
+            "{slot}"
+        );
+    }
+
+    /// Oracle: by hand, 300 values of 256 bytes are 76,800 bytes; the stack keeps 32 KiB of them (128 values) and the other 172
+    /// take slots, so the sum the stack takes of them stays under the frame bound however many rows there are.
+    #[test]
+    fn narrow_values_past_the_sum_the_stack_keeps_take_slots() {
+        let ty = "aether::Item<std::uint8_t, 256>";
+        let slots: Vec<String> = (0..300)
+            .map(|k| item(ty, &format!("x{k}"), "load()").unwrap())
+            .collect();
+        let (laid, total) = lay_out(&function_of(&slots), "k_host", &NEON()).unwrap();
+        assert_eq!(
+            laid.matches("const aether::Item<std::uint8_t, 256> x")
+                .count(),
+            128
+        );
+        assert_eq!(laid.matches("::new (hawk_abi::scratch_at").count(), 172);
+        assert_eq!(total, 172 * 256);
     }
 }

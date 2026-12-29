@@ -31,6 +31,12 @@ pub enum Init {
     Zero,
     /// Built from the expression, in place; the name is a constant reference.
     From(String),
+    /// A value read from a row of lanes: a value of the function's own when it is no wider than the wing's stack bound, a slot
+    /// built from the expression otherwise.
+    Load(String),
+    /// A value put into the lane row `row` (the row, then the expression): put as the value the expression makes when it is no
+    /// wider than the wing's stack bound, built in a slot first otherwise.
+    Put(String, String),
 }
 
 impl Slot {
@@ -41,6 +47,8 @@ impl Slot {
             Init::None => ("none", String::new()),
             Init::Zero => ("zero", String::new()),
             Init::From(e) => ("from", e.clone()),
+            Init::Load(e) => ("load", e.clone()),
+            Init::Put(row, e) => ("put", format!("{row}|{e}")),
         };
         format!(
             "{PREFIX}{}|{kind}|{}|{}|{}|{init}",
@@ -62,6 +70,11 @@ impl Slot {
         let init = match kind {
             "zero" => Init::Zero,
             "from" => Init::From(init.to_string()),
+            "load" => Init::Load(init.to_string()),
+            "put" => {
+                let (row, value) = init.split_once('|')?;
+                Init::Put(row.to_string(), value.to_string())
+            }
             _ => Init::None,
         };
         Some(Slot {
