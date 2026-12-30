@@ -88,9 +88,12 @@ public:
     /**
      * @brief The group a launcher made of `size` lanes, as seen from the lane
      * of place `rank`.
+     * @param rank This lane's place in the group, from 0.
+     * @param size The number of lanes in the group.
      * @param barrier Host only: called by every lane of the group at
      * `barrier()`, with `context`; null for a group of one. On a device the
      * block barrier is used whatever it holds.
+     * @param context Host only: the pointer handed to `barrier`.
      */
     AETHER_DEVICEHOST()
     static constexpr Group of(int rank, int size,
