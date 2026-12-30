@@ -38,13 +38,19 @@ namespace aether {
 namespace simd {
 namespace pm {
 
+/// @brief The constant 2/pi, the factor that turns `x` into the number of quarter turns.
 inline constexpr double kTwoOverPi = 0.6366197723675814;
 // pi/2 = kPio2A + kPio2B + kPio2C + O(2^-142); kPio2A has 33 significant bits
 // so n*kPio2A is exact for |n| < 2^20.
+/// @brief First part of pi/2, with few enough significant bits that `n * kPio2A` is exact for `|n| < 2^20`.
 inline constexpr double kPio2A = 0x1.921fb544p+0;
+/// @brief Second part of pi/2; the three parts sum to pi/2.
 inline constexpr double kPio2B = 0x1.0b4611a626331p-34;
+/// @brief Third part of pi/2; the three parts sum to pi/2.
 inline constexpr double kPio2C = 0x1.1701b839a252p-88;
-inline constexpr double kPio2DdHi = 0x1.921fb54442d18p+0, kPio2DdLo = 0x1.1a62633145c07p-54;
+/// @brief High part of pi/2 as a double-double pair.
+inline constexpr double kPio2DdHi = 0x1.921fb54442d18p+0, kPio2DdLo = 0x1.1a62633145c07p-54; ///< Low part of pi/2 as a double-double pair.
+/// @brief Largest `|x|` the vector reduction handles (2^19); larger arguments take the scalar reduction.
 inline constexpr double kTrigVectorBound = 524288.0; // 2^19
 
 /// 2/pi in 64-bit words, most significant first (bit 1 of word 0 is the
@@ -63,7 +69,8 @@ inline constexpr double kSinS[] = {
     -7.595306678125121e-13, 1.6058684329175855e-10, -2.505210723603745e-08, 2.755731922232443e-06,
     -0.00019841269841268963, 0.008333333333333333,
 };
-inline constexpr double kMinusSixthHi = -0.16666666666666666, kMinusSixthLo = -9.25185853854297e-18;
+/// @brief High part of -1/6 as a double-double pair.
+inline constexpr double kMinusSixthHi = -0.16666666666666666, kMinusSixthLo = -9.25185853854297e-18; ///< Low part of -1/6 as a double-double pair.
 /// cos(r) = 1 - z/2 + z^2 C(z).
 inline constexpr double kCosC[] = {
     -1.1382623647474604e-11, 2.087614614655861e-09, -2.7557317271145144e-07, 2.480158729876456e-05,
@@ -86,7 +93,9 @@ AETHER_PM_INLINE D trigReduce(D x, D& r, D& rl)
     return n;
 }
 
+/// @brief Unsigned 128-bit integer type used by the large-argument reduction.
 __extension__ typedef unsigned __int128 PmU128;
+/// @brief Signed 128-bit integer type used by the large-argument reduction.
 __extension__ typedef __int128 PmI128;
 
 /// Payne-Hanek reduction of a finite |x| >= 2^19 (scalar): returns the

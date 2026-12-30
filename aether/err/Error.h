@@ -29,6 +29,7 @@ namespace aether {
 /** @brief aether's exception type. */
 class Error : public std::runtime_error {
 public:
+    /** @brief Makes an error carrying `message`. */
     explicit Error(const std::string& message)
         : std::runtime_error(message)
     {

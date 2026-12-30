@@ -50,15 +50,23 @@ namespace simd {
 namespace pm {
 
 // ln2 split so n*kLn2Hi is exact for |n| < 2^21 (32 significant bits).
+/// @brief High part of ln 2, with few enough significant bits that `n * kLn2Hi` is exact for `|n| < 2^21`.
 inline constexpr double kLn2Hi = 0.6931471806019545;
+/// @brief Low part of ln 2: `kLn2Hi + kLn2Lo` approximates ln 2 to more than double precision.
 inline constexpr double kLn2Lo = -4.2009150726810846e-11;
+/// @brief log2(e), the factor that turns `x` into `x / ln 2` for the exponential.
 inline constexpr double kLog2e = 1.4426950408889634;
 // Double-double constants (hi, lo).
-inline constexpr double kLn2DdHi = 0.6931471805599453, kLn2DdLo = 2.3190468138462996e-17;
-inline constexpr double kLn10DdHi = 2.302585092994046, kLn10DdLo = -2.1707562233822494e-16;
-inline constexpr double kLog2eDdHi = 1.4426950408889634, kLog2eDdLo = 2.0355273740931033e-17;
-inline constexpr double kLog10eDdHi = 0.4342944819032518, kLog10eDdLo = 1.098319650216765e-17;
-inline constexpr double kTwoThirdsHi = 0.6666666666666666, kTwoThirdsLo = 3.700743415417188e-17;
+/// @brief High part of ln 2 as a double-double pair.
+inline constexpr double kLn2DdHi = 0.6931471805599453, kLn2DdLo = 2.3190468138462996e-17; ///< Low part of ln 2 as a double-double pair.
+/// @brief High part of ln 10 as a double-double pair.
+inline constexpr double kLn10DdHi = 2.302585092994046, kLn10DdLo = -2.1707562233822494e-16; ///< Low part of ln 10 as a double-double pair.
+/// @brief High part of log2(e) as a double-double pair.
+inline constexpr double kLog2eDdHi = 1.4426950408889634, kLog2eDdLo = 2.0355273740931033e-17; ///< Low part of log2(e) as a double-double pair.
+/// @brief High part of log10(e) as a double-double pair.
+inline constexpr double kLog10eDdHi = 0.4342944819032518, kLog10eDdLo = 1.098319650216765e-17; ///< Low part of log10(e) as a double-double pair.
+/// @brief High part of 2/3 as a double-double pair.
+inline constexpr double kTwoThirdsHi = 0.6666666666666666, kTwoThirdsLo = 3.700743415417188e-17; ///< Low part of 2/3 as a double-double pair.
 
 /// exp(r) = 1 + r + r^2/2 + r^3 q(r), |r| <= ln2/2. Rel. error of the fit 2^-61.4.
 inline constexpr double kExpQ[] = {
@@ -81,7 +89,8 @@ inline constexpr double kLogH[] = {
     0.053097569132606826, 0.05236334295140812, 0.05883029381949927, 0.06666657258257504,
     0.0769230776320522, 0.09090909090647106, 0.1111111111111148, 0.14285714285714285,
 };
-inline constexpr double kTwoFifthsHi = 0.4, kTwoFifthsLo = -2.2204460492503132e-17;
+/// @brief High part of 2/5 as a double-double pair.
+inline constexpr double kTwoFifthsHi = 0.4, kTwoFifthsLo = -2.2204460492503132e-17; ///< Low part of 2/5 as a double-double pair.
 
 /// Cody-Waite reduction hi + lo = n*ln2 + r + rl (|r| <= ln2/2 + tiny),
 /// r + rl exact to about 2^-77 for |hi| < 2^11.

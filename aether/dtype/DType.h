@@ -45,6 +45,7 @@ struct DType {
     // No AETHER_DEVICEHOST() here: a `= default` special member on its
     // first declaration is automatically host+device eligible under nvcc,
     // which warns (#20012-D) that an explicit annotation is redundant.
+    /** @brief Makes a data type whose `(code, bits, lanes)` triple is value-initialized (all zero). */
     constexpr DType() = default;
 
     /** @brief Construct from a raw `(code, bits, lanes)` triple. */
@@ -74,11 +75,13 @@ struct DType {
     }
 };
 
+/** @brief True when code, bits and lanes all match. */
 AETHER_DEVICEHOST() constexpr bool operator==(const DType& a, const DType& b)
 {
     return a.raw.code == b.raw.code && a.raw.bits == b.raw.bits && a.raw.lanes == b.raw.lanes;
 }
 
+/** @brief True when `a == b` is false. */
 AETHER_DEVICEHOST() constexpr bool operator!=(const DType& a, const DType& b)
 {
     return !(a == b);

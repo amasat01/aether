@@ -184,16 +184,19 @@ struct Ff2 {
         return Ff2{ hi, lo } + Ff2{ q3, 0.0f };
     }
 
+    /// @brief `a = a + b`; returns `a`.
     friend AETHER_DEVICEHOST() AETHER_FORCEINLINE() Ff2& operator+=(Ff2& a, Ff2 b)
     {
         a = a + b;
         return a;
     }
+    /// @brief `a = a - b`; returns `a`.
     friend AETHER_DEVICEHOST() AETHER_FORCEINLINE() Ff2& operator-=(Ff2& a, Ff2 b)
     {
         a = a - b;
         return a;
     }
+    /// @brief `a = a * b`; returns `a`.
     friend AETHER_DEVICEHOST() AETHER_FORCEINLINE() Ff2& operator*=(Ff2& a, Ff2 b)
     {
         a = a * b;
@@ -205,27 +208,35 @@ struct Ff2 {
     // Mixing the Ff2 rung with `Band` under + - * / is a hard compile error.
     // Hidden friends (ADL-found only when an operand is Ff2), so
     // `Band <op> Band` stays untouched.
+    /// @brief Deleted: an `Ff2` plus an operand of the family `Ff2WallFamily` names does not compile.
     template<typename O>
         requires Ff2WallFamily<O>
     friend Ff2 operator+(Ff2, const O&) = delete;
+    /// @brief Deleted: an operand of the family `Ff2WallFamily` names plus an `Ff2` does not compile.
     template<typename O>
         requires Ff2WallFamily<O>
     friend Ff2 operator+(const O&, Ff2) = delete;
+    /// @brief Deleted: an `Ff2` minus an operand of the family `Ff2WallFamily` names does not compile.
     template<typename O>
         requires Ff2WallFamily<O>
     friend Ff2 operator-(Ff2, const O&) = delete;
+    /// @brief Deleted: an operand of the family `Ff2WallFamily` names minus an `Ff2` does not compile.
     template<typename O>
         requires Ff2WallFamily<O>
     friend Ff2 operator-(const O&, Ff2) = delete;
+    /// @brief Deleted: an `Ff2` times an operand of the family `Ff2WallFamily` names does not compile.
     template<typename O>
         requires Ff2WallFamily<O>
     friend Ff2 operator*(Ff2, const O&) = delete;
+    /// @brief Deleted: an operand of the family `Ff2WallFamily` names times an `Ff2` does not compile.
     template<typename O>
         requires Ff2WallFamily<O>
     friend Ff2 operator*(const O&, Ff2) = delete;
+    /// @brief Deleted: an `Ff2` divided by an operand of the family `Ff2WallFamily` names does not compile.
     template<typename O>
         requires Ff2WallFamily<O>
     friend Ff2 operator/(Ff2, const O&) = delete;
+    /// @brief Deleted: an operand of the family `Ff2WallFamily` names divided by an `Ff2` does not compile.
     template<typename O>
         requires Ff2WallFamily<O>
     friend Ff2 operator/(const O&, Ff2) = delete;
@@ -270,6 +281,7 @@ template<typename T>
 concept IsFf2 = std::same_as<std::remove_cvref_t<T>, Ff2>;
 } // namespace ff2_wall_detail
 
+/// @brief Deleted: a fused multiply-add whose arguments mix `Ff2` with the family `Ff2WallFamily` names does not compile.
 template<typename A, typename B, typename C>
     requires(
         (ff2_wall_detail::IsFf2<A> || Ff2WallFamily<A>)
@@ -346,8 +358,10 @@ static_assert(WorkingCarrier<Ff2>,
 /// terminal). State is a single `Ff2` -- no other members, no dispatch, no
 /// heap.
 struct Ff2Accum {
+    /// @brief The running sum; starts at zero.
     Ff2 s{ 0.0f, 0.0f };
 
+    /// @brief Makes an empty accumulator with sum zero.
     Ff2Accum() = default;
 
     /// @brief Add an Ff2 term.
@@ -380,9 +394,12 @@ struct Ff2Accum {
 /// type differs.
 template<int N>
 struct Ff2AccumVec {
+    /// @brief The `N` independent accumulator lanes.
     Ff2Accum lanes[N];
 
+    /// @brief Accumulator of lane `i`, for writing; `i` must be in `[0, N)`.
     [[nodiscard]] AETHER_DEVICEHOST() AETHER_FORCEINLINE() Ff2Accum& lane(int i) { return lanes[i]; }
+    /// @brief Accumulator of lane `i`, for reading; `i` must be in `[0, N)`.
     [[nodiscard]] AETHER_DEVICEHOST() AETHER_FORCEINLINE() const Ff2Accum& lane(int i) const
     {
         return lanes[i];

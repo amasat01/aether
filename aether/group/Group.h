@@ -226,6 +226,7 @@ detail::Membership key(const Plane& plane, Keys keys);
 /** @brief The largest number of lanes of one group of a `key` membership;
  * needed when the body declares scratch. */
 struct MaxSize {
+    /** @brief Largest number of lanes of one group of the membership. */
     long lanes;
 };
 

@@ -30,27 +30,39 @@ struct Traits;
 /// and `bits`.
 template<>
 struct Traits<std::int32_t> {
+    /** @brief The unsigned integer type of the same width. */
     using U                          = std::uint32_t;
+    /** @brief True: the type is signed. */
     static constexpr bool is_signed  = true;
-    static constexpr std::int32_t lo = -2147483647 - 1, hi = 2147483647;
+    /** @brief Smallest representable value. */
+    static constexpr std::int32_t lo = -2147483647 - 1, hi = 2147483647; ///< Largest representable value.
+    /** @brief Width of the type in bits. */
     static constexpr unsigned bits = 32u;
 };
 /// Traits of `std::uint32_t`: unsigned twin, signedness, limits `lo` and `hi`,
 /// and `bits`.
 template<>
 struct Traits<std::uint32_t> {
+    /** @brief The unsigned integer type of the same width. */
     using U                           = std::uint32_t;
+    /** @brief False: the type is unsigned. */
     static constexpr bool is_signed   = false;
-    static constexpr std::uint32_t lo = 0u, hi = 4294967295u;
+    /** @brief Smallest representable value. */
+    static constexpr std::uint32_t lo = 0u, hi = 4294967295u; ///< Largest representable value.
+    /** @brief Width of the type in bits. */
     static constexpr unsigned bits = 32u;
 };
 /// Traits of `std::int64_t`: unsigned twin, signedness, limits `lo` and `hi`,
 /// and `bits`.
 template<>
 struct Traits<std::int64_t> {
+    /** @brief The unsigned integer type of the same width. */
     using U                         = std::uint64_t;
+    /** @brief True: the type is signed. */
     static constexpr bool is_signed = true;
-    static constexpr std::int64_t lo = -9223372036854775807LL - 1, hi = 9223372036854775807LL;
+    /** @brief Smallest representable value. */
+    static constexpr std::int64_t lo = -9223372036854775807LL - 1, hi = 9223372036854775807LL; ///< Largest representable value.
+    /** @brief Width of the type in bits. */
     static constexpr unsigned bits = 64u;
 };
 

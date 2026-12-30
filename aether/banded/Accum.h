@@ -99,9 +99,13 @@ namespace banded {
  * `BandAccumK::combine` gives the same bits on every run.
  */
 struct alignas(16) BandPartial {
+    /// @brief Leading limb of the carrier.
     float hi;
+    /// @brief Second limb of the carrier.
     float lo;
+    /// @brief Residue limb of the carrier.
     float tail;
+    /// @brief Error lane of the compensated fold.
     float c;
 };
 
@@ -114,9 +118,12 @@ struct BandAccumK {
     /// The renormalise period: the unroll factor at which a fold loop's gate folds away (file docstring).
     static constexpr unsigned period = K;
 
+    /// @brief The carrier holding the running sum; starts at zero.
     Band  s{ 0.0f, 0.0f, 0.0f };
+    /// @brief Error lane of the compensated fold; starts at zero.
     float c = 0.0f;
 
+    /// @brief Makes an empty accumulator: zero sum, zero error lane.
     BandAccumK() = default;
 
 private:
@@ -245,6 +252,7 @@ public:
             && detail::floatAsInt(a.s.tail) == detail::floatAsInt(b.s.tail)
             && detail::floatAsInt(a.c) == detail::floatAsInt(b.c);
     }
+    /// @brief True when `a == b` is false; the comparison is bit-wise on the limbs and the error lane.
     [[nodiscard]] friend AETHER_DEVICEHOST() AETHER_FORCEINLINE() bool operator!=(
         const BandAccumK& a, const BandAccumK& b)
     {
@@ -264,9 +272,12 @@ using BandAccum = BandAccumK<16>;
  */
 template<int N>
 struct BandAccumVec {
+    /// @brief The `N` independent accumulator lanes.
     BandAccum lanes[N];
 
+    /// @brief Accumulator of lane `i`, for writing; `i` must be in `[0, N)`.
     [[nodiscard]] AETHER_DEVICEHOST() AETHER_FORCEINLINE() BandAccum& lane(int i) { return lanes[i]; }
+    /// @brief Accumulator of lane `i`, for reading; `i` must be in `[0, N)`.
     [[nodiscard]] AETHER_DEVICEHOST() AETHER_FORCEINLINE() const BandAccum& lane(int i) const
     {
         return lanes[i];

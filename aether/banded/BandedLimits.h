@@ -83,6 +83,7 @@ inline constexpr int kBandedRealDigits = detail::kBandCell8Depth; // 56
 /// @brief The codec's raw tier-1 window, kept named so nothing is hidden by
 /// the margin-respecting envelope below. Not an admissible declaration.
 inline constexpr int kBandedRealCodecFloorExp = detail::kBandCell8FloorExp; // -94
+/// @brief Highest binary exponent of the codec's raw window; not an admissible declaration.
 inline constexpr int kBandedRealCodecCeilingExp = detail::kBandCell8CeilingExp; // 125
 
 /// @brief The admissible envelope: the raw window pulled in by
@@ -90,6 +91,7 @@ inline constexpr int kBandedRealCodecCeilingExp = detail::kBandCell8CeilingExp; 
 /// `bandCell8Admits` accepts at its default margin.
 inline constexpr int kBandedRealMinExp
     = kBandedRealCodecFloorExp + detail::kBandCell8AdmissionMargin; // -86
+/// @brief Highest binary exponent of the admissible envelope: the codec ceiling less the admission margin.
 inline constexpr int kBandedRealMaxExp
     = kBandedRealCodecCeilingExp - detail::kBandCell8AdmissionMargin; // 117
 
@@ -121,6 +123,7 @@ static_assert(!detail::bandCell8Admits(
 /// all-ones one.
 inline constexpr std::uint64_t kBandedRealMaxWord
     = bandedRealWord(kBandedRealMaxExp, 0x7FFFFFu, 0xFFFFFFFFu, false);
+/// @brief Word of `lowest()`: the word of `kBandedRealMaxWord` with the sign set.
 inline constexpr std::uint64_t kBandedRealLowestWord
     = bandedRealWord(kBandedRealMaxExp, 0x7FFFFFu, 0xFFFFFFFFu, true);
 
@@ -146,7 +149,9 @@ inline constexpr std::uint64_t kBandedRealCodecTopWord
  * is the rational approximation of log10(2) that <float.h> uses for
  * FLT_DIG; keeping it integer avoids an FP64 constant expression in a
  * device TU. */
+/// @brief Numerator of 643/2136, a rational approximation of log10(2) used for decimal exponent members.
 inline constexpr int kBandedRealLog10Num = 643;
+/// @brief Denominator of 643/2136, a rational approximation of log10(2) used for decimal exponent members.
 inline constexpr int kBandedRealLog10Den = 2136;
 
 } // namespace banded

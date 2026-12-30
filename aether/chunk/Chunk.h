@@ -55,7 +55,9 @@ public:
     /** @brief Default-constructed empty chunk: nullptr, size 0, kDLCPU[0], alignment 0. */
     Chunk() = default;
 
+    /** @brief Deleted: a chunk owns its allocation, so it cannot be copied; move it instead. */
     Chunk(const Chunk&) = delete;
+    /** @brief Deleted: a chunk owns its allocation, so it cannot be copy-assigned; move-assign it instead. */
     Chunk& operator=(const Chunk&) = delete;
 
     /** @brief Move constructor: leaves `other` an empty chunk. */

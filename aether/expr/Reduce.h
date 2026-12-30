@@ -51,10 +51,12 @@ namespace detail {
 
 template<class T>
 struct SumOp {
+    /** @brief Returns `a + b`. */
     AETHER_DEVICEHOST() constexpr T operator()(T a, T b) const { return a + b; }
 };
 template<class T>
 struct TimesOp {
+    /** @brief Returns `a * b`. */
     AETHER_DEVICEHOST() constexpr T operator()(T a, T b) const { return a * b; }
 };
 /**
@@ -72,6 +74,7 @@ struct TimesOp {
  */
 template<class T>
 struct MaxOp {
+    /** @brief Returns the larger of `a` and `b`: by `>` where `T` has it, else `math::fmax`. */
     AETHER_DEVICEHOST() constexpr T operator()(T a, T b) const
     {
         if constexpr (requires(T x, T y) { x > y ? x : y; }) {
@@ -82,6 +85,7 @@ struct MaxOp {
     }
 };
 struct LogicalAndOp {
+    /** @brief Returns `a && b`. */
     AETHER_DEVICEHOST() constexpr bool operator()(bool a, bool b) const { return a && b; }
 };
 

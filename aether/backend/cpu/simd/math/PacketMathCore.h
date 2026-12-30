@@ -87,8 +87,10 @@ struct Lanes;
 /// or bit pattern, `U` its unsigned twin.
 template<>
 struct Lanes<double> {
+    /// @brief Number of lanes of the scalar carrier: 1.
     static constexpr std::size_t width = 1;
     using L = std::int64_t;   ///< per-lane mask / bit pattern (all-ones = true)
+    /// @brief Unsigned integer type of the same width as a lane, the unsigned twin of `L`.
     using U = std::uint64_t;
 };
 
@@ -134,6 +136,7 @@ struct Lanes<float64x2_t> {
 template<class D>
 using LaneMask = typename Lanes<D>::L;
 
+/// @brief True when `D` is the scalar carrier `double`, false for a vector carrier.
 template<class D>
 inline constexpr bool kScalar = std::is_same_v<D, double>;
 
@@ -213,6 +216,7 @@ AETHER_PM_CMP(eq, ==)
 AETHER_PM_CMP(ne, !=)
 #undef AETHER_PM_CMP
 
+/// @brief Mask per lane that is all-ones where `a` is NaN and all-zero elsewhere.
 template<class D>
 AETHER_PM_INLINE LaneMask<D> isnan(D a)
 {
@@ -258,7 +262,9 @@ AETHER_PM_INLINE bool any(LaneMask<D> m)
     }
 }
 
+/// @brief Bit pattern of the sign bit of a `double`, as a signed integer.
 constexpr std::int64_t kSign = std::int64_t(0x8000000000000000ULL);
+/// @brief Bit pattern that keeps every bit of a `double` but the sign.
 constexpr std::int64_t kAbs = 0x7FFFFFFFFFFFFFFFLL;
 
 /// Absolute value per lane, by clearing the sign bit.
@@ -476,6 +482,7 @@ AETHER_PM_INLINE void ddSqrt(D xh, D xl, D& sh, D& sl)
 //  Integer-valued doubles <-> lane integers, powers of two
 // ─────────────────────────────────────────────────────────────────────────
 
+/// @brief Adding this (1.5 * 2^52) to a double of small magnitude rounds it to an integer held in the low mantissa bits.
 inline constexpr double kRoundMagic = 6755399441055744.0; // 1.5 * 2^52
 
 /// Round to nearest-even integer (current rounding mode), valid for
@@ -551,6 +558,7 @@ struct CarrierOf;
 /// Lane carrier of a width-1 packet: `double`.
 template<>
 struct CarrierOf<1> {
+    /// @brief The scalar carrier type: `double`.
     using type = double;
 };
 #if defined(__SSE2__)

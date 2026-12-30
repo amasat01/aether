@@ -88,6 +88,7 @@ AETHER_PM_INLINE D vrsqrt(D x)
     return select(eq(x, bc<D>(0.0)) | isinf(x) | isnan(x) | lt(x, bc<D>(0.0)), y * select(big, bc<D>(0x1p-100), bc<D>(1.0)), r);
 }
 
+/// @brief Coefficients of the polynomial that gives the starting estimate for the cube root of a mantissa.
 inline constexpr double kCbrtSeed[] = { -0.05836172077613443, 0.43356059182365825, 0.625687226564147 };
 
 /// Cube root of `x` per lane; the sign of `x` is kept.

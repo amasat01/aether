@@ -114,6 +114,7 @@ AETHER_DEVICEHOST() constexpr detail::Constant<T, Extents> constant(const T& v)
 // aether/expr/Assign.h — see this file's docstring for why they live here).
 // ---------------------------------------------------------------------------
 
+/** @brief Assigns `scalar` to this sample; its type must be exactly the element type, or it does not compile. */
 template<class V>
 template<class S>
     requires(!aether_expression<S>)
@@ -126,6 +127,7 @@ AETHER_DEVICEHOST() constexpr SampleRef<V>& SampleRef<V>::operator=(const S& sca
     return *this;
 }
 
+/** @brief Adds `scalar` to this sample; its type must be exactly the element type, or it does not compile. */
 template<class V>
 template<class S>
     requires(!aether_expression<S>)
@@ -138,6 +140,7 @@ AETHER_DEVICEHOST() constexpr SampleRef<V>& SampleRef<V>::operator+=(const S& sc
     return *this;
 }
 
+/** @brief Subtracts `scalar` from this sample; its type must be exactly the element type, or it does not compile. */
 template<class V>
 template<class S>
     requires(!aether_expression<S>)

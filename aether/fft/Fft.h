@@ -68,6 +68,7 @@ enum class Norm { Backward, Forward, Ortho };
 
 /// The loop used when a caller gives none: runs the chunks in order on the calling thread.
 struct SerialLoop {
+    /// @brief Calls `chunkBody(c)` for `c` from 0 to `count - 1`, in order, on the calling thread.
     template <class F> void operator()(std::size_t count, F&& chunkBody) const {
         for (std::size_t c = 0; c < count; ++c) chunkBody(c);
     }

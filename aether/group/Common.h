@@ -22,7 +22,9 @@ namespace aether {
 
 /** @brief One axis of a launch: its label and its extent in samples. */
 struct GridAxis {
+    /** @brief Name of the axis, as a null-terminated string. */
     const char* label;
+    /** @brief Number of samples along the axis. */
     std::size_t extent;
 };
 

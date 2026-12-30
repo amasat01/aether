@@ -326,15 +326,19 @@ AETHER_DEVICEHOST() constexpr void matMat(Out&& out, const L& l, const R& r)
 template<class X>
 class Transposed {
 public:
+    /** @brief Element type of the transposed operand. */
     using element_type    = typename std::remove_cvref_t<X>::element_type;
+    /** @brief Element extents of the transpose: the two extents of the operand swapped. */
     using element_extents = extents<detail::ext_t<X>::static_extent(1), detail::ext_t<X>::static_extent(0)>;
 
+    /** @brief Wraps `x`, which must be of rank 2 or it does not compile; `x` is referenced, not copied. */
     AETHER_DEVICEHOST() constexpr explicit Transposed(const X& x)
         : x_(x)
     {
         static_assert(detail::ext_t<X>::Rank == 2, "rt::transposed: only rank-2 operands are supported");
     }
 
+    /** @brief The element at row `r` and column `c`: the operand's element at row `c` and column `r`. */
     AETHER_DEVICEHOST() constexpr decltype(auto) at(std::size_t r, std::size_t c) const
     {
         return detail::at(x_, c, r);

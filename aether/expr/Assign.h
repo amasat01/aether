@@ -251,9 +251,12 @@ using ItemFromExtents = typename ItemFromExtentsImpl<T, Extents, std::make_index
 template<class V>
 class SampleRef {
 public:
+    /** @brief Element type of the referenced view. */
     using element_type = typename V::element_type;
+    /** @brief Element extents of the referenced view. */
     using element_extents = typename V::element_extents;
 
+    /** @brief Makes a proxy for sample `i` of `view`; it keeps a reference to `view` and a copy of `i`. */
     AETHER_DEVICEHOST() constexpr SampleRef(V& view, const SampleIndex& i)
         : view_(view)
         , i_(i)
@@ -366,9 +369,12 @@ private:
 template<class V>
 class ConstSampleRef {
 public:
+    /** @brief Element type of the referenced view. */
     using element_type = typename V::element_type;
+    /** @brief Element extents of the referenced view. */
     using element_extents = typename V::element_extents;
 
+    /** @brief Makes a read-only proxy for sample `i` of `view`; it keeps a reference to `view` and a copy of `i`. */
     AETHER_DEVICEHOST() constexpr ConstSampleRef(V& view, const SampleIndex& i)
         : view_(view)
         , i_(i)
@@ -441,6 +447,7 @@ AETHER_DEVICEHOST() constexpr Item<T, Es...>::Item(const E& expr)
     detail::assign(SampleIndex::make(0), *this, expr);
 }
 
+/** @brief Assigns the expression `expr` to this item; the element type and extents must match, or it does not compile. */
 template<class T, std::size_t... Es>
 template<class E>
 AETHER_DEVICEHOST() constexpr Item<T, Es...>& Item<T, Es...>::operator=(const E& expr)

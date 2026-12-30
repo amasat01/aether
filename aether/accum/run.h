@@ -90,9 +90,13 @@ namespace run {
  *         for a plain run) and the partial `(s, c)`. Unused on the device. */
 template<class E>
 struct Open {
+    /** @brief Address of the slot being summed; null when no run is open. */
     E* slot = nullptr;
+    /** @brief Address of the companion of the slot; null for a plain run. */
     E* comp = nullptr;
+    /** @brief Partial sum of the open run. */
     E s     = E(0);
+    /** @brief Partial rounding error (companion) of the open run. */
     E c     = E(0);
 };
 

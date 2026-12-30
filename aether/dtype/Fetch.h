@@ -79,14 +79,18 @@ struct Fetch;
 /** @brief `double` -> `int2` two-word fetch. */
 template<>
 struct Fetch<double> {
+    /** @brief The type a texture fetch returns for a `double`: `int2`, the two words of its bit pattern. */
     using type = int2;
+    /** @brief True: the fetched value must be converted back to a `double`. */
     static constexpr bool needsConversion = true;
 };
 
 /** @brief `float` -> `float` direct fetch, no conversion. */
 template<>
 struct Fetch<float> {
+    /** @brief The type a texture fetch returns for a `float`: `float`. */
     using type = float;
+    /** @brief False: the fetched value is already a `float`. */
     static constexpr bool needsConversion = false;
 };
 

@@ -68,42 +68,62 @@ struct Packet;
 /// surface as the wider packets.
 template<class DataT>
 struct Packet<DataT, 1> {
+    /** @brief Mask type of this packet: one boolean lane. */
     using MaskT = PacketMask<DataT, 1>;
+    /** @brief Number of lanes: 1. */
     static constexpr std::size_t width = 1;
 
+    /** @brief The single lane value. */
     DataT val_;
 
+    /** @brief Makes a packet whose lane is left uninitialized. */
     Packet() = default;
+    /** @brief Makes a packet whose lane holds `v`. */
     explicit Packet(DataT v)
         : val_(v)
     {
     }
 
+    /** @brief Packet whose lane holds `v`. */
     static Packet broadcast(DataT v) { return Packet{ v }; }
+    /** @brief Packet whose lane holds zero. */
     static Packet zero() { return Packet{ DataT{ 0 } }; }
 
+    /** @brief Reads one value from `p`. */
     static Packet load(const DataT* p) { return Packet{ *p }; }
+    /** @brief Writes the lane of `a` to `*p`. */
     static void store(DataT* p, Packet a) { *p = a.val_; }
+    /** @brief Reads `*p` where the mask lane is set; the lane is zero where it is not (and `p` is not read). */
     static Packet maskLoad(const DataT* p, MaskT m) { return m.mask_ ? Packet{ *p } : zero(); }
+    /** @brief Writes the lane of `a` to `*p` only where the mask lane is set. */
     static void maskStore(DataT* p, MaskT m, Packet a)
     {
         if (m.mask_)
             *p = a.val_;
     }
 
+    /** @brief Lane-wise sum. */
     friend Packet operator+(Packet a, Packet b) { return Packet{ a.val_ + b.val_ }; }
+    /** @brief Lane-wise difference. */
     friend Packet operator-(Packet a, Packet b) { return Packet{ a.val_ - b.val_ }; }
+    /** @brief Lane-wise product. */
     friend Packet operator*(Packet a, Packet b) { return Packet{ a.val_ * b.val_ }; }
+    /** @brief Lane-wise quotient. */
     friend Packet operator/(Packet a, Packet b) { return Packet{ a.val_ / b.val_ }; }
+    /** @brief Lane-wise negation. */
     Packet operator-() const { return Packet{ -val_ }; }
 
+    /** @brief `a * b + c` per lane, written as a multiply and an add; no fused operation is requested. */
     friend Packet fmadd(Packet a, Packet b, Packet c) { return Packet{ a.val_ * b.val_ + c.val_ }; }
 
     /** @brief `mask ? a : b`, lane-wise — here just the C++ ternary (Width==1). */
     friend Packet select(MaskT m, Packet a, Packet b) { return m.mask_ ? a : b; }
 
+    /** @brief Mask set where `a >= b`. */
     friend MaskT cmpGe(Packet a, Packet b) { return MaskT{ a.val_ >= b.val_ }; }
+    /** @brief Mask set where `a < b`. */
     friend MaskT cmpLt(Packet a, Packet b) { return MaskT{ a.val_ < b.val_ }; }
+    /** @brief Mask set where `a > b`. */
     friend MaskT cmpGt(Packet a, Packet b) { return MaskT{ a.val_ > b.val_ }; }
 };
 

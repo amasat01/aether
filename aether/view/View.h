@@ -154,9 +154,13 @@ class View : public Expression<View<T, Extents, Layout, Volatile, ReadOnly>, T> 
     static_assert(!(Volatile && ReadOnly), "View: Volatile and ReadOnly are contradictory");
 
 public:
+    /** @brief Element type, as given. */
     using element_type = T;
+    /** @brief The extents type, as given. */
     using extents_type = Extents;
+    /** @brief The layout type, as given. */
     using layout_type = Layout;
+    /** @brief The layout's mapping over the extents. */
     using mapping_type = typename Layout::template mapping<Extents>;
     /** @brief The (possibly volatile-qualified) underlying pointer type. */
     using pointer = std::conditional_t<Volatile, volatile T*, T*>;
@@ -179,8 +183,10 @@ public:
     // declaration is automatically host+device eligible under nvcc, which
     // warns (#20012-D) that an explicit annotation is redundant (see
     // aether/device/Device.h's own note).
+    /** @brief Makes a view with a null pointer, value-initialized mapping and the host device. */
     constexpr View() = default;
 
+    /** @brief Makes a view over the memory at `data` laid out by `map` on device `dev`; the memory is not owned. */
     AETHER_DEVICEHOST() constexpr View(T* data, const mapping_type& map, Device dev)
         : data_(data)
         , map_(map)

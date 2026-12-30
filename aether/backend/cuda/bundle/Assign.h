@@ -148,9 +148,12 @@ AETHER_DEVICEHOST() void bundleAssign(
 template<class V, std::size_t W>
 class BundleRef {
 public:
+    /** @brief Element type of the referenced view. */
     using element_type = typename V::element_type;
+    /** @brief Element extents of the referenced view. */
     using element_extents = typename V::element_extents;
 
+    /** @brief Makes a proxy for the bundle `bi` of `view`; it keeps a reference to `view` and a copy of `bi`. */
     AETHER_DEVICEHOST() constexpr BundleRef(V& view, const BundleIndex<W>& bi)
         : view_(view)
         , bi_(bi)
@@ -220,9 +223,12 @@ private:
 template<class V, std::size_t W>
 class ConstBundleRef {
 public:
+    /** @brief Element type of the referenced view. */
     using element_type = typename V::element_type;
+    /** @brief Element extents of the referenced view. */
     using element_extents = typename V::element_extents;
 
+    /** @brief Makes a read-only proxy for the bundle `bi` of `view`; it keeps a reference to `view` and a copy of `bi`. */
     AETHER_DEVICEHOST() constexpr ConstBundleRef(V& view, const BundleIndex<W>& bi)
         : view_(view)
         , bi_(bi)
@@ -250,6 +256,7 @@ private:
 // declarations + this file's docstring for why).
 // ---------------------------------------------------------------------------
 
+/** @brief Out-of-line definition of the non-const bundle overload: the assignment-target proxy for bundle `bi` of this view. */
 template<class T, class Extents, class Layout, bool Volatile, bool ReadOnly>
 template<std::size_t W>
 AETHER_DEVICEHOST() constexpr BundleRef<View<T, Extents, Layout, Volatile, ReadOnly>, W> View<T, Extents, Layout,

@@ -50,6 +50,7 @@ namespace geometry {
 /** @brief Four values of one sample, returned by value. */
 template<class Real>
 struct Vec4 {
+    /** @brief The four values: `v[0]` is the hit flag, `v[1]` to `v[3]` are the primitive's outputs (see the file header). */
     Real v[4];
 };
 

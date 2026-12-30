@@ -74,6 +74,7 @@ class Item : public Expression<Item<T, Es...>, T> {
     static_assert(((Es != dyn) && ...), "Item: every extent must be static (dyn is not allowed)");
 
 public:
+    /** @brief Scalar element type of the item. */
     using element_type = T;
     /** @brief An `Item`'s own shape is its element shape. */
     using element_extents = extents<Es...>;
@@ -86,6 +87,7 @@ public:
     static constexpr std::size_t Size = (Es * ... * std::size_t{ 1 });
 
     // No AETHER_DEVICEHOST() here — see the note on aether::View's default ctor.
+    /** @brief Makes an item whose elements are all zero (value-initialized). */
     constexpr Item() = default;
 
     /**
@@ -231,6 +233,7 @@ public:
         static_assert(sizeof...(Idxs) == Rank, "Item::operator(): wrong number of indices");
         return data_[offset_(static_cast<std::size_t>(idxs)...)];
     }
+    /** @brief Const overload: read-only access to the element at the given indices; the index count must equal `Rank`. */
     template<class... Idxs>
     AETHER_DEVICEHOST() constexpr const T& operator()(Idxs... idxs) const
     {
@@ -245,6 +248,7 @@ public:
         static_assert(sizeof...(Is) == Rank, "Item::get<Is...>(): wrong number of indices");
         return data_[offset_(Is...)];
     }
+    /** @brief Const overload: read-only access to the element at the compile-time indices `Is...`; their count must equal `Rank`. */
     template<std::size_t... Is>
     AETHER_DEVICEHOST() constexpr const T& get() const
     {
@@ -252,8 +256,11 @@ public:
         return data_[offset_(Is...)];
     }
 
+    /** @brief Pointer to the first element of the contiguous storage. */
     AETHER_DEVICEHOST() constexpr T* data() { return data_.data(); }
+    /** @brief Const overload: read-only pointer to the first element of the contiguous storage. */
     AETHER_DEVICEHOST() constexpr const T* data() const { return data_.data(); }
+    /** @brief Number of elements, the product of the extents `Es...`. */
     AETHER_DEVICEHOST() static constexpr std::size_t size() { return Size; }
 
 private:

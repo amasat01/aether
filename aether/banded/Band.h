@@ -191,8 +191,10 @@ struct Band {
     // member on its first declaration is automatically host+device eligible
     // under nvcc, which warns (#20012-D) that an explicit annotation is
     // redundant (see aether/dtype/DType.h's own note).
+    /// @brief Makes a carrier whose limbs are left uninitialized.
     Band() = default;
 
+    /// @brief Makes a carrier from the limbs `h`, `l` and `t`; nothing is normalized.
     AETHER_DEVICEHOST() AETHER_FORCEINLINE() constexpr Band(float h, float l, float t)
         : hi(h)
         , lo(l)
@@ -208,10 +210,12 @@ struct Band {
         : Band(detail::normalizeLimbs(r.hi, r.lo, r.tail))
     {
     }
+    /// @brief Bridges a cancelling-sum state whose operands were all normalized: the limbs are normalized.
     AETHER_DEVICEHOST() AETHER_FORCEINLINE() Band(detail::BandRawCancelN r)
         : Band(detail::normalize(r))
     {
     }
+    /// @brief Bridges a general cancelling-sum state: the limbs are normalized with the safe normalization.
     AETHER_DEVICEHOST() AETHER_FORCEINLINE() Band(detail::BandRawCancel r)
         : Band(detail::normalizeSafe(r))
     {
@@ -252,16 +256,19 @@ struct Band {
         return detail::div(a, b);
     }
 
+    /// @brief `a = a + b`; returns `a`.
     friend AETHER_DEVICEHOST() AETHER_FORCEINLINE() Band& operator+=(Band& a, Band b)
     {
         a = Band(a + b);
         return a;
     }
+    /// @brief `a = a - b`; returns `a`.
     friend AETHER_DEVICEHOST() AETHER_FORCEINLINE() Band& operator-=(Band& a, Band b)
     {
         a = Band(a - b);
         return a;
     }
+    /// @brief `a = a * b`; returns `a`.
     friend AETHER_DEVICEHOST() AETHER_FORCEINLINE() Band& operator*=(Band& a, Band b)
     {
         a = Band(a * b);
@@ -274,27 +281,35 @@ struct Band {
     //
     // One constrained template per op and per operand order. @see
     // BandWallFamily for what is walled and why.
+    /// @brief Deleted: a `Band` plus an operand of the family `BandWallFamily` names does not compile.
     template<typename O>
         requires BandWallFamily<O>
     friend Band operator+(Band, const O&) = delete;
+    /// @brief Deleted: an operand of the family `BandWallFamily` names plus a `Band` does not compile.
     template<typename O>
         requires BandWallFamily<O>
     friend Band operator+(const O&, Band) = delete;
+    /// @brief Deleted: a `Band` minus an operand of the family `BandWallFamily` names does not compile.
     template<typename O>
         requires BandWallFamily<O>
     friend Band operator-(Band, const O&) = delete;
+    /// @brief Deleted: an operand of the family `BandWallFamily` names minus a `Band` does not compile.
     template<typename O>
         requires BandWallFamily<O>
     friend Band operator-(const O&, Band) = delete;
+    /// @brief Deleted: a `Band` times an operand of the family `BandWallFamily` names does not compile.
     template<typename O>
         requires BandWallFamily<O>
     friend Band operator*(Band, const O&) = delete;
+    /// @brief Deleted: an operand of the family `BandWallFamily` names times a `Band` does not compile.
     template<typename O>
         requires BandWallFamily<O>
     friend Band operator*(const O&, Band) = delete;
+    /// @brief Deleted: a `Band` divided by an operand of the family `BandWallFamily` names does not compile.
     template<typename O>
         requires BandWallFamily<O>
     friend Band operator/(Band, const O&) = delete;
+    /// @brief Deleted: an operand of the family `BandWallFamily` names divided by a `Band` does not compile.
     template<typename O>
         requires BandWallFamily<O>
     friend Band operator/(const O&, Band) = delete;

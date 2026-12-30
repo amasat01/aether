@@ -50,7 +50,9 @@ namespace aether {
  *        granularity (default 32).
  */
 struct PartitionSpec {
+    /** @brief Number of blocks the sample mode is split into. */
     std::size_t parts;
+    /** @brief Granularity in samples to which each block pitch is rounded up; default 32. */
     std::size_t pad_to = 32;
 };
 

@@ -55,6 +55,7 @@ namespace aether {
  */
 class ReplicaSet {
 public:
+    /** @brief Makes an empty set with no replicas. */
     ReplicaSet() = default;
 
     /** @brief Allocate one `Chunk` of `bytes` bytes (aligned to `alignment`)
@@ -119,6 +120,7 @@ private:
 template<class T, transport Transport = StreamTransport>
 class Replica {
 public:
+    /** @brief Makes an empty replica with no storage. */
     Replica() = default;
 
     /** @brief Allocate one `Chunk` of `count * sizeof(T)` bytes (aligned to

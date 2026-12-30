@@ -32,9 +32,12 @@ namespace aether {
 namespace simd {
 namespace pm {
 
-inline constexpr double kPiHi = 3.141592653589793, kPiLo = 1.2246467991473532e-16;
-inline constexpr double kPio2Hi = 1.5707963267948966, kPio2Lo = 6.123233995736766e-17;
-inline constexpr double kPio4Hi = 0.7853981633974483, kPio4Lo = 3.061616997868383e-17;
+/// @brief High part of pi as doubles; their sum carries more precision than one double.
+inline constexpr double kPiHi = 3.141592653589793, kPiLo = 1.2246467991473532e-16; ///< Low part of pi as doubles; their sum carries more precision than one double.
+/// @brief High part of pi/2 as doubles; their sum carries more precision than one double.
+inline constexpr double kPio2Hi = 1.5707963267948966, kPio2Lo = 6.123233995736766e-17; ///< Low part of pi/2 as doubles; their sum carries more precision than one double.
+/// @brief High part of pi/4 as doubles; their sum carries more precision than one double.
+inline constexpr double kPio4Hi = 0.7853981633974483, kPio4Lo = 3.061616997868383e-17; ///< Low part of pi/4 as doubles; their sum carries more precision than one double.
 
 /// atan(u) = u + u z A(z), z = u^2 <= tan(pi/8)^2.
 inline constexpr double kAtanA[] = {

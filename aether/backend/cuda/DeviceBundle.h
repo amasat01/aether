@@ -71,6 +71,7 @@ namespace aether {
 template<class T, std::size_t W, std::size_t... Es>
 class DeviceBundle : public Expression<DeviceBundle<T, W, Es...>, T> {
 public:
+    /** @brief Scalar element type of the bundle. */
     using element_type = T;
     /** @brief L3 element protocol: a `DeviceBundle`'s own shape IS its element shape. */
     using element_extents = extents<Es...>;
@@ -86,6 +87,7 @@ public:
 
     // No AETHER_DEVICEHOST() here — see the note on aether::View's/Item's
     // default ctor (macros.h #20012-D: nvcc auto-annotates `= default`).
+    /** @brief Makes a bundle whose storage is value-initialized (zero). */
     constexpr DeviceBundle() = default;
 
     /** @brief Lane `k`'s scalar for component `Is...` (compile-time multi-index) — read/write. */
@@ -121,6 +123,7 @@ public:
 
     /** @brief Raw pointer to the underlying storage (element-major, lane-minor — see file docstring). */
     AETHER_DEVICEHOST() constexpr T* data() { return data_.data(); }
+    /** @brief Const overload: read-only pointer to the storage. */
     AETHER_DEVICEHOST() constexpr const T* data() const { return data_.data(); }
     /** @brief Total scalar count, `Size * W`. */
     AETHER_DEVICEHOST() static constexpr std::size_t size() { return Size * W; }

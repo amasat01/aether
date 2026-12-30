@@ -108,6 +108,7 @@ struct alignas(8) BandCell8 {
     {
         return a.w == b.w;
     }
+    /// @brief True when the packed words differ (the negation of `==`).
     [[nodiscard]] friend AETHER_DEVICEHOST() AETHER_FORCEINLINE() bool operator!=(
         BandCell8 a, BandCell8 b)
     {

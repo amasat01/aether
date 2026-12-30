@@ -98,6 +98,7 @@ struct alignas(8) BandPair {
     /// buffers and `cudaMemcpy`).
     BandPair() = default;
 
+    /// @brief Makes a pair from the limbs `h` (leading) and `l` (second).
     AETHER_DEVICEHOST() AETHER_FORCEINLINE() constexpr BandPair(float h, float l)
         : hi(h)
         , lo(l)
@@ -181,11 +182,13 @@ struct alignas(8) BandPair {
     // one for arithmetic (which does not use it). Float semantics
     // otherwise: NaN limbs are unequal to themselves, `-0.0f` equals
     // `+0.0f`.
+    /// @brief True when both limbs compare equal as floats: a NaN limb is unequal to itself and `-0.0f` equals `+0.0f`.
     [[nodiscard]] friend AETHER_DEVICEHOST() AETHER_FORCEINLINE() bool operator==(
         BandPair a, BandPair b)
     {
         return a.hi == b.hi && a.lo == b.lo;
     }
+    /// @brief True when `a == b` is false.
     [[nodiscard]] friend AETHER_DEVICEHOST() AETHER_FORCEINLINE() bool operator!=(
         BandPair a, BandPair b)
     {

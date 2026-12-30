@@ -90,10 +90,12 @@ public:
     /** @brief `hostView()`/`deviceView()`'s return type: pitch =
      *         `capacity()` (quantised), shape = `samples()`. */
     using ViewT = View<T, Extents, layout_stride>;
+    /** @brief Read-only strided view type: `ViewT` over `const T`. */
     using ConstViewT = View<const T, Extents, layout_stride>;
     /** @brief `hostPacked()`/`devicePacked()`'s return type: the original
      *         compact accessor — valid only when `capacity() == samples()`. */
     using PackedViewT = View<T, Extents, layout_right>;
+    /** @brief Read-only packed view type: `PackedViewT` over `const T`. */
     using ConstPackedViewT = View<const T, Extents, layout_right>;
 
     /** @brief Allocate storage for `n_samples` items of shape `Es...`.
@@ -227,10 +229,15 @@ public:
 #else
     /** @brief `AETHER_CPP_MODE`: the same single chunk as `hostView()`. */
     ViewT deviceView() { return hostView(); }
+    /** @brief Read-only view; the same as `hostView() const`. */
     ConstViewT deviceView() const { return hostView(); }
+    /** @brief Writable packed view; the same as `hostPacked()`. */
     PackedViewT devicePacked() { return hostPacked(); }
+    /** @brief Read-only packed view; the same as `hostPacked() const`. */
     ConstPackedViewT devicePacked() const { return hostPacked(); }
+    /** @brief Writable view of the reserved tail; the same as `hostSpare()`. */
     ViewT deviceSpare() { return hostSpare(); }
+    /** @brief Read-only view of the reserved tail; the same as `hostSpare() const`. */
     ConstViewT deviceSpare() const { return hostSpare(); }
 #endif
 

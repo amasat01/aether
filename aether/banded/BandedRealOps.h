@@ -118,6 +118,7 @@ template<typename A>
  * There is deliberately no `operator/=`: `Band` has none, and giving the storage
  * face a spelling its own working carrier refuses would be worse than the
  * omission. */
+/// @brief `a += b` for a banded operand `b`: decodes `a`, applies one certified add and packs the result back into `a`; returns `a`.
 template<typename B>
     requires IsBandedFamily<B>
 AETHER_DEVICEHOST() AETHER_FORCEINLINE() BandedReal& operator+=(BandedReal& a, B b)

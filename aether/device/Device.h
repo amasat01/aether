@@ -28,6 +28,7 @@ struct Device {
     // No AETHER_DEVICEHOST() here: a `= default` special member on its
     // first declaration is automatically host+device eligible under nvcc,
     // which warns (#20012-D) that an explicit annotation is redundant.
+    /** @brief Makes the host device: kind `kDLCPU`, index 0. */
     constexpr Device() = default;
 
     /** @brief Construct from a device kind and (optional) device index. */
@@ -55,11 +56,13 @@ struct Device {
     AETHER_DEVICEHOST() constexpr bool is_cuda_host() const { return raw.device_type == kDLCUDAHost; }
 };
 
+/** @brief True when both devices have the same kind and the same index. */
 AETHER_DEVICEHOST() constexpr bool operator==(const Device& a, const Device& b)
 {
     return a.raw.device_type == b.raw.device_type && a.raw.device_id == b.raw.device_id;
 }
 
+/** @brief True when `a == b` is false. */
 AETHER_DEVICEHOST() constexpr bool operator!=(const Device& a, const Device& b)
 {
     return !(a == b);

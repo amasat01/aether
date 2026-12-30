@@ -39,6 +39,7 @@ struct LowerTriangular {
     /** @brief Number of stored (lower-triangular) entries. */
     static constexpr std::size_t packedSize = VD * (VD + 1) / 2;
 
+    /** @brief The stored entries, `packedSize` of them. */
     Real data[packedSize];
 
     /** @brief Mutable access to entry `(r, c)` (requires `c <= r`). */

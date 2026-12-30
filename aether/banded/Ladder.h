@@ -41,6 +41,7 @@ namespace banded {
 /// `certifiedBits` member by design).
 template<typename E, typename = void>
 struct CarrierCertifiedBits {
+    /// @brief Certified width in bits for a carrier that declares none: 53.
     static constexpr int value = 53;
 };
 /// @brief Specialization: any carrier that does declare a
@@ -48,8 +49,10 @@ struct CarrierCertifiedBits {
 /// `Ff2` = 45).
 template<typename E>
 struct CarrierCertifiedBits<E, std::void_t<decltype(std::remove_cvref_t<E>::certifiedBits)>> {
+    /// @brief The `certifiedBits` the carrier declares.
     static constexpr int value = static_cast<int>(std::remove_cvref_t<E>::certifiedBits);
 };
+/// @brief Certified width in bits of carrier `E`: its declared `certifiedBits`, or 53 when it declares none.
 template<typename E>
 inline constexpr int carrierCertifiedBits_v = CarrierCertifiedBits<E>::value;
 
@@ -61,7 +64,9 @@ inline constexpr int carrierCertifiedBits_v = CarrierCertifiedBits<E>::value;
 /// the carrier's conservative certified effective width.
 template<typename Carrier>
 struct Rung {
+    /// @brief The carrier type of this rung.
     using carrier                      = Carrier;
+    /// @brief Certified width in bits of the carrier.
     static constexpr int certifiedBits = carrierCertifiedBits_v<Carrier>;
 };
 
@@ -70,6 +75,7 @@ struct Rung {
 /// ordered.
 template<typename... Rungs>
 struct Ladder {
+    /// @brief Number of rungs in the ladder.
     static constexpr int size = sizeof...(Rungs);
 };
 
@@ -100,12 +106,14 @@ struct LadderPick;
 /// head rung's carrier as `T_`.
 template<int Bits, typename Head, typename Tail>
 struct LadderPick<Bits, Head, Tail, true> {
+    /// @brief The carrier of the head rung, which certifies the demanded bits.
     using T_ = typename Head::carrier; // narrowest certifying rung -- stop here
 };
 /// Selection step of `LadderSelect`: with `HeadCertifies` false it continues
 /// with the rungs of `Tail`.
 template<int Bits, typename Head, typename Tail>
 struct LadderPick<Bits, Head, Tail, false> {
+    /// @brief The carrier selected from the rungs of `Tail`, since the head rung does not certify the demanded bits.
     using T_ = typename LadderSelect<Bits, Tail>::T_; // keep climbing
 };
 
@@ -113,6 +121,7 @@ struct LadderPick<Bits, Head, Tail, false> {
 /// least `Bits`; `T_` is its carrier.
 template<int Bits, typename R0, typename... Rs>
 struct LadderSelect<Bits, Ladder<R0, Rs...>> {
+    /// @brief The carrier of the first rung that certifies at least `Bits`.
     using T_ = typename LadderPick<Bits, R0, Ladder<Rs...>, (R0::certifiedBits >= Bits)>::T_;
 };
 
@@ -121,6 +130,7 @@ template<int Bits>
 struct LadderSelect<Bits, Ladder<>> {
     static_assert(
         kNoRungCertifies<Bits>, "LadderSelect: no ladder rung certifies the requested Bits demand.");
+    /// @brief Unused: `void`; the static assertion refuses a ladder with no rung that certifies `Bits`.
     using T_ = void;
 };
 
@@ -139,6 +149,7 @@ concept IsBandedStorageDomain = std::same_as<T, aether::banded::BandedReal>;
 /// storage domain is unaffected by this selector).
 template<int Bits, typename StorageT, typename Enable = void>
 struct BandedDemandType {
+    /// @brief The storage type itself: a type outside the banded storage domain is not changed by a demand.
     using T_ = StorageT;
 };
 
@@ -154,6 +165,7 @@ struct BandedDemandType<Bits, T, std::enable_if_t<IsBandedStorageDomain<T>>> {
         "demand has a certified rung -- widen the ladder before requesting a "
         "new width. (A demand landing in a gap -- 25..44 or 46..52 -- has no "
         "certifying rung and is a hard error.)");
+    /// @brief The carrier of the first rung of `BandedLadder` that certifies at least `Bits`.
     using T_ = typename LadderSelect<Bits, BandedLadder>::T_;
 };
 

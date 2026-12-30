@@ -64,6 +64,7 @@ namespace aether {
 template<class T, std::size_t W, std::size_t... Es>
 class PacketItem : public Expression<PacketItem<T, W, Es...>, T> {
 public:
+    /** @brief Scalar element type of each lane of every packet. */
     using element_type = T;
     /** @brief L2 element protocol: a `PacketItem`'s own shape IS its element shape. */
     using element_extents = extents<Es...>;
@@ -77,8 +78,10 @@ public:
     /** @brief SIMD lane count of every packet this `PacketItem` stores. */
     static constexpr std::size_t width = W;
 
+    /** @brief The packet type stored for each element: `W` lanes of `T`. */
     using PacketT = simd::Packet<T, W>;
 
+    /** @brief Makes an item whose packets are all value-initialized (zero). */
     PacketItem() = default;
 
     /** @brief Read component `Is...` (compile-time multi-index). */
@@ -116,7 +119,9 @@ public:
 
     /** @brief Raw pointer to the underlying packet storage (one `Packet<T,W>` per element). */
     PacketT* data() { return data_; }
+    /** @brief Const overload: read-only pointer to the packet storage. */
     const PacketT* data() const { return data_; }
+    /** @brief Number of elements, the product of the mode extents `Es...`. */
     static constexpr std::size_t size() { return Size; }
 
 private:

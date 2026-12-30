@@ -19,16 +19,19 @@ namespace aether::contract {
 
 /** @brief Tag of a sum or a scatter that adds in sample order. */
 struct Ordered { };
+/** @brief The value of tag `Ordered`. */
 inline constexpr Ordered ordered{ };
 
 /** @brief Tag of a sum or a scatter that carries the rounding error of each
  * addition along. */
 struct Compensated { };
+/** @brief The value of tag `Compensated`. */
 inline constexpr Compensated compensated{ };
 
 /** @brief Tag of a scatter that states no rule: the build chooses how the adds
  * that meet at one key combine. */
 struct Automatic { };
+/** @brief The value of tag `Automatic`. */
 inline constexpr Automatic automatic{ };
 
 } // namespace aether::contract

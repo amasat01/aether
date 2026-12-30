@@ -32,6 +32,7 @@ namespace aether {
 namespace simd {
 namespace pm {
 
+/** @brief Lookup table for `exp`: 128 pairs of bit patterns (the correction `t_i` and the scaled `2^(i/128)`) as described in the file header. */
 inline constexpr std::uint64_t kExpTab[256] = {
     0x0000000000000000ULL, 0x3ff0000000000000ULL,
     0x3c9b3b4f1a88bf6eULL, 0x3feff63da9fb3335ULL,
@@ -163,6 +164,7 @@ inline constexpr std::uint64_t kExpTab[256] = {
     0x3c5305c14160cc89ULL, 0x3feff3c22b8f71f1ULL,
 };
 
+/** @brief Lookup table for `log`: 128 pairs of bit patterns (`1/c_i` and `log c_i`) as described in the file header. */
 inline constexpr std::uint64_t kLogTab[256] = {
     0x3ff734f0c55b79d1ULL, 0xbfd7cc7f7dfab000ULL,
     0x3ff713786d997676ULL, 0xbfd76feecb8c1000ULL,

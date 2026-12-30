@@ -19,11 +19,13 @@ namespace order {
 /** @brief Tag of `Group::sum`: add the members' values one after another, in
  * the order of their samples. */
 struct Sample { };
+/** @brief The value of tag `Sample`. */
 inline constexpr Sample sample{ };
 
 /** @brief The retired name of `order::sample`: a sum given it does not
  * compile, and the error names `order::sample`. */
 struct Lane { };
+/** @brief The value of tag `Lane`. */
 inline constexpr Lane lane{ };
 } // namespace order
 
@@ -37,6 +39,7 @@ inline constexpr bool retired = false;
 /** @brief Tag of `Group::scan`: the running sum leaves out the lane's own
  * value. */
 struct Exclusive { };
+/** @brief The value of tag `Exclusive`. */
 inline constexpr Exclusive exclusive{ };
 
 /** @brief An edge rule of `aether/view/Edge.h` that returns an index
@@ -53,6 +56,7 @@ using EdgeRule = std::size_t (*)(int, std::size_t);
 template<std::size_t Extent>
 class Axis {
 public:
+    /** @brief Makes an axis with no label (a null pointer). */
     constexpr Axis() = default;
     /** @brief The axis named `label`, as the launch hands it to the kernel. */
     AETHER_DEVICEHOST()

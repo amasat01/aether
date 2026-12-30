@@ -44,6 +44,7 @@ inline constexpr std::uint64_t DEFAULT_SEED = 0xFE7A5EED0C0FFEE5ULL;
 AETHER_DEVICEHOST() inline Generator seed(std::uint64_t s) { return Generator(s); }
 
 // ----- uniform ---------------------------------------------------------
+/** @brief Per-component uniform draws `lo + (hi - lo) * u`, `u` strictly inside (0, 1), from a generator with the default seed. */
 template<class Real, std::size_t VD>
 AETHER_DEVICEHOST() auto uniform(Real lo, Real hi)
 {
@@ -51,6 +52,7 @@ AETHER_DEVICEHOST() auto uniform(Real lo, Real hi)
 }
 
 // ----- normal ------------------------------------------------------------
+/** @brief Per-component normal draws with mean `mean` and standard deviation `sd`, from a generator with the default seed. */
 template<class Real, std::size_t VD>
 AETHER_DEVICEHOST() auto normal(Real mean, Real sd)
 {
@@ -58,6 +60,7 @@ AETHER_DEVICEHOST() auto normal(Real mean, Real sd)
 }
 
 // ----- lognormal -----------------------------------------------------------
+/** @brief Per-component lognormal draws with parameters `mu` and `sigma`, from a generator with the default seed. */
 template<class Real, std::size_t VD>
 AETHER_DEVICEHOST() auto lognormal(Real mu, Real sigma)
 {
@@ -65,6 +68,7 @@ AETHER_DEVICEHOST() auto lognormal(Real mu, Real sigma)
 }
 
 // ----- exponential ---------------------------------------------------------
+/** @brief Per-component exponential draws with rate `lambda`, from a generator with the default seed. */
 template<class Real, std::size_t VD>
 AETHER_DEVICEHOST() auto exponential(Real lambda)
 {
@@ -72,6 +76,7 @@ AETHER_DEVICEHOST() auto exponential(Real lambda)
 }
 
 // ----- bernoulli -----------------------------------------------------------
+/** @brief Per-component bernoulli draws with rate `p`, from a generator with the default seed. */
 template<class Real, std::size_t VD>
 AETHER_DEVICEHOST() auto bernoulli(Real p)
 {
@@ -79,6 +84,7 @@ AETHER_DEVICEHOST() auto bernoulli(Real p)
 }
 
 // ----- uniformInt ------------------------------------------------------------
+/** @brief Per-component integer draws, uniform over `[lo, hi]`, from a generator with the default seed. */
 template<class Int, std::size_t VD>
 AETHER_DEVICEHOST() auto uniformInt(Int lo, Int hi)
 {
@@ -86,6 +92,7 @@ AETHER_DEVICEHOST() auto uniformInt(Int lo, Int hi)
 }
 
 // ----- multivariateNormal ----------------------------------------------------
+/** @brief Correlated draw `mean + L z`, from a generator with the default seed. */
 template<class Real, std::size_t VD>
 AETHER_DEVICEHOST() auto multivariateNormal(const Item<Real, VD>& mean, const LowerTriangular<Real, VD>& L)
 {
