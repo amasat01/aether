@@ -34,6 +34,7 @@ namespace aether {
 
 /** @brief Layouts of a view; the trace arm does not tell them apart. */
 struct layout_right { };
+/** @brief The strided layout of a view; see `layout_right`. */
 struct layout_stride { };
 
 /** @brief The sample a kernel runs for; in the trace arm every access is to the
@@ -77,12 +78,15 @@ inline const char* edgeName(std::size_t (*rule)(int, std::size_t))
  * leaf type. */
 template<class T>
 struct Element;
+/** @brief A view of `double` reads as a traced `Real` leaf of type `f64`. */
 template<>
 struct Element<double> {
     using Value                        = Real;
     static constexpr const char* dtype = "f64";
     static constexpr const char* tag   = nullptr;
 };
+/** @brief A view of `std::int32_t` reads as a traced `Int` leaf of type
+ * `int32`, tagged `index`. */
 template<>
 struct Element<std::int32_t> {
     using Value                        = Int;
@@ -94,11 +98,13 @@ struct Element<std::int32_t> {
  * the sample mode. */
 template<class E, class Modes>
 struct ElementItemOf;
+/** @brief The `Item` of the extents `Es` selected by `Is`; `type` names it. */
 template<std::size_t... Es, std::size_t... Is>
 struct ElementItemOf<extents<Es...>, std::index_sequence<Is...>> {
     static constexpr std::array<std::size_t, sizeof...(Es)> all{ Es... };
     using type = Item<Real, all[Is]...>;
 };
+/** @brief The traced `Item` of one element of a view with extents `E`. */
 template<class E>
 using ElementItem =
     typename ElementItemOf<E, std::make_index_sequence<E::Rank - 1>>::type;
@@ -106,6 +112,8 @@ using ElementItem =
 /** @brief The static modes before the sample mode. */
 template<class E>
 struct ElementShape;
+/** @brief The shape of the static modes `Es` before the last; `get` refuses a
+ * runtime mode there. */
 template<std::size_t... Es>
 struct ElementShape<extents<Es...>> {
     static Shape get()
@@ -469,10 +477,12 @@ inline rx_node indexNode(long k)
 {
     return Int(static_cast<int>(k)).node();
 }
+/** @brief The node of a loop index. */
 inline rx_node indexNode(const detail::Index& k)
 {
     return k.node;
 }
+/** @brief The node of a traced integer. */
 inline rx_node indexNode(const Int& k)
 {
     return k.node();

@@ -61,6 +61,9 @@
 
 namespace aether::fft {
 
+/// Scaling convention of a transform pair: `Backward` scales the inverse by
+/// `1/n`, `Forward` scales the forward transform by `1/n`, `Ortho` scales both
+/// by `1/sqrt(n)`.
 enum class Norm { Backward, Forward, Ortho };
 
 /// The loop used when a caller gives none: runs the chunks in order on the calling thread.

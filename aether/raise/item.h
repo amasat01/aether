@@ -30,6 +30,8 @@ namespace aether {
 template<class T, std::size_t... Es>
 class Item;
 
+/** @brief The traced `Item` of `Real` with extents `Es`; one IR node stands for
+ * the whole value. */
 template<std::size_t... Es>
 class Item<trace::Real, Es...> final : public trace::Var {
     static_assert(sizeof...(Es) == 1 || sizeof...(Es) == 2,

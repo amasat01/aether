@@ -83,6 +83,8 @@ namespace pm {
 template<class D>
 struct Lanes;
 
+/// Lane carrier traits of `double` (scalar): width 1, `L` the signed lane mask
+/// or bit pattern, `U` its unsigned twin.
 template<>
 struct Lanes<double> {
     static constexpr std::size_t width = 1;
@@ -91,6 +93,7 @@ struct Lanes<double> {
 };
 
 #if defined(__SSE2__)
+/// Lane carrier traits of `__m128d`: width 2.
 template<>
 struct Lanes<__m128d> {
     static constexpr std::size_t width = 2;
@@ -99,6 +102,7 @@ struct Lanes<__m128d> {
 };
 #endif
 #if defined(__AVX__)
+/// Lane carrier traits of `__m256d`: width 4.
 template<>
 struct Lanes<__m256d> {
     static constexpr std::size_t width = 4;
@@ -107,6 +111,7 @@ struct Lanes<__m256d> {
 };
 #endif
 #if defined(__AVX512F__)
+/// Lane carrier traits of `__m512d`: width 8.
 template<>
 struct Lanes<__m512d> {
     static constexpr std::size_t width = 8;
@@ -115,6 +120,7 @@ struct Lanes<__m512d> {
 };
 #endif
 #if defined(AETHER_PM_NEON)
+/// Lane carrier traits of `float64x2_t`: width 2.
 template<>
 struct Lanes<float64x2_t> {
     static constexpr std::size_t width = 2;
@@ -123,6 +129,8 @@ struct Lanes<float64x2_t> {
 };
 #endif
 
+/// The per-lane mask / bit-pattern type of the lane carrier `D`; a true lane is
+/// all ones.
 template<class D>
 using LaneMask = typename Lanes<D>::L;
 
@@ -133,6 +141,7 @@ inline constexpr bool kScalar = std::is_same_v<D, double>;
 //  Broadcast, bit casts, comparisons, select
 // ─────────────────────────────────────────────────────────────────────────
 
+/// The `double` `v` broadcast to every lane of `D`.
 template<class D>
 AETHER_PM_INLINE D bc(double v)
 {
@@ -144,6 +153,7 @@ AETHER_PM_INLINE D bc(double v)
     }
 }
 
+/// The bit pattern of each lane of `x`, as the lane mask type.
 template<class D>
 AETHER_PM_INLINE LaneMask<D> bits(D x)
 {
@@ -154,6 +164,7 @@ AETHER_PM_INLINE LaneMask<D> bits(D x)
     }
 }
 
+/// The `double` of each lane whose bit pattern is `b`; inverse of `bits`.
 template<class D>
 AETHER_PM_INLINE D fromBits(LaneMask<D> b)
 {
@@ -164,6 +175,7 @@ AETHER_PM_INLINE D fromBits(LaneMask<D> b)
     }
 }
 
+/// The 64-bit integer `v` broadcast to every lane of the mask type of `D`.
 template<class D>
 AETHER_PM_INLINE LaneMask<D> ibc(std::int64_t v)
 {
@@ -249,6 +261,7 @@ AETHER_PM_INLINE bool any(LaneMask<D> m)
 constexpr std::int64_t kSign = std::int64_t(0x8000000000000000ULL);
 constexpr std::int64_t kAbs = 0x7FFFFFFFFFFFFFFFLL;
 
+/// Absolute value per lane, by clearing the sign bit.
 template<class D>
 AETHER_PM_INLINE D abs(D x)
 {
@@ -287,6 +300,7 @@ AETHER_PM_INLINE D negateIf(LaneMask<D> m, D x)
     return fromBits<D>(bits(x) ^ (m & kSign));
 }
 
+/// Lane mask, true where `x` is plus or minus infinity.
 template<class D>
 AETHER_PM_INLINE LaneMask<D> isinf(D x)
 {
@@ -334,6 +348,7 @@ AETHER_PM_INLINE D fma(D a, D b, D c)
 #endif
 }
 
+/// Square root of `x` per lane.
 template<class D>
 AETHER_PM_INLINE D sqrt(D x)
 {
@@ -533,29 +548,34 @@ AETHER_PM_INLINE D laneFallback(LaneMask<D> m, D x, D v, F f)
 
 template<std::size_t W>
 struct CarrierOf;
+/// Lane carrier of a width-1 packet: `double`.
 template<>
 struct CarrierOf<1> {
     using type = double;
 };
 #if defined(__SSE2__)
+/// Lane carrier of a width-2 packet: `__m128d`.
 template<>
 struct CarrierOf<2> {
     using type = __m128d;
 };
 #endif
 #if defined(__AVX__)
+/// Lane carrier of a width-4 packet: `__m256d`.
 template<>
 struct CarrierOf<4> {
     using type = __m256d;
 };
 #endif
 #if defined(__AVX512F__)
+/// Lane carrier of a width-8 packet: `__m512d`.
 template<>
 struct CarrierOf<8> {
     using type = __m512d;
 };
 #endif
 
+/// The lane carrier of a packet of width `W`.
 template<std::size_t W>
 using Carrier = typename CarrierOf<W>::type;
 

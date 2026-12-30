@@ -73,6 +73,7 @@ namespace aether {
 namespace simd {
 
 namespace pm {
+/// The native lane carrier (scalar or vector register) of a packet `p`.
 template<std::size_t W>
 AETHER_PM_INLINE Carrier<W> raw(Packet<double, W> p)
 {

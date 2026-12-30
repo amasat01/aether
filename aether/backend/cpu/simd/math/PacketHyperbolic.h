@@ -40,6 +40,7 @@ AETHER_PM_INLINE D halfExpLarge(D ax)
     return expCore(h, l - kLn2DdLo);
 }
 
+/// Hyperbolic sine of `x` per lane.
 template<class D>
 AETHER_PM_INLINE D vsinh(D x)
 {
@@ -58,6 +59,7 @@ AETHER_PM_INLINE D vsinh(D x)
     return select(isnan(x), x, copysign(r, x));
 }
 
+/// Hyperbolic cosine of `x` per lane.
 template<class D>
 AETHER_PM_INLINE D vcosh(D x)
 {
@@ -76,6 +78,7 @@ AETHER_PM_INLINE D vcosh(D x)
     return select(isnan(x), x, select(lt(ax, bc<D>(22.0)), small, halfExpLarge(ax)));
 }
 
+/// Hyperbolic tangent of `x` per lane.
 template<class D>
 AETHER_PM_INLINE D vtanh(D x)
 {
@@ -101,6 +104,7 @@ AETHER_PM_INLINE D logPlusLn2(D ax)
     return s + (se + (l + kLn2DdLo));
 }
 
+/// Inverse hyperbolic sine of `x` per lane.
 template<class D>
 AETHER_PM_INLINE D vasinh(D x)
 {
@@ -126,6 +130,7 @@ AETHER_PM_INLINE D vasinh(D x)
     return copysign(r, x);
 }
 
+/// Inverse hyperbolic cosine of `x` per lane.
 template<class D>
 AETHER_PM_INLINE D vacosh(D x)
 {
@@ -148,6 +153,7 @@ AETHER_PM_INLINE D vacosh(D x)
     return select(isnan(x) | eq(x, bc<D>(__builtin_inf())), x, r);
 }
 
+/// Inverse hyperbolic tangent of `x` per lane.
 template<class D>
 AETHER_PM_INLINE D vatanh(D x)
 {

@@ -26,6 +26,8 @@ namespace integer {
 /** @brief The unsigned twin, the limits and the width of an integer type `T`. */
 template<class T>
 struct Traits;
+/// Traits of `std::int32_t`: unsigned twin, signedness, limits `lo` and `hi`,
+/// and `bits`.
 template<>
 struct Traits<std::int32_t> {
     using U                          = std::uint32_t;
@@ -33,6 +35,8 @@ struct Traits<std::int32_t> {
     static constexpr std::int32_t lo = -2147483647 - 1, hi = 2147483647;
     static constexpr unsigned bits = 32u;
 };
+/// Traits of `std::uint32_t`: unsigned twin, signedness, limits `lo` and `hi`,
+/// and `bits`.
 template<>
 struct Traits<std::uint32_t> {
     using U                           = std::uint32_t;
@@ -40,6 +44,8 @@ struct Traits<std::uint32_t> {
     static constexpr std::uint32_t lo = 0u, hi = 4294967295u;
     static constexpr unsigned bits = 32u;
 };
+/// Traits of `std::int64_t`: unsigned twin, signedness, limits `lo` and `hi`,
+/// and `bits`.
 template<>
 struct Traits<std::int64_t> {
     using U                         = std::uint64_t;

@@ -42,12 +42,16 @@ struct Param {
     const char* role;
 };
 
+/** @brief The view planes of the recording, kept at stable addresses for the
+ * life of the process. */
 inline std::deque<planes::ViewPlane>& viewStorage()
 {
     static auto* kept = new std::deque<planes::ViewPlane>;
     return *kept;
 }
 
+/** @brief The values of type `T` that the recording hands out as mutable
+ * parameters, kept at stable addresses for the life of the process. */
 template<class T>
 std::deque<T>& storage()
 {
@@ -66,6 +70,7 @@ struct Run {
     std::vector<std::pair<planes::ViewPlane*, std::size_t>> views;
 };
 
+/** @brief The collection of the recording in progress; one per process. */
 inline Run& run()
 {
     static Run current;

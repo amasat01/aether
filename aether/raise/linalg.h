@@ -28,6 +28,8 @@ namespace aether::linalg {
 template<class T, std::size_t N, class A = T[N * N], class P = std::int32_t[N + 1]>
 class Lu;
 
+/** @brief The traced LU factor of an `N x N` matrix of `Real`; its status is
+ * read by `info`. */
 template<std::size_t N>
 class Lu<trace::Real, N> final : public trace::Var {
 public:
@@ -84,6 +86,8 @@ private:
 template<class T, std::size_t N, class L = T[N * N], class I = std::int32_t[1]>
 class Cholesky;
 
+/** @brief The traced Cholesky factor of an `N x N` matrix of `Real`, with its
+ * lower triangle in `l`. */
 template<std::size_t N>
 class Cholesky<trace::Real, N> final : public trace::Var {
 public:
@@ -173,6 +177,8 @@ private:
 template<class T, std::size_t N, class W = T[N], class V = T[N * N], class I = std::int32_t[1]>
 class Eigh;
 
+/** @brief The traced eigendecomposition of a symmetric `N x N` matrix of
+ * `Real`: eigenvalues `w`, eigenvectors `v`. */
 template<std::size_t N>
 class Eigh<trace::Real, N> final : public trace::Var {
 public:

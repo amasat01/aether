@@ -52,7 +52,9 @@ const PREAMBLE: &str = "\
 #include \"aether/raise/trace.h\"
 
 namespace aether {
+/** @brief The traced real scalar of a kernel recorded on the trace arm. */
 using Real = trace::Real;
+/** @brief The traced integer scalar of a kernel recorded on the trace arm. */
 using Int  = trace::Int;
 
 ";
@@ -63,6 +65,46 @@ const PARAMS: [&str; 3] = ["a", "b", "c"];
 /// Whether the kind's result is a truth value rather than a number.
 fn is_predicate(kind: OpKind) -> bool {
     matches!(kind, OpKind::Isnan | OpKind::Isinf | OpKind::Isfinite)
+}
+
+/// The doc comment above one overload, stated from the table row.
+fn brief(row: &Row, name: &str, scalar: &str, specialization: bool) -> String {
+    let noun = if scalar == "Real" { "real" } else { "integer" };
+    let operands = match row.arity {
+        1 => format!("a traced {noun}"),
+        2 => format!("two traced {noun}s"),
+        _ => format!("three traced {noun}s"),
+    };
+    let result = if is_predicate(row.kind) {
+        "a traced condition"
+    } else if scalar == "Real" {
+        "a traced real"
+    } else {
+        "a traced integer"
+    };
+    let which = if specialization {
+        format!("The traced-integer specialization of `{name}`")
+    } else {
+        format!("`{name}` of {operands}")
+    };
+    let text = format!(
+        "@brief {which}: records one `{}` node and returns it as {result}.",
+        row.kind.name()
+    );
+    let mut out = String::from("/**");
+    let mut line = String::new();
+    for word in text.split(' ') {
+        if !line.is_empty() && line.len() + 1 + word.len() > 77 {
+            write!(out, "\n * {line}").unwrap();
+            line.clear();
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    write!(out, "\n * {line}\n */\n").unwrap();
+    out
 }
 
 /// The text of one overload of `name` over the traced scalar type `scalar`; a specialization takes
@@ -98,7 +140,10 @@ fn overload(row: &Row, name: &str, scalar: &str, specialization: bool) -> String
     } else {
         format!("inline {result} {name}({params})")
     };
-    format!("{head}\n{{\n    return {value};\n}}\n")
+    format!(
+        "{}{head}\n{{\n    return {value};\n}}\n",
+        brief(row, name, scalar, specialization)
+    )
 }
 
 /// The overload of `name` whose second operand is a traced integer, or the index of a loop, which is one: only those

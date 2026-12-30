@@ -105,6 +105,8 @@ struct alignas(16) BandPartial {
     float c;
 };
 
+/// Accumulator of `Band` terms that renormalises its limbs every `K` terms; `K`
+/// must be at least 1.
 template<unsigned K>
 struct BandAccumK {
     static_assert(K >= 1, "BandAccumK: the renormalise period must be positive");

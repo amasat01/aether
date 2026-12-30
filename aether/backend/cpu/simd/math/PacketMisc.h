@@ -27,6 +27,8 @@ namespace aether {
 namespace simd {
 namespace pm {
 
+/// Larger of `a` and `b` per lane; a NaN operand yields the other, like
+/// `std::fmax`.
 template<class D>
 AETHER_PM_INLINE D vfmax(D a, D b)
 {
@@ -35,6 +37,8 @@ AETHER_PM_INLINE D vfmax(D a, D b)
     return select(isnan(b), a, r);
 }
 
+/// Smaller of `a` and `b` per lane; a NaN operand yields the other, like
+/// `std::fmin`.
 template<class D>
 AETHER_PM_INLINE D vfmin(D a, D b)
 {
@@ -58,6 +62,8 @@ AETHER_PM_INLINE D vminimum(D a, D b)
     return select(gt(a, b) | isnan(b), b, a);
 }
 
+/// Positive difference `max(a - b, 0)` per lane, like `std::fdim`; NaN if
+/// either is NaN.
 template<class D>
 AETHER_PM_INLINE D vfdim(D a, D b)
 {
@@ -84,6 +90,7 @@ AETHER_PM_INLINE D vrsqrt(D x)
 
 inline constexpr double kCbrtSeed[] = { -0.05836172077613443, 0.43356059182365825, 0.625687226564147 };
 
+/// Cube root of `x` per lane; the sign of `x` is kept.
 template<class D>
 AETHER_PM_INLINE D vcbrt(D x)
 {

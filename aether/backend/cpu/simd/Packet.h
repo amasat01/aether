@@ -64,6 +64,8 @@ struct Packet;
 //  Width == 1  (scalar fallback — zero overhead)
 // ═══════════════════════════════════════════════════════════════════════
 
+/// The width-1 packet: one element held as a scalar, with the same member
+/// surface as the wider packets.
 template<class DataT>
 struct Packet<DataT, 1> {
     using MaskT = PacketMask<DataT, 1>;
@@ -111,6 +113,7 @@ struct Packet<DataT, 1> {
 
 #if defined(__AVX512F__)
 
+/// Packet of 8 `double` held in one AVX-512 register.
 template<>
 struct Packet<double, 8> {
     using MaskT = PacketMask<double, 8>;
@@ -153,6 +156,7 @@ struct Packet<double, 8> {
     friend MaskT cmpGt(Packet a, Packet b) { return MaskT{ _mm512_cmp_pd_mask(a.reg_, b.reg_, _CMP_GT_OQ) }; }
 };
 
+/// Packet of 16 `float` held in one AVX-512 register.
 template<>
 struct Packet<float, 16> {
     using MaskT = PacketMask<float, 16>;
@@ -198,6 +202,7 @@ struct Packet<float, 16> {
 
 #if defined(__AVX2__) || defined(__AVX__)
 
+/// Packet of 4 `double` held in one AVX2 register.
 template<>
 struct Packet<double, 4> {
     using MaskT = PacketMask<double, 4>;
@@ -277,6 +282,7 @@ struct Packet<double, 4> {
     }
 };
 
+/// Packet of 8 `float` held in one AVX2 register.
 template<>
 struct Packet<float, 8> {
     using MaskT = PacketMask<float, 8>;
@@ -363,6 +369,7 @@ inline unsigned sse2MaskFromCmp128d(__m128d cmp) { return static_cast<unsigned>(
 inline unsigned sse2MaskFromCmp128(__m128 cmp) { return static_cast<unsigned>(_mm_movemask_ps(cmp)); }
 } // namespace detail
 
+/// Packet of 2 `double` held in one SSE2 register.
 template<>
 struct Packet<double, 2> {
     using MaskT = PacketMask<double, 2>;
@@ -433,6 +440,7 @@ struct Packet<double, 2> {
     friend MaskT cmpGt(Packet a, Packet b) { return MaskT{ detail::sse2MaskFromCmp128d(_mm_cmpgt_pd(a.reg_, b.reg_)) }; }
 };
 
+/// Packet of 4 `float` held in one SSE2 register.
 template<>
 struct Packet<float, 4> {
     using MaskT = PacketMask<float, 4>;

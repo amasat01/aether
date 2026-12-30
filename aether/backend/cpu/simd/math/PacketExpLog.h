@@ -140,12 +140,14 @@ AETHER_PM_INLINE LaneMask<D> uadd(LaneMask<D> a, LaneMask<D> b)
     using U = typename Lanes<D>::U;
     return (LaneMask<D>)((U)a + (U)b);
 }
+/// Lane-wise modular subtraction of 64-bit bit patterns, `a - b`.
 template<class D>
 AETHER_PM_INLINE LaneMask<D> usub(LaneMask<D> a, LaneMask<D> b)
 {
     using U = typename Lanes<D>::U;
     return (LaneMask<D>)((U)a - (U)b);
 }
+/// Lane-wise left shift of 64-bit bit patterns by `n` bits.
 template<class D>
 AETHER_PM_INLINE LaneMask<D> ushl(LaneMask<D> a, int n)
 {
@@ -214,12 +216,14 @@ AETHER_PM_INLINE D expScaled(D x, double bound, double cHi, double cLo)
     return select(isnan(x), x, expCore(hi, lo));
 }
 
+/// 2 raised to `x` per lane.
 template<class D>
 AETHER_PM_INLINE D vexp2(D x)
 {
     return expScaled(x, 1100.0, kLn2DdHi, kLn2DdLo);
 }
 
+/// 10 raised to `x` per lane.
 template<class D>
 AETHER_PM_INLINE D vexp10(D x)
 {
@@ -246,6 +250,7 @@ AETHER_PM_INLINE void expm1DD(D x, D& eh, D& el)
     fastTwoSum(sh, (sl + ae) + scale * ee, eh, el);
 }
 
+/// `exp(x) - 1` per lane, accurate for small |x|.
 template<class D>
 AETHER_PM_INLINE D vexpm1(D x)
 {
@@ -377,12 +382,14 @@ AETHER_PM_INLINE D logScaled(D x, double cHi, double cLo)
     return logSpecials(x, r);
 }
 
+/// Base-2 logarithm of `x` per lane.
 template<class D>
 AETHER_PM_INLINE D vlog2(D x)
 {
     return logScaled(x, kLog2eDdHi, kLog2eDdLo);
 }
 
+/// Base-10 logarithm of `x` per lane.
 template<class D>
 AETHER_PM_INLINE D vlog10(D x)
 {
@@ -408,6 +415,7 @@ AETHER_PM_INLINE void log1pDD(D wh, D wl, D& h, D& l)
     fastTwoSum(sh, (se + ll) + (cl - 0.5 * c * c), h, l);
 }
 
+/// `log(1 + x)` per lane, accurate for small |x|.
 template<class D>
 AETHER_PM_INLINE D vlog1p(D x)
 {

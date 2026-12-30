@@ -25,12 +25,21 @@
 namespace aether {
 
 #ifdef AETHER_TRACE
+/** @brief The kernel's real scalar: a traced value while a kernel is
+ * recorded. */
 using Real  = trace::Real;
+/** @brief The kernel's integer scalar: a traced value while a kernel is
+ * recorded. */
 using Int   = trace::Int;
+/** @brief The kernel's 32-bit integer scalar: a traced value while a kernel is
+ * recorded. */
 using Int32 = trace::Int32;
 #else
+/** @brief The kernel's real scalar: a `double`. */
 using Real  = double;
+/** @brief The kernel's integer scalar: the library's `raptor_i32`. */
 using Int   = raptor_i32;
+/** @brief The kernel's 32-bit integer scalar: the library's `raptor_int32`. */
 using Int32 = raptor_int32;
 namespace math {
 // Callable from device code as well: a kernel text built for a device sees
@@ -53,6 +62,8 @@ inline trace::Bool bounded(trace::Bool condition, long)
     return condition;
 }
 #endif
+/** @brief The condition of a `while` with the most iterations it may run;
+ * the plain condition outside a recording. */
 inline bool bounded(bool condition, long)
 {
     return condition;

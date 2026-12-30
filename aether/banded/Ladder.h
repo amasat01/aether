@@ -87,27 +87,36 @@ using BandedLadder = Ladder<Rung<Ff1>, Rung<Ff2>, Rung<Band>>;
 template<int>
 inline constexpr bool kNoRungCertifies = false;
 
+/// The carrier type `T_` of the narrowest rung of `LadderT` that certifies at
+/// least `Bits` bits. Primary template, left undefined.
 template<int Bits, typename LadderT>
 struct LadderSelect; // primary: undefined
 
-// Match helper: instantiate the tail only when the head rung does not
-// certify Bits.
+/// Match helper of `LadderSelect`: instantiates the tail only when the head
+/// rung does not certify `Bits`.
 template<int Bits, typename Head, typename Tail, bool HeadCertifies>
 struct LadderPick;
+/// Selection step of `LadderSelect`: with `HeadCertifies` true it yields the
+/// head rung's carrier as `T_`.
 template<int Bits, typename Head, typename Tail>
 struct LadderPick<Bits, Head, Tail, true> {
     using T_ = typename Head::carrier; // narrowest certifying rung -- stop here
 };
+/// Selection step of `LadderSelect`: with `HeadCertifies` false it continues
+/// with the rungs of `Tail`.
 template<int Bits, typename Head, typename Tail>
 struct LadderPick<Bits, Head, Tail, false> {
     using T_ = typename LadderSelect<Bits, Tail>::T_; // keep climbing
 };
 
+/// Selects the first rung of `Ladder<R0, Rs...>` whose `certifiedBits` is at
+/// least `Bits`; `T_` is its carrier.
 template<int Bits, typename R0, typename... Rs>
 struct LadderSelect<Bits, Ladder<R0, Rs...>> {
     using T_ = typename LadderPick<Bits, R0, Ladder<Rs...>, (R0::certifiedBits >= Bits)>::T_;
 };
 
+/// The empty ladder: no rung certifies `Bits`, so using it is a compile error.
 template<int Bits>
 struct LadderSelect<Bits, Ladder<>> {
     static_assert(

@@ -125,6 +125,8 @@ AETHER_DEVICEHOST() AETHER_FORCEINLINE() BandedReal& operator+=(BandedReal& a, B
     a = static_cast<Band>(a) + b;
     return a;
 }
+/// `a -= b`: decode `a`, subtract `b` with the certified operation, encode the
+/// result back into `a`.
 template<typename B>
     requires IsBandedFamily<B>
 AETHER_DEVICEHOST() AETHER_FORCEINLINE() BandedReal& operator-=(BandedReal& a, B b)
@@ -132,6 +134,8 @@ AETHER_DEVICEHOST() AETHER_FORCEINLINE() BandedReal& operator-=(BandedReal& a, B
     a = static_cast<Band>(a) - b;
     return a;
 }
+/// `a *= b`: decode `a`, multiply by `b` with the certified operation, encode
+/// the result back into `a`.
 template<typename B>
     requires IsBandedFamily<B>
 AETHER_DEVICEHOST() AETHER_FORCEINLINE() BandedReal& operator*=(BandedReal& a, B b)

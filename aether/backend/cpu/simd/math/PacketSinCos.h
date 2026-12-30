@@ -194,6 +194,8 @@ static inline double trigLarge(double x, int which)
     return v;
 }
 
+/// Sine, cosine and tangent of `x` per lane for |x| up to `kTrigVectorBound`; a
+/// null output pointer skips that function.
 template<class D>
 AETHER_PM_INLINE void trigSmall(D x, D* s, D* c, D* t)
 {
@@ -202,6 +204,8 @@ AETHER_PM_INLINE void trigSmall(D x, D* s, D* c, D* t)
     trigFinish(toInt(n), r, rl, s, c, t);
 }
 
+/// Lane mask, true where |x| is finite and above `kTrigVectorBound`, so the
+/// lane needs the scalar path.
 template<class D>
 AETHER_PM_INLINE LaneMask<D> trigNeedsScalar(D x)
 {
@@ -209,6 +213,7 @@ AETHER_PM_INLINE LaneMask<D> trigNeedsScalar(D x)
     return gt(ax, bc<D>(kTrigVectorBound)) & lt(ax, bc<D>(__builtin_inf()));
 }
 
+/// Sine of `x` per lane, in radians.
 template<class D>
 AETHER_PM_INLINE D vsin(D x)
 {
@@ -221,6 +226,7 @@ AETHER_PM_INLINE D vsin(D x)
     return s;
 }
 
+/// Cosine of `x` per lane, in radians.
 template<class D>
 AETHER_PM_INLINE D vcos(D x)
 {
@@ -232,6 +238,7 @@ AETHER_PM_INLINE D vcos(D x)
     return c;
 }
 
+/// Sine `s` and cosine `c` of `x` per lane, in radians.
 template<class D>
 AETHER_PM_INLINE void vsincos(D x, D& s, D& c)
 {
@@ -244,6 +251,7 @@ AETHER_PM_INLINE void vsincos(D x, D& s, D& c)
     }
 }
 
+/// Tangent of `x` per lane, in radians.
 template<class D>
 AETHER_PM_INLINE D vtan(D x)
 {

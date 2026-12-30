@@ -243,10 +243,14 @@ using Mat = Item<T, R, C>;
 
 /** @brief Same type as `eagle::Vec3R` (`eagle/typedefs.h`) under a different name. */
 using Vec3d = Vec<double, 3>;
+/// Four-component vector of `double`.
 using Vec4d = Vec<double, 4>;
+/// Six-component vector of `double`.
 using Vec6d = Vec<double, 6>;
 
+/// 3 x 3 matrix of `double`.
 using Mat33d = Mat<double, 3, 3>;
+/// 3 x 6 matrix of `double`.
 using Mat36d = Mat<double, 3, 6>;
 
 /** @brief Batched scalar view — every `*View` alias appends the dynamic SAMPLE mode. */
@@ -259,7 +263,9 @@ using VecView = View<T, extents<N, dyn>>;
 template<class T, std::size_t R, std::size_t C>
 using MatView = View<T, extents<R, C, dyn>>;
 
+/// Batched view of 3-component `double` vectors.
 using Vec3dView = VecView<double, 3>;
+/// Batched view of 3 x 3 `double` matrices.
 using Mat33dView = MatView<double, 3, 3>;
 
 } // namespace aether

@@ -78,6 +78,9 @@ struct Tape {
         = nullptr; // above the kernel's frames: set by whoever calls the kernel
 };
 
+/**
+ * @brief The one tape of the process, made on first use and never destroyed.
+ */
 inline Tape& tape()
 {
     static Tape* t = new Tape; // never destroyed: traced variables of static
@@ -131,6 +134,7 @@ inline rx_node makeNode(const char* cls, const char* dtype, const Shape& shape,
     return out;
 }
 
+/** @brief A scalar node of class `cls` with the operands `ops`. */
 inline rx_node makeNode(const char* cls, const char* dtype,
     const std::vector<rx_node>& ops, const std::string& fields)
 {
@@ -343,18 +347,22 @@ public:
     {
     }
 };
+/** @brief The `add` node of two traced integers. */
 inline Int operator+(const Int& a, const Int& b)
 {
     return Int(makeOp("add", { a.node(), b.node() }));
 }
+/** @brief The `sub` node of two traced integers. */
 inline Int operator-(const Int& a, const Int& b)
 {
     return Int(makeOp("sub", { a.node(), b.node() }));
 }
+/** @brief The `mul` node of two traced integers. */
 inline Int operator*(const Int& a, const Int& b)
 {
     return Int(makeOp("mul", { a.node(), b.node() }));
 }
+/** @brief The `neg` node of a traced integer. */
 inline Int operator-(const Int& a)
 {
     return Int(makeOp("neg", { a.node() }));
@@ -387,6 +395,7 @@ public:
     {
     }
 };
+/** @brief The `lnot` node of a traced condition. */
 inline Bool operator!(Bool b)
 {
     return { makeOp("lnot", { b.node }) };
@@ -407,79 +416,98 @@ inline Bool operator&&(Bool a, Bool b)
 {
     return { makeOp("land", { a.node, b.node }) };
 }
+/** @brief The `lor` node of two traced conditions; see `operator&&`. */
 inline Bool operator||(Bool a, Bool b)
 {
     return { makeOp("lor", { a.node, b.node }) };
 }
 
+/** @brief A node of the operation `kind` over two traced reals. */
 inline Real binary(const char* kind, const Real& a, const Real& b)
 {
     return Real(makeOp(kind, { a.node(), b.node() }));
 }
+/** @brief The `add` node of two traced reals. */
 inline Real operator+(const Real& a, const Real& b)
 {
     return binary("add", a, b);
 }
+/** @brief The `sub` node of two traced reals. */
 inline Real operator-(const Real& a, const Real& b)
 {
     return binary("sub", a, b);
 }
+/** @brief The `mul` node of two traced reals. */
 inline Real operator*(const Real& a, const Real& b)
 {
     return binary("mul", a, b);
 }
+/** @brief The `div` node of two traced reals. */
 inline Real operator/(const Real& a, const Real& b)
 {
     return binary("div", a, b);
 }
+/** @brief The `neg` node of a traced real. */
 inline Real operator-(const Real& a)
 {
     return Real(makeOp("neg", { a.node() }));
 }
+/** @brief The `gt` node comparing two traced reals. */
 inline Bool operator>(const Real& a, const Real& b)
 {
     return { makeOp("gt", { a.node(), b.node() }) };
 }
+/** @brief The `lt` node comparing two traced reals. */
 inline Bool operator<(const Real& a, const Real& b)
 {
     return { makeOp("lt", { a.node(), b.node() }) };
 }
+/** @brief The `ge` node comparing two traced reals. */
 inline Bool operator>=(const Real& a, const Real& b)
 {
     return { makeOp("ge", { a.node(), b.node() }) };
 }
+/** @brief The `le` node comparing two traced reals. */
 inline Bool operator<=(const Real& a, const Real& b)
 {
     return { makeOp("le", { a.node(), b.node() }) };
 }
+/** @brief The `eq` node comparing two traced reals. */
 inline Bool operator==(const Real& a, const Real& b)
 {
     return { makeOp("eq", { a.node(), b.node() }) };
 }
+/** @brief The `ne` node comparing two traced reals. */
 inline Bool operator!=(const Real& a, const Real& b)
 {
     return { makeOp("ne", { a.node(), b.node() }) };
 }
+/** @brief The `gt` node comparing two traced integers. */
 inline Bool operator>(const Int& a, const Int& b)
 {
     return { makeOp("gt", { a.node(), b.node() }) };
 }
+/** @brief The `lt` node comparing two traced integers. */
 inline Bool operator<(const Int& a, const Int& b)
 {
     return { makeOp("lt", { a.node(), b.node() }) };
 }
+/** @brief The `ge` node comparing two traced integers. */
 inline Bool operator>=(const Int& a, const Int& b)
 {
     return { makeOp("ge", { a.node(), b.node() }) };
 }
+/** @brief The `le` node comparing two traced integers. */
 inline Bool operator<=(const Int& a, const Int& b)
 {
     return { makeOp("le", { a.node(), b.node() }) };
 }
+/** @brief The `eq` node comparing two traced integers. */
 inline Bool operator==(const Int& a, const Int& b)
 {
     return { makeOp("eq", { a.node(), b.node() }) };
 }
+/** @brief The `ne` node comparing two traced integers. */
 inline Bool operator!=(const Int& a, const Int& b)
 {
     return { makeOp("ne", { a.node(), b.node() }) };
@@ -493,14 +521,17 @@ template<class A, class B>
 concept IntBesideReal = (std::same_as<A, Int> && (std::same_as<B, Real> || std::same_as<B, double>))
     || (std::same_as<B, Int> && (std::same_as<A, Real> || std::same_as<A, double>));
 
+/** @brief The IR node of a traced integer. */
 inline rx_node nodeOf(const Int& i)
 {
     return i.node();
 }
+/** @brief The IR node of a traced real. */
 inline rx_node nodeOf(const Real& r)
 {
     return r.node();
 }
+/** @brief The IR node of the constant `literal`. */
 inline rx_node nodeOf(double literal)
 {
     return Real(literal).node();
@@ -533,26 +564,32 @@ AETHER_TRACE_MIXED(==, "eq")
 AETHER_TRACE_MIXED(!=, "ne")
 #undef AETHER_TRACE_MIXED
 
+/** @brief The `gt` node comparing two traced 32-bit integers. */
 inline Bool operator>(const Int32& a, const Int32& b)
 {
     return { makeOp("gt", { a.node(), b.node() }) };
 }
+/** @brief The `lt` node comparing two traced 32-bit integers. */
 inline Bool operator<(const Int32& a, const Int32& b)
 {
     return { makeOp("lt", { a.node(), b.node() }) };
 }
+/** @brief The `ge` node comparing two traced 32-bit integers. */
 inline Bool operator>=(const Int32& a, const Int32& b)
 {
     return { makeOp("ge", { a.node(), b.node() }) };
 }
+/** @brief The `le` node comparing two traced 32-bit integers. */
 inline Bool operator<=(const Int32& a, const Int32& b)
 {
     return { makeOp("le", { a.node(), b.node() }) };
 }
+/** @brief The `eq` node comparing two traced 32-bit integers. */
 inline Bool operator==(const Int32& a, const Int32& b)
 {
     return { makeOp("eq", { a.node(), b.node() }) };
 }
+/** @brief The `ne` node comparing two traced 32-bit integers. */
 inline Bool operator!=(const Int32& a, const Int32& b)
 {
     return { makeOp("ne", { a.node(), b.node() }) };

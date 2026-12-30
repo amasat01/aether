@@ -78,6 +78,8 @@ AETHER_PM_INLINE void atanDD(D th, D tl, D& ah, D& al)
     fastTwoSum(s, se + ((p + baseLo) + (ul - ul * z)), ah, al);
 }
 
+/// Arctangent of `x` per lane, in radians, in [-pi/2, pi/2]; NaN lanes stay
+/// NaN.
 template<class D>
 AETHER_PM_INLINE D vatan(D x)
 {
@@ -86,6 +88,8 @@ AETHER_PM_INLINE D vatan(D x)
     return select(isnan(x), x, copysign(ah + al, x));
 }
 
+/// Arctangent of `y / x` per lane using the signs of both to pick the quadrant,
+/// in radians, like `std::atan2`.
 template<class D>
 AETHER_PM_INLINE D vatan2(D y, D x)
 {
@@ -126,6 +130,7 @@ AETHER_PM_INLINE void asinOfSqrt(D z, D& ah, D& al)
     fastTwoSum(sh, sl + p, ah, al);
 }
 
+/// Arcsine of `x` per lane, in radians.
 template<class D>
 AETHER_PM_INLINE D vasin(D x)
 {
@@ -142,6 +147,7 @@ AETHER_PM_INLINE D vasin(D x)
     return select(isnan(x), x, copysign(r, x));
 }
 
+/// Arccosine of `x` per lane, in radians.
 template<class D>
 AETHER_PM_INLINE D vacos(D x)
 {

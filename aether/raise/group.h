@@ -51,6 +51,8 @@ struct State {
     std::vector<rx_node> scratches;
 };
 
+/** @brief The state of the group of the kernel being recorded; one per
+ * process. */
 inline State& state()
 {
     static State current;
@@ -119,6 +121,8 @@ struct MaxSize {
     long count;
 };
 
+/** @brief Records the membership kind `membership` on `s`; refuses a second
+ * membership on the same group. */
 inline void takeMembership(State& s, const char* membership)
 {
     if (!s.membership.empty())
@@ -128,22 +132,27 @@ inline void takeMembership(State& s, const char* membership)
     s.membership = membership;
 }
 
+/** @brief Gives the group `part.count` consecutive lanes. */
 inline void apply(State& s, const Lanes& part)
 {
     takeMembership(s, "count");
     s.count = part.count;
 }
+/** @brief Gives the group the lanes along the axes `part.labels`. */
 inline void apply(State& s, const Over& part)
 {
     takeMembership(s, "axes");
     s.over = part.labels;
 }
+/** @brief Gives the group the lanes of equal key `part.node`, every key in
+ * `[0, part.keys)`. */
 inline void apply(State& s, const Key& part)
 {
     takeMembership(s, "key");
     s.key  = part.node;
     s.keys = part.keys;
 }
+/** @brief States the largest group of a `key` membership. */
 inline void apply(State& s, const MaxSize& part)
 {
     s.maxSize = part.count;

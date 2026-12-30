@@ -56,12 +56,16 @@ struct Serialized { };
 template<class Policy>
 struct PolicyTraits;
 
+/// Traits of the `CompensatedAtomic` policy: safe under concurrent adds, with a
+/// companion lane that holds the rounding residual.
 template<>
 struct PolicyTraits<CompensatedAtomic> {
     static constexpr bool concurrentSafe   = true;
     static constexpr bool hasCompanionLane = true;
 };
 
+/// Traits of the `Serialized` policy: not safe under concurrent adds, with no
+/// companion lane.
 template<>
 struct PolicyTraits<Serialized> {
     static constexpr bool concurrentSafe   = false;
@@ -77,11 +81,13 @@ struct PolicyTraits<Serialized> {
 template<class Real>
 struct DefaultPolicy;
 
+/// The policy of a `double` plane: `CompensatedAtomic`.
 template<>
 struct DefaultPolicy<double> {
     using T = CompensatedAtomic;
 };
 
+/// The default policy of the scalar type `Real`.
 template<class Real>
 using DefaultPolicyT = typename DefaultPolicy<Real>::T;
 

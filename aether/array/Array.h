@@ -79,6 +79,9 @@ namespace aether {
  */
 inline constexpr std::size_t kCapacityAlignment = 32;
 
+/// Owning container of `samples()` items of shape `Es...`, host-mirrored and
+/// device-resident; the file comment describes its capacity and views. Move-
+/// only.
 template<class T, std::size_t... Es>
 class Array {
 public:
