@@ -31,6 +31,7 @@ help:
 
 doxygen:
 	doxygen Doxyfile.in
+	python3 _tools/ref_index.py $(DOXYBUILDDIR)/xml $(BUILDDIR)/html/reference.jsonl --root ..
 
 html: doxygen
 	$(SPHINXBUILD) -b html $(SPHINXOPTS) "$(SOURCEDIR)" "$(BUILDDIR)/html"

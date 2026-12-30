@@ -49,11 +49,13 @@ namespace detail {
 // Reduce/transform functors (unary transform + binary reduce operators).
 // ---------------------------------------------------------------------------
 
+/** @brief Binary operation of a sum reduction: addition. */
 template<class T>
 struct SumOp {
     /** @brief Returns `a + b`. */
     AETHER_DEVICEHOST() constexpr T operator()(T a, T b) const { return a + b; }
 };
+/** @brief Binary operation of a product reduction: multiplication. */
 template<class T>
 struct TimesOp {
     /** @brief Returns `a * b`. */
@@ -84,6 +86,7 @@ struct MaxOp {
         }
     }
 };
+/** @brief Binary operation of an all-true reduction: logical and. */
 struct LogicalAndOp {
     /** @brief Returns `a && b`. */
     AETHER_DEVICEHOST() constexpr bool operator()(bool a, bool b) const { return a && b; }

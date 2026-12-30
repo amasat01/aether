@@ -37,6 +37,7 @@ namespace aether {
  *        Default layout for `View` and `Array`.
  */
 struct layout_right {
+    /** @brief Maps an index to an offset with the rightmost index varying fastest. */
     template<class Extents>
     class mapping {
     public:
@@ -102,6 +103,7 @@ struct layout_right {
  *        strides)`.
  */
 struct layout_stride {
+    /** @brief Maps an index to an offset through one stride per dimension. */
     template<class Extents>
     class mapping {
     public:
