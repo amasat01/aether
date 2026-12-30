@@ -10791,3 +10791,57 @@ fn a_value_built_in_a_slot_is_bounded_by_its_slot_and_not_by_zero() {
         "{host}"
     );
 }
+
+/// `v = maximum(minimum(a, b), d)` over three 3-vectors, and `E = maximum(A, s)` and `F = minimum(s, A)` over a 2 x 2 matrix
+/// `A` and a scalar `s`.
+fn keeping_extrema() -> Fixture {
+    let (c, line, sq) = (kinds(), [3], [2, 2]);
+    let a = plane_of(c, "a", 0, &line);
+    let b = plane_of(c, "b", 1, &line);
+    let d = plane_of(c, "d", 2, &line);
+    let m = plane_of(c, "A", 3, &sq);
+    let s = plane_of(c, "s", 4, &[]);
+    let v = typed(c, "maximum", &[typed(c, "minimum", &[a, b], ""), d], "");
+    let e = typed(c, "maximum", &[m, s], "");
+    let f = typed(c, "minimum", &[s, m], "");
+    let slots = vec![
+        wide(Role::PlaneIn, "a", 0, &line),
+        wide(Role::PlaneIn, "b", 1, &line),
+        wide(Role::PlaneIn, "d", 2, &line),
+        wide(Role::PlaneIn, "A", 3, &sq),
+        slot(Role::PlaneIn, "s", Dtype::F64, 4),
+        wide(Role::Mutable, "v", 5, &line),
+        wide(Role::Mutable, "E", 6, &sq),
+        wide(Role::Mutable, "F", 7, &sq),
+    ];
+    let sinks = vec![
+        assign(c, "v", v, &line),
+        assign(c, "E", e, &sq),
+        assign(c, "F", f, &sq),
+    ];
+    fixture(c, sinks, "Float64", slots)
+}
+
+/// Oracle: the component-wise forms of the math header that keep a missing value, `aether::cwiseMaximum` and `cwiseMinimum`,
+/// in both texts; never `cwiseMax` or `cwiseMin`, which drop one. The inner call is held in a local of its own, as every
+/// operand that is not a name, and a scalar on the left is broadcast to the matrix's extents.
+#[test]
+fn a_vector_and_matrix_maximum_and_minimum_keep_a_missing_value_component_wise() {
+    for text in written(&keeping_extrema()) {
+        assert_eq!(
+            lines_with(&text, "aether::cwiseMinimum(vin_a_i, vin_b_i)").len(),
+            1,
+            "{text}"
+        );
+        for line in [
+            "mut_v[i] = aether::cwiseMaximum(hz0, vin_d_i);",
+            "mut_E[i] = aether::cwiseMaximum(mtx_A_i, psc_s_i);",
+            "mut_F[i] = aether::cwiseMinimum(hz1, mtx_A_i);",
+        ] {
+            assert_eq!(lines_with(&text, line).len(), 1, "{line}\n{text}");
+        }
+        for dropping in ["cwiseMax(", "cwiseMin("] {
+            assert_eq!(lines_with(&text, dropping).len(), 0, "{text}");
+        }
+    }
+}
