@@ -127,7 +127,7 @@ public:
     template<std::size_t... Is>
     AETHER_DEVICEHOST() constexpr Real eval(const SampleIndex& i) const
     {
-        static_assert(sizeof...(Is) == 1, "UniformLeaf: rank-1 expression — exactly one component index");
+        static_assert(sizeof...(Is) == 1, "UniformLeaf: rank-1 expression -- exactly one component index");
         const Real lo = static_cast<Real>(paramValue<Is...>(lo_, i));
         const Real hi = static_cast<Real>(paramValue<Is...>(hi_, i));
         return lo + (hi - lo) * uniform01<Real>(this->seed_ ^ salt, i.global(), counter_<Is...>());
@@ -194,7 +194,7 @@ public:
     template<std::size_t... Is>
     AETHER_DEVICEHOST() constexpr Real eval(const SampleIndex& i) const
     {
-        static_assert(sizeof...(Is) == 1, "NormalLeaf: rank-1 expression — exactly one component index");
+        static_assert(sizeof...(Is) == 1, "NormalLeaf: rank-1 expression -- exactly one component index");
         const Real mean = static_cast<Real>(paramValue<Is...>(mean_, i));
         const Real sd   = static_cast<Real>(paramValue<Is...>(sd_, i));
         return mean + sd * standardNormal<Real>(this->seed_ ^ salt, i.global(), counter_<Is...>());
@@ -259,7 +259,7 @@ public:
     template<std::size_t... Is>
     AETHER_DEVICEHOST() constexpr Real eval(const SampleIndex& i) const
     {
-        static_assert(sizeof...(Is) == 1, "LognormalLeaf: rank-1 expression — exactly one component index");
+        static_assert(sizeof...(Is) == 1, "LognormalLeaf: rank-1 expression -- exactly one component index");
         const Real mu    = static_cast<Real>(paramValue<Is...>(mu_, i));
         const Real sigma = static_cast<Real>(paramValue<Is...>(sigma_, i));
         const Real z     = standardNormal<Real>(this->seed_ ^ salt, i.global(), counter_<Is...>());
@@ -326,7 +326,7 @@ public:
     template<std::size_t... Is>
     AETHER_DEVICEHOST() constexpr Real eval(const SampleIndex& i) const
     {
-        static_assert(sizeof...(Is) == 1, "ExponentialLeaf: rank-1 expression — exactly one component index");
+        static_assert(sizeof...(Is) == 1, "ExponentialLeaf: rank-1 expression -- exactly one component index");
         const Real u      = uniform01<Real>(this->seed_ ^ salt, i.global(), counter_<Is...>());
         const Real lambda = static_cast<Real>(paramValue<Is...>(lambda_, i));
         return -math::log(u) / lambda;
@@ -387,7 +387,7 @@ public:
     template<std::size_t... Is>
     AETHER_DEVICEHOST() constexpr Real eval(const SampleIndex& i) const
     {
-        static_assert(sizeof...(Is) == 1, "BernoulliLeaf: rank-1 expression — exactly one component index");
+        static_assert(sizeof...(Is) == 1, "BernoulliLeaf: rank-1 expression -- exactly one component index");
         const Real u = uniform01<Real>(this->seed_ ^ salt, i.global(), counter_<Is...>());
         const Real p = static_cast<Real>(paramValue<Is...>(p_, i));
         return u < p ? Real(1) : Real(0);
@@ -456,7 +456,7 @@ public:
     template<std::size_t... Is>
     AETHER_DEVICEHOST() constexpr Int eval(const SampleIndex& i) const
     {
-        static_assert(sizeof...(Is) == 1, "UniformIntLeaf: rank-1 expression — exactly one component index");
+        static_assert(sizeof...(Is) == 1, "UniformIntLeaf: rank-1 expression -- exactly one component index");
         return sample_<Is...>(this->seed_ ^ salt, i.global());
     }
 

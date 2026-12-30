@@ -336,7 +336,7 @@ struct Band {
 
 static_assert(sizeof(Band) == 12, "Band is three bare FP32 limbs and nothing else");
 static_assert(std::is_trivially_copyable_v<Band>,
-    "Band must stay trivially copyable — it is a register carrier passed by value");
+    "Band must stay trivially copyable -- it is a register carrier passed by value");
 
 namespace detail {
 

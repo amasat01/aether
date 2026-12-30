@@ -232,7 +232,7 @@ gate-lint: gate-venv gate-need-cxx
 	tests/facts/check_own_facts.sh
 	$(gate_py) -m ruff check
 	tests/c_core/check_c99.sh
-	$(gate_py) -m pytest -q -p no:cacheprovider tools/nvrtc/test_header_check.py $(PYTEST_ARGS)
+	$(gate_py) -m pytest -q -p no:cacheprovider tools/nvrtc/test_header_check.py tests/headers/test_code_is_ascii.py $(PYTEST_ARGS)
 
 # The CPP_MODE suite, debug on and off, warnings as errors, through the manifest gate; an installed aether hands
 # a consumer none of its own build flags

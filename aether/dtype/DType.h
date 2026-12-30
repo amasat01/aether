@@ -157,12 +157,12 @@ AETHER_DEVICEHOST() constexpr DType dtype_of()
     } else if constexpr (std::is_same_v<T, banded::Band>) {
         static_assert(sizeof(T) == 0,
             "aether::dtype_of<banded::Band>: `Band` is a REGISTER carrier with no "
-            "memory form — there is nothing to export. Export the STORAGE type "
+            "memory form -- there is nothing to export. Export the STORAGE type "
             "`aether::banded::BandedReal` instead (it maps to uint64, the codec "
             "word, bit-transparently).");
     } else {
         static_assert(sizeof(T) == 0,
-            "aether::dtype_of<T>: unsupported T — no DLPack DType mapping is defined for it");
+            "aether::dtype_of<T>: unsupported T -- no DLPack DType mapping is defined for it");
     }
 }
 

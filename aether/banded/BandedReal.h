@@ -331,7 +331,7 @@ public:
 // =====================================================================
 
 static_assert(sizeof(BandedReal) == sizeof(BandCell8),
-    "BandedReal must cost exactly what the codec word costs — the whole premise "
+    "BandedReal must cost exactly what the codec word costs -- the whole premise "
     "of the storage port is an 8-byte element");
 static_assert(sizeof(BandedReal) == 8, "one 64-bit memory transaction");
 static_assert(alignof(BandedReal) == 8, "naturally aligned 64-bit access");
@@ -339,7 +339,7 @@ static_assert(std::is_trivially_copyable_v<BandedReal>,
     "BandedReal must stay trivially copyable (SoA buffers, cudaMemcpy, "
     "byte-transparent host<->device transfers)");
 static_assert(std::is_standard_layout_v<BandedReal>,
-    "BandedReal must stay standard-layout — the chunk memcpy contract and the "
+    "BandedReal must stay standard-layout -- the chunk memcpy contract and the "
     "texel punning both depend on it");
 static_assert(std::is_trivially_default_constructible_v<BandedReal>,
     "aether's chunk/allocator fast path is gated on trivial default construction");

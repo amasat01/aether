@@ -176,7 +176,7 @@ inline void copyAsync(Chunk& dst, const Chunk& src, Stream stream)
     case detail::CopyPath::Illegal:
     default:
         err::fail("copyAsync", detail::pathLabel(src, dst), src.size(),
-            "no async path for plain (pageable) CPU memory — use copy(), staged through "
+            "no async path for plain (pageable) CPU memory -- use copy(), staged through "
             "CUDAHost");
         return; // unreachable — err::fail is [[noreturn]]
     }

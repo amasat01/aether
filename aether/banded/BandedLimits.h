@@ -107,7 +107,7 @@ static_assert(!detail::bandCell8Admits(kBandedRealMaxExp, kBandedRealMinExp - 1)
     "one binade below the declared floor must be REFUSED");
 static_assert(!detail::bandCell8Admits(
                   kBandedRealCodecCeilingExp, kBandedRealCodecFloorExp),
-    "★ the CODEC's own tier-1 window is NOT admissible at the default margin -- "
+    "* the CODEC's own tier-1 window is NOT admissible at the default margin -- "
     "that is this file's whole subject, and if it ever became admissible the "
     "margin-respecting envelope above would be pointless");
 
