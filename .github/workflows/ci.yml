@@ -211,6 +211,16 @@ jobs:
           pins: .github/companions
       - run: make gate-nvrtc integers_dir=raptor/rs/core/include
 
+  # The documentation tools check themselves: the reference converter's tests, and the committed list of public headers
+  # against the headers. Neither needs a compiler, a companion repository or a package.
+  docs-check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 -m unittest test_ref_index test_doxygen_macros
+        working-directory: docs/_tools
+      - run: python3 docs/_tools/gen_api_headers.py --check
+
   host-gcc:
     runs-on: ubuntu-24.04
     strategy:

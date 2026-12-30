@@ -21,17 +21,17 @@ A force model breaks that on purpose. Several independent terms, such as
 gravity and drag, can be cheaper as separate kernels that all add into the same
 acceleration. Two threads running ``+=`` on the same ``double`` is a race, and
 making the terms wait for each other removes the point of splitting them.
-``aether::AccumPlane`` makes the ``+=`` safe without any ordering between
+``aether::accum::Plane`` makes the ``+=`` safe without any ordering between
 launches.
 
 Accumulation planes
 -------------------
 
-``aether::AccumPlane<Real, VD, Policy>`` (``aether/accum/AccumPlane.h``) owns
-``VD`` lanes of ``Real`` per sample. It is built once from a sample count.
+``aether::accum::Plane<Real, VD, Policy>`` (``aether/accum/AccumPlane.h``) owns
+``VD`` components of ``Real`` per sample. It is built once from a sample count.
 ``double`` is the only ``Real`` that is supported today.
 
-A kernel gets the non-owning ``aether::AccumPlaneView`` from
+A kernel gets the non-owning ``aether::accum::PlaneView`` from
 ``plane.hostView()`` or ``plane.deviceView()``. ``zeroHost()`` and
 ``zeroDeviceAsync()`` on the owning plane clear everything before a step.
 
@@ -42,19 +42,19 @@ are added in ascending order, so the host and the device add up to the same
 bits. What the ``+=`` does depends on the policy:
 
 ``aether::accum::CompensatedAtomic`` (the default for ``double``)
-   Pairs a hardware atomic add with a second lane that holds the rounding
+   Pairs a hardware atomic add with a second slot that holds the rounding
    error, using a two-sum. The delivered value, ``value + comp``, does not
    depend on the order in which the producers ran. It is safe for any number
    of concurrent producers.
 
 ``aether::accum::Serialized``
-   A plain ``+=``, with no atomic and no second lane. It costs less, but you
+   A plain ``+=``, with no atomic and no second slot. It costs less, but you
    must make sure that only one producer writes a given sample at a time. A
    reduction that is already staged as one thread per sample is an example.
 
 Both are read back with ``LaneView::delivered()``, which gives an
 ``Item<Real, VD>`` in registers, or with ``deliver(out, i)``, which writes
-straight into a destination. ``zero()`` always clears both lanes, so there is
+straight into a destination. ``zero()`` always clears both slots, so there is
 no "first producer" flag that a replayed step could get wrong.
 
 Variable-count producers: append counters

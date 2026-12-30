@@ -29,13 +29,17 @@ every public header with its purpose, so you can find the file for a name.
        :doc:`../memory_ownership`.
    * - :doc:`api_expr`
      - ``Expression`` (the CRTP base every leaf/node derives from) and
-       ``aether::eval`` (the dual-mode runtime evaluator). See
+       ``aether::eval`` (the evaluator over run-time-shaped views). See
        :doc:`../expression_templates`.
    * - :doc:`api_numerics`
      - ``aether::math`` (device-legal scalar dispatch), ``WorkingType``,
        the ``aether::banded`` module (``Band``/``BandCell8``/
        ``BandedReal``), and ``aether::accum`` (compensated/atomic
        accumulation policies). See :doc:`../banded_emulated_real`.
+   * - :doc:`api_algorithms`
+     - ``aether::linalg`` (per-sample factorisations and solves),
+       ``aether::random``, ``aether::integer``, ``aether::fft``,
+       ``aether::geometry`` and ``aether::Group``.
    * - :doc:`api_backend_interop`
      - ``aether::simd::Packet``/``PacketMask``/``PacketTraits`` (CPU SIMD),
        ``DeviceBundle`` (CUDA multi-lane carrier), ``aether::interop``
@@ -53,4 +57,5 @@ every public header with its purpose, so you can find the file for a name.
    api_memory
    api_expr
    api_numerics
+   api_algorithms
    api_backend_interop

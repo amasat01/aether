@@ -106,7 +106,7 @@ backend/
    * - ``aether/backend/cpu/simd/math/PacketMathCore.h``
      - Lane-generic building blocks shared by the CPU packet math headers (``PacketExpLog.h``, ``PacketSinCos.h``, ``PacketArcTrig.h``, ``PacketHyperbolic.h``, ...
    * - ``aether/backend/cpu/simd/math/PacketMisc.h``
-     - Vectorised ``fabs``, ``copysign``, ``fmax``, ``fmin``, ``fdim``, ``sqrt``, ``rsqrt``, ``cbrt``, ``hypot`` for ``aether::simd::Packet<double, W>``
+     - Vectorised ``fabs``, ``copysign``, ``fmax``, ``fmin``, ``maximum``, ``minimum``, ``fdim``, ``sqrt``, ``rsqrt``, ``cbrt``, ``hypot`` for ``aether::simd::Packet<double, W>``
    * - ``aether/backend/cpu/simd/math/PacketRounding.h``
      - Vectorised ``floor``, ``ceil``, ``trunc``, ``round`` (half away from zero, as ``std::round``) and ``rint`` (nearest-even) for ``aether::simd::Packet<double, W>``
    * - ``aether/backend/cpu/simd/math/PacketSinCos.h``

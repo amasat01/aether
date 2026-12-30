@@ -122,7 +122,7 @@ standard headers from the toolkit's `libcu++` through the shims in `tools/nvrtc/
 no diagnostic, warnings included, and needs no GPU:
 
 ```bash
-python tools/nvrtc/header_check.py --facts-dir tests/facts/cuda
+python tools/nvrtc/header_check.py --facts-dir tests/facts/cuda --integers-dir <raptor>/rs/core/include
 ```
 
 When you add a header that a kernel reaches, add it to the list. `make gate-nvrtc` installs what the tool needs into its

@@ -39,6 +39,12 @@ Large matrices
 :doc:`Team linear algebra <linalg_team>`
    LU, Cholesky, eigenvalues, QR and ordered block sums by a team of threads on one matrix, up to 4096 by 4096.
 
+Transforms and geometry
+-----------------------
+
+:doc:`FFT and ray geometry <fft_and_geometry>`
+   Batched Fourier transforms on the host, and ray intersection with a triangle, a box or a sphere.
+
 Other languages and libraries
 -----------------------------
 
@@ -61,5 +67,6 @@ Other languages and libraries
    accumulation
    banded_emulated_real
    linalg_team
+   fft_and_geometry
    c_core
    interop

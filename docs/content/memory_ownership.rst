@@ -17,7 +17,7 @@ Allocation and release are host calls even when the bytes live on a GPU.
 
 ``Chunk::allocate(device, bytes)`` owns what it allocates. The default
 alignment is 256 bytes. The chunk frees the memory when it is destroyed or
-moved from.
+assigned over. A move constructor hands the memory to the new chunk.
 
 ``Chunk::borrow(ptr, bytes, device)`` wraps memory you already own, such as
 the storage of a ``std::vector``. ``owns()`` reports ``false`` and the chunk

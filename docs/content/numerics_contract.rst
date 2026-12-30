@@ -60,6 +60,69 @@ The same bits follow wherever the translation unit does not contract
 products, as above; on the device the values agree to a few ulps and ``info``
 agrees exactly.
 
+Math facade
+-----------
+
+The elementwise set, all ``aether::math::NAME`` on ``float``/``double``,
+reachable from ``aether/aether.h``. Device compiles call the CUDA math
+library function of the same C name; host compiles call ``std::``.
+"vector" marks the functions that ``AETHER_HOST_VECTOR_MATH`` routes (for
+``double``, in a GCC x86-64 host translation unit) to the faithfully
+rounded packet math so scalar loops vectorise; the rest stay scalar on the
+host. Loops that call an aether math function under a condition run scalar on GCC 13.1-13.3 and 14.1-14.2, which if-convert such a call wrongly when masked vector variants exist (fixed in GCC 13.4 and 14.3); ``-DAETHER_HVM_MASKED=0`` or ``=1`` overrides the automatic rule.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 50 28
+
+   * - Group
+     - Functions
+     - Host vector route
+   * - exponential, logarithm
+     - ``exp``, ``exp2``, ``exp10``, ``expm1``, ``log``, ``log2``,
+       ``log10``, ``log1p``, ``pow``
+     - vector
+   * - roots
+     - ``sqrt``, ``rsqrt``, ``cbrt``, ``hypot``
+     - vector
+   * - trigonometric
+     - ``sin``, ``cos``, ``sincos``, ``tan``, ``asin``, ``acos``, ``atan``,
+       ``atan2``
+     - vector
+   * - hyperbolic
+     - ``sinh``, ``cosh``, ``tanh``, ``asinh``, ``acosh``, ``atanh``
+     - vector
+   * - rounding
+     - ``floor``, ``ceil``, ``trunc``, ``round`` (half away from zero, as
+       in C), ``rint`` (half to even, numpy's ``round``/``rint``)
+     - vector
+   * - sign, selection
+     - ``abs``, ``copysign``, ``fmax``, ``fmin``, ``min``, ``fdim``,
+       ``maximum``, ``minimum`` (``fmax``, ``fmin`` and ``min`` take integers
+       too: exact compare-select; ``maximum`` and ``minimum`` keep a NaN)
+     - vector / inline
+   * - other
+     - ``sign``, ``clip``, ``fmod``, ``remainder``, ``fma``, ``isnan``,
+       ``isinf``, ``isfinite``
+     - scalar
+   * - special
+     - ``erf``, ``erfc``
+     - scalar
+
+Where the semantics differ from C or numpy: ``remainder`` follows numpy
+(result has the sign of the divisor), not C's IEEE ``remainder``; ``fmod``
+is C's (sign of the dividend), as is numpy's ``fmod``. ``round`` is C's;
+numpy's ``round`` is ``rint``. ``sign(NaN)`` is ``0`` (numpy returns NaN).
+``clip`` propagates NaN from any argument, as numpy's does.
+
+Device against host: the rounding, sign/selection, ``fmod``,
+``remainder``, ``clip``, ``fma`` and classification functions give the same
+bits; the transcendental ones agree within the CUDA Math API's documented
+error plus glibc's (a few ULP).
+
+Not provided yet: ``lgamma``, ``tgamma``, ``digamma``, Bessel functions,
+and integer-only operations beyond ``min``, ``fmax``, ``fmin`` and ``abs``.
+
 Other fixed spellings
 ---------------------
 
@@ -79,7 +142,7 @@ contributions land in one slot or one value is reduced across lanes
   ``(a + b) - s`` of a rounded sum, for any order and signs of ``a`` and
   ``b``. Its inputs pass an optimisation barrier, so a product feeding them
   is rounded first and never fused into the subtractions.
-* **Accumulation plane.** ``AccumPlane`` with the default
+* **Accumulation plane.** ``aether::accum::Plane`` with the default
   ``CompensatedAtomic`` policy adds each term to a value slot with an atomic
   add and adds the two-sum residual to a companion slot. The delivered value
   is ``value + comp``. The components of a term are folded in ascending

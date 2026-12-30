@@ -23,6 +23,8 @@ SOURCEDIR     = .
 BUILDDIR      = _build
 DOXYBUILDDIR  = _doxybuild
 NB_DIRS       = content/tutorials content/examples
+# Headers copied from other projects: the reference leaves their members out.
+VENDORED      = --vendored aether/fft/pocketfft_hdronly.h --vendored aether/dtype/dlpack.h
 
 .PHONY: help html strict linkcheck doxygen nbexec nbcheck nbverify clean
 
@@ -31,7 +33,7 @@ help:
 
 doxygen:
 	doxygen Doxyfile.in
-	python3 _tools/ref_index.py $(DOXYBUILDDIR)/xml $(BUILDDIR)/html/reference.jsonl --root ..
+	python3 _tools/ref_index.py $(DOXYBUILDDIR)/xml $(BUILDDIR)/html/reference.jsonl --root .. $(VENDORED)
 
 html: doxygen
 	$(SPHINXBUILD) -b html $(SPHINXOPTS) "$(SOURCEDIR)" "$(BUILDDIR)/html"

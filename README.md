@@ -26,7 +26,7 @@ CPU threads (OpenMP), and <code>a + b + c</code> becomes one loop with no tempor
 
 aether is the numerics core of the [RAPTOR family](https://amasat01.github.io/): the array layout and dual-mode
 evaluator that keep the family's kernels efficient on the GPU and portable to CPU threads. See
-[where RAPTOR fits](https://amasat01.github.io/where_raptor_fits.html) for the full four-part story.
+[where RAPTOR fits](https://amasat01.github.io/where_raptor_fits.html) for the full story.
 
 | **0** | **1** | **GPU + CPU** |
 |:---:|:---:|:---:|
@@ -48,17 +48,22 @@ int main() {
 }
 ```
 
-Compile it as it is, pointing `-I` at this repository (or at the install prefix's `include`):
+Compile it as it is. The headers need two inputs besides their own folder: the generated `raptor_facts.h` (this
+repository keeps the ones its tests run under in `tests/facts/cpu`) and `raptor_integers.h` (in `rs/core/include` of the
+raptor checkout). An installed tree carries both in its `include` folder.
 
 ```bash
-# CPU (OpenMP threads), no CUDA toolchain needed
-g++ -std=c++23 -DAETHER_CPP_MODE=1 -fopenmp -I/path/to/aether hello.cpp -o hello
+# CPU (OpenMP threads), no CUDA toolchain needed; from a source checkout
+g++ -std=c++23 -DAETHER_CPP_MODE=1 -fopenmp -I/path/to/aether -I/path/to/aether/tests/facts/cpu \
+    -I/path/to/raptor/rs/core/include -include raptor_facts.h hello.cpp -o hello
+# the same against an installed tree
+g++ -std=c++23 -DAETHER_CPP_MODE=1 -fopenmp -I${PREFIX}/include -include raptor_facts.h hello.cpp -o hello
 # CUDA (name the file hello.cu; nvcc 12.6 takes at most -std=c++20; pick your GPU's architecture)
-nvcc -std=c++20 -arch=sm_80 -I/path/to/aether hello.cu -o hello
+nvcc -std=c++20 -arch=sm_80 -DAETHER_HAS_CUDA=1 -I${PREFIX}/include --pre-include raptor_facts.h hello.cu -o hello
 ```
 
-No separate install step beyond the below: it is header-only, so a consumer just `#include`s it and links nothing
-extra. See the
+No separate install step beyond the below: it is header-only, so a consumer just `#include`s it and links no aether
+library. See the
 [Quickstart](https://amasat01.github.io/aether/content/quickstart.html).
 
 <details>
@@ -67,12 +72,13 @@ extra. See the
 `PREFIX` is the install directory (inside a conda environment, use `${CONDA_PREFIX}`):
 
 ```bash
-cmake -DCMAKE_PREFIX_PATH=${PREFIX} -DAETHER_BUILD_TESTS=ON -B build .   # CUDA mode
+cmake -DCMAKE_PREFIX_PATH=${PREFIX} -DAETHER_FACTS_DIR=$PWD/tests/facts/cuda \
+      -DAETHER_INTEGERS_DIR=/path/to/raptor/rs/core/include -DAETHER_BUILD_TESTS=ON -B build .   # CUDA mode
 cmake --build build
 cmake --install build --prefix ${PREFIX}
 ```
 
-A CPU-only build (no CUDA toolchain needed) adds `-DAETHER_CPP_MODE=ON`; see
+A CPU-only build (no CUDA toolchain needed) adds `-DAETHER_CPP_MODE=ON` and takes `-DAETHER_FACTS_DIR=$PWD/tests/facts/cpu`; see
 [Installation](https://amasat01.github.io/aether/content/installation.html) for requirements, the CPU-only
 invocation, and the verification one-liner.
 
@@ -93,6 +99,7 @@ Python users use hawk; the headers ship inside the backend libraries. aether its
   <img src="https://raw.githubusercontent.com/amasat01/raptor/main/docs/_static/brand/wide_family_raptor.svg" height="28" alt="">
   <b>hawk</b> write it ·
   <b>eagle</b> run it ·
+  <b>aerie</b> the backend libraries ·
   <b>aether</b> the numerics core (this repo) ·
   <b>raptor</b> the shared contracts —
   <a href="https://amasat01.github.io/">the RAPTOR family</a>

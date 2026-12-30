@@ -76,3 +76,13 @@ PREDEFINED              = AETHER_DEVICE(x)= \
                            AETHER_SHARED(x)= \
                            AETHER_FORCEINLINE(x)=inline \
                            AETHER_MATH_HOST_ABI=
+
+# The AETHER_MATH_* macros declare the facade's functions. Each is shown to Doxygen as the declaration it makes,
+# so every function is a record that carries the comment written above its macro line.
+PREDEFINED             += "AETHER_MATH_UNARY(NAME,F,D,S)=template<class T> T NAME(T x);" \
+                          "AETHER_MATH_BINARY(NAME,F,D,S)=template<class T> T NAME(T a, T b);" \
+                          "AETHER_MATH_BINARY_INT(NAME,OP)=template<class T> T NAME(T a, T b);" \
+                          "AETHER_MATH_UNARY_BAND(NAME,F)=template<class T> auto NAME(T x);" \
+                          "AETHER_MATH_UNARY_BAND_ORDERED(NAME,F)=template<class T> auto NAME(T x);" \
+                          "AETHER_MATH_BINARY_BAND(NAME,F)=template<class A, class B> auto NAME(A a, B b);" \
+                          "AETHER_MATH_BINARY_BAND_ORDERED(NAME,F)=template<class A, class B> auto NAME(A a, B b);"

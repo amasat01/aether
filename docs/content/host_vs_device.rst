@@ -91,9 +91,11 @@ What the macros become without a GPU
 ------------------------------------
 
 In an ``AETHER_CPP_MODE`` build, ``AETHER_DEVICE()``, ``AETHER_HOST()``,
-``AETHER_DEVICEANDHOST()``, ``AETHER_DEVICEHOST()``, ``AETHER_SHARED()`` and
-``AETHER_GRID_CONSTANT()`` expand to nothing. The same source builds as an
-ordinary C++ library.
+``AETHER_DEVICEANDHOST()`` and ``AETHER_DEVICEHOST()`` expand to nothing. The
+same source builds as an ordinary C++ library. ``AETHER_SHARED()`` and
+``AETHER_GRID_CONSTANT()`` belong to device code and are not defined there: a
+file that names one does not compile. (In a host-compiler
+file of a CUDA build both expand to nothing.)
 
 ``AETHER_KERNEL()`` is not defined there, and it is not defined in a
 host-compiler file of a CUDA build either. A kernel written in such a file
