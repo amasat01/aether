@@ -997,6 +997,32 @@ fn a_tape_row_the_plan_places_in_a_plane_is_copied_into_its_slice_from_the_tape(
     }
 }
 
+/// A writer that keeps held planes element-major reads a held value only by element, so the trip's tape row of a carry that
+/// lies in a plane is filled by one rolled copy of its elements; the contiguous writer's slice is an item, assigned whole.
+#[test]
+fn a_tape_row_of_a_carry_held_in_a_plane_is_filled_by_element_where_planes_are_element_major() {
+    for (device, text) in written_by_writer(&tape_placed(WIDE)) {
+        let whole = lines_with(&text, "hawk_tp5_0[hawk_k5_j] = ");
+        let by_element = lines_with(&text, "hawk_tp5_0[hawk_k5_j].data()[hawk_lk] = ");
+        if device {
+            assert_eq!(whole, Vec::<&str>::new(), "{text}");
+            assert_eq!(by_element.len(), 1, "{text}");
+            assert!(
+                by_element[0].contains("hawk_lk < 1089;")
+                    && by_element[0].ends_with("= lut_hd0(hawk_lk, i.global());"),
+                "{text}"
+            );
+        } else {
+            assert_eq!(
+                whole.iter().map(|line| line.trim()).collect::<Vec<_>>(),
+                ["hawk_tp5_0[hawk_k5_j] = hawk_hd0_2;"],
+                "{text}"
+            );
+            assert_eq!(by_element, Vec::<&str>::new(), "{text}");
+        }
+    }
+}
+
 /// `X = A B^3` over two samples, the carried loop's planes as `next` names them.
 fn carried_run(next: &str) -> Vec<f64> {
     let (n, samples) = (WIDE as usize, 2);

@@ -667,11 +667,16 @@ fn open_trip(
     let base = scope.base;
     f.set_text(base, index.to_string());
     for (slot, name) in &locals.tapes {
-        f.emit(format!(
-            "{name}[{}] = {};",
-            ordinal(index, head.start, head.step),
-            head.names[*slot]
-        ))
+        let (row, carry) = (
+            format!("{name}[{}]", ordinal(index, head.start, head.step)),
+            &head.names[*slot],
+        );
+        // a carry held element-major is a proxy no operator expression takes: its row is filled by element
+        if super::layout::is_held_proxy(f, carry) {
+            copy_from_held(f, &row, (carry, head.carries[*slot]))?;
+        } else {
+            f.emit(format!("{row} = {carry};"))
+        }
     }
     for (j, c) in head.carries.iter().enumerate() {
         let s = f.slot_of(*c);
