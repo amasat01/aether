@@ -468,10 +468,18 @@ fn segments_of(
         .chain(std::iter::once(end))
         .collect();
     let segments = marks.windows(2).map(|w| f.buf.slice(w[0], w[1])).collect();
+    // a value crosses a cut as a lane row of the type of the node it holds: a node's own text, or a local the render bound
+    // for a node's value
     let mut types: Vec<(String, Ty)> = vec![];
     for (p, node) in f.nodes().enumerate() {
         let name = f.text(p);
         if is_word(name) && !types.iter().any(|t| &t.0 == name) {
+            types.push((name.clone(), node.ty.clone()))
+        }
+    }
+    for (h, name) in &f.held_items {
+        let node = f.nodes().find(|n| n.h == *h);
+        if let Some(node) = node.filter(|_| is_word(name) && !types.iter().any(|t| &t.0 == name)) {
             types.push((name.clone(), node.ty.clone()))
         }
     }

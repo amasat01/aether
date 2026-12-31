@@ -332,8 +332,9 @@ pub(super) fn slice_size(f: &Frame, name: &str) -> Result<usize, Refusal> {
 }
 
 /// Refuses an item of its own for a value of rank 2 or more past the thread's limit: the held plan places every such value in
-/// a plane, reads it where it lies or writes it straight, so an item left for the stack is a value the plan missed. A vector
-/// is placement's or the thread's, an item of its own where placement left it.
+/// a plane, reads it where it lies or writes it straight, so a value read as a whole that no plane holds would be an item on
+/// the stack. The refusal names the class the plan gives the value, which tells a value the plan missed from one the writer
+/// does not read as the plan says. A vector is placement's or the thread's, an item of its own where placement left it.
 fn refuse_unplanned(f: &Frame, p: usize) -> Result<(), Refusal> {
     let numel = f.node(p).numel();
     if f.node(p).rank() < 2 || numel <= f.thread_elements_max {
@@ -343,9 +344,11 @@ fn refuse_unplanned(f: &Frame, p: usize) -> Result<(), Refusal> {
         Some(kind) => kind.to_string(),
         None => f.node(p).class.to_string(),
     };
+    let class = super::ops::lives(f, p)?;
     Err(fault(format!(
-        "kernel '{}': a value of {numel} elements that the plan holds nowhere ({what})",
-        f.unit.name
+        "kernel '{}': a value of {numel} elements ({what}) is read whole where no plane holds it, and an item of the thread \
+         holds at most {} elements (the held plan's class for it: {class:?})",
+        f.unit.name, f.thread_elements_max
     )))
 }
 
@@ -369,14 +372,25 @@ pub(super) fn declared_as_item(f: &Frame, name: &str) -> bool {
 }
 
 /// The held copy an earlier library call made of the value of the node at `source`, while its declaration is in scope: keyed
-/// on the node, whose value is the same wherever it is read (a store into a plane makes a new node), never on its text.
+/// on the node, whose value is the same wherever it is read (a store into a plane makes a new node), never on its text. Only
+/// a local declared as a held item is a copy to reuse (a hoisted operand may be an unevaluated expression), and the reuse
+/// is a read of it, so a cut lets it cross when a later segment reads it.
 fn held_item_of(f: &Frame, source: usize) -> Option<String> {
     let h = f.node(source).h;
-    f.held_items
+    let held = f
+        .held_items
         .iter()
         .rev()
-        .find(|(node, name)| *node == h && f.buf.decls.iter().any(|d| d.name.text == *name))
-        .map(|(_, name)| name.clone())
+        .find(|(node, name)| {
+            *node == h
+                && f.buf
+                    .decls
+                    .iter()
+                    .any(|d| d.name.text == *name && d.name.kind == NameKind::HeldItem)
+        })
+        .map(|(_, name)| name.clone())?;
+    f.add_read(&held);
+    Some(held)
 }
 
 /// A value as the per-sample operand a library call or a fold reads by element. A plane leaf is its proxy
@@ -470,6 +484,11 @@ pub(super) fn held_item(f: &mut Frame, source: usize, arg: &str) -> Result<Strin
         let h = f.node(source).h;
         f.held_items.push((h, text.clone()));
         return Ok(text);
+    }
+    // a forward loop's carried value at one trip is its row of the loop's tape, an item where it lies: it is read there, and a
+    // plane the plan places it in is filled from there
+    if f.node(source).class == Class::TapeRead {
+        return Ok(arg.to_string());
     }
     refuse_unplanned(f, source)?;
     let cty = format!(

@@ -869,6 +869,14 @@ const TRIPS: i64 = 3;
 /// `X = C` after `C = A; for j in range(3): C = C B`, the carry held in `hd0` and each trip's product held in `next`, as the
 /// held plan gives a carried slot two planes.
 fn carried(n: i64, next: &str) -> Fixture {
+    let (c, lp, slots) = carried_loop(n, next);
+    let sq = [n, n];
+    let value = shaped(c, "LoopValue", "f64", &sq, &[lp], "(('literal', 0),)");
+    fixture(c, vec![assign(c, "X", value, &sq)], "Float64", slots)
+}
+
+/// The context, the loop and the slots of `carried`, before anything reads the loop.
+fn carried_loop(n: i64, next: &str) -> (RxCtxPtr, u32, Vec<Slot>) {
     let (c, sq) = (kinds(), [n, n]);
     let a = square(c, "A", 0, n);
     let b = square(c, "B", 1, n);
@@ -914,7 +922,6 @@ fn carried(n: i64, next: &str) -> Fixture {
         )
     };
     assert_eq!(status, 0, "{}", safe::last_error(c));
-    let value = shaped(c, "LoopValue", "f64", &sq, &[lp], "(('literal', 0),)");
     let slots = vec![
         wide(Role::PlaneIn, "A", 0, &sq),
         wide(Role::PlaneIn, "B", 1, &sq),
@@ -922,7 +929,7 @@ fn carried(n: i64, next: &str) -> Fixture {
         held_slot("hd0", 3, n * n),
         held_slot("hd1", 4, n * n),
     ];
-    fixture(c, vec![assign(c, "X", value, &sq)], "Float64", slots)
+    (c, lp, slots)
 }
 
 #[test]
@@ -950,6 +957,43 @@ fn a_held_carry_lives_in_its_plane_across_trips_and_takes_each_next_value_from_t
                 "{text}"
             );
         }
+    }
+}
+
+/// `X = tape(C)[k]` after `C = A; for j in range(3): C = C B`, `k` a uniform: the carry at the top of trip `k`, read out of
+/// the loop's tape and placed in `hd2`, as the held plan places a reverse loop's read of a forward loop's carried matrix.
+fn tape_placed(n: i64) -> Fixture {
+    let sq = [n, n];
+    let (c, lp, mut slots) = carried_loop(n, "hd1");
+    let k = make(
+        c,
+        "Leaf",
+        "i32",
+        &[],
+        "(('kind', 'vocab_read'), ('role', 'uniform'), ('name', 'k'), ('quantity', None), ('wire_index', 6), ('sorted', False))",
+    );
+    let row = shaped(
+        c,
+        "TapeRead",
+        "f64",
+        &sq,
+        &[lp, k],
+        "(('literal', 0), ('slot', 0))",
+    );
+    slots.extend([
+        held_slot("hd2", 5, n * n),
+        slot(Role::Uniform, "k", Dtype::integer("i32"), 6),
+    ]);
+    let placed = held(c, row, "hd2", &sq);
+    fixture(c, vec![assign(c, "X", placed, &sq)], "Float64", slots)
+}
+
+#[test]
+fn a_tape_row_the_plan_places_in_a_plane_is_copied_into_its_slice_from_the_tape() {
+    for text in written(&tape_placed(WIDE)) {
+        let stores = lines_with(&text, "aether::rt::store(hawk_hd2_");
+        assert_eq!(stores.len(), 1, "{text}");
+        assert!(stores[0].ends_with(", hawk_tp5_0[uni_k]);"), "{text}");
     }
 }
 
@@ -1167,7 +1211,7 @@ fn a_value_past_the_thread_s_limit_no_plan_covers_is_refused_naming_the_kernel_a
         for text in texts(&f) {
             let why = text.expect_err("a refusal").reason;
             let named = format!(
-                "kernel 'k': a value of {} elements that the plan holds nowhere (mm)",
+                "kernel 'k': a value of {} elements (mm) is read whole where no plane holds it",
                 n * n
             );
             assert!(why.contains(&named), "{why}");
@@ -9682,7 +9726,8 @@ fn a_matrix_product_no_plane_holds_that_an_elementwise_value_reads_is_refused_by
     for text in texts(&product_held_nowhere(WIDE)) {
         let why = text.expect_err("a product no plane holds is refused");
         assert!(
-            why.reason.contains("the plan holds nowhere (mm)"),
+            why.reason
+                .contains("elements (mm) is read whole where no plane holds it"),
             "{}",
             why.reason
         );
@@ -10843,5 +10888,181 @@ fn a_vector_and_matrix_maximum_and_minimum_keep_a_missing_value_component_wise()
         for dropping in ["cwiseMax(", "cwiseMin("] {
             assert_eq!(lines_with(&text, dropping).len(), 0, "{text}");
         }
+    }
+}
+
+/// `W = B` scaled by one, then `for j in range(3): W = W W`: the value after the loop, `B^8`, over `n x n` matrices that the
+/// thread keeps as items of its own.
+fn squared_three_times(c: RxCtxPtr, b: u32, n: i64) -> u32 {
+    let sq = [n, n];
+    let index = make(
+        c,
+        "LoopIndex",
+        "i32",
+        &[],
+        "(('depth', 0), ('name', 'j'), ('bounds', None))",
+    );
+    let carry = shaped(
+        c,
+        "LoopCarry",
+        "f64",
+        &sq,
+        &[],
+        "(('depth', 0), ('slot', 0), ('name', 'w'))",
+    );
+    let one = make(c, "Const", "f64", &[], "(('literal', 1.0),)");
+    let init = typed(c, "mul", &[one, b], "");
+    let next = typed(c, "mm", &[carry, carry], "");
+    let mut lp = u32::MAX;
+    // SAFETY: every array holds live handles of the context and is as long as its count; `lp` receives the loop.
+    let status = unsafe {
+        rx_new_loop(
+            c.raw(),
+            index,
+            [carry].as_ptr(),
+            1,
+            [init].as_ptr(),
+            [next].as_ptr(),
+            0,
+            TRIPS,
+            1,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            &mut lp,
+        )
+    };
+    assert_eq!(status, 0, "{}", safe::last_error(c));
+    shaped(c, "LoopValue", "f64", &sq, &[lp], "(('literal', 0),)")
+}
+
+/// `X = A` scaled by one, `Y = X B`, `W = B^8` by a loop, `Z = W X` over `n x n` matrices: the library call after the loop
+/// reads `X` again, which a call before the loop already held in a copy of its own.
+fn product_read_again_after_a_loop(n: i64) -> Fixture {
+    let (c, sq) = (kinds(), [n, n]);
+    let (a, b) = (square(c, "A", 0, n), square(c, "B", 1, n));
+    let one = make(c, "Const", "f64", &[], "(('literal', 1.0),)");
+    let x = typed(c, "mul", &[one, a], "");
+    let y = typed(c, "mm", &[x, b], "");
+    let z = typed(c, "mm", &[squared_three_times(c, b, n), x], "");
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::PlaneIn, "B", 1, &sq),
+        wide(Role::Mutable, "Y", 2, &sq),
+        wide(Role::Mutable, "Z", 3, &sq),
+    ];
+    let sinks = vec![assign(c, "Y", y, &sq), assign(c, "Z", z, &sq)];
+    fixture(c, sinks, "Float64", slots)
+}
+
+/// `X = A` scaled by one, `S = X B + B X`, `W = B^8` by a loop, `Y = S`, `Z = W` over `n x n` matrices: the sum is made
+/// before the loop over its two products, each held in a local of its own, and stored after it.
+fn sum_of_products_stored_after_a_loop(n: i64) -> Fixture {
+    let (c, sq) = (kinds(), [n, n]);
+    let (a, b) = (square(c, "A", 0, n), square(c, "B", 1, n));
+    let one = make(c, "Const", "f64", &[], "(('literal', 1.0),)");
+    let x = typed(c, "mul", &[one, a], "");
+    let s = typed(
+        c,
+        "add",
+        &[typed(c, "mm", &[x, b], ""), typed(c, "mm", &[b, x], "")],
+        "",
+    );
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::PlaneIn, "B", 1, &sq),
+        wide(Role::Mutable, "Y", 2, &sq),
+        wide(Role::Mutable, "Z", 3, &sq),
+    ];
+    let sinks = vec![
+        assign(c, "Y", s, &sq),
+        assign(c, "Z", squared_three_times(c, b, n), &sq),
+    ];
+    fixture(c, sinks, "Float64", slots)
+}
+
+/// The product `L R` of two row-major `n x n` matrices.
+fn matrix_product(l: &[f64], r: &[f64], n: usize) -> Vec<f64> {
+    let mut out = vec![0.0; n * n];
+    for i in 0..n {
+        for j in 0..n {
+            out[i * n + j] = (0..n).map(|k| l[i * n + k] * r[k * n + j]).sum();
+        }
+    }
+    out
+}
+
+/// The planes `A`, `B`, `Y`, `Z` of `n x n` matrices over two samples after the host unit of `f` ran, and the inputs given.
+fn two_loop_run(test: &str, f: &Fixture, n: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+    let (samples, size) = (2, n * n * 2);
+    let (a, b) = (small(size, 3), small(size, 5));
+    let planes = [
+        ("A", false, a.clone()),
+        ("B", false, b.clone()),
+        ("Y", false, vec![0.0; size]),
+        ("Z", false, vec![0.0; size]),
+    ];
+    let got = run(test, f, &plane_driver(&planes, samples));
+    (
+        a,
+        b,
+        got[2 * size..3 * size].to_vec(),
+        got[3 * size..4 * size].to_vec(),
+    )
+}
+
+/// Oracle: the products of small integers computed here entry by entry are exact (every partial sum stays below 2^53), so
+/// any order of a sum gives these bits. At 5 x 5 the copy of `X` held for the product before the loop is not in scope after
+/// it: the product after the loop reads `X` across the cut.
+#[test]
+fn a_value_held_for_a_product_before_a_loop_is_read_again_after_the_loop() {
+    let (n, samples) = (5, 2);
+    let f = product_read_again_after_a_loop(n as i64);
+    let (a, b, y, z) = two_loop_run("read_again_after_a_loop", &f, n);
+    for s in 0..samples {
+        let (a, b) = (sample_of(&a, s, samples), sample_of(&b, s, samples));
+        let mut w = b.clone();
+        for _ in 0..TRIPS {
+            w = matrix_product(&w, &w, n);
+        }
+        assert_eq!(
+            sample_of(&y, s, samples),
+            matrix_product(&a, &b, n),
+            "Y, sample {s}"
+        );
+        assert_eq!(
+            sample_of(&z, s, samples),
+            matrix_product(&w, &a, n),
+            "Z, sample {s}"
+        );
+    }
+}
+
+/// Oracle: as above, exact products of small integers. At 2 x 2, at the fixture's fold threshold, a product is an
+/// expression, so each product of the sum is held in a local before the loop and the sum is stored after it: each local
+/// crosses the cut with the type of its product.
+#[test]
+fn a_sum_of_products_made_before_a_loop_and_stored_after_it_is_written_and_gives_the_sum() {
+    let (n, samples) = (2, 2);
+    let f = sum_of_products_stored_after_a_loop(n as i64);
+    let (a, b, y, z) = two_loop_run("sum_stored_after_a_loop", &f, n);
+    for s in 0..samples {
+        let (a, b) = (sample_of(&a, s, samples), sample_of(&b, s, samples));
+        let mut w = b.clone();
+        for _ in 0..TRIPS {
+            w = matrix_product(&w, &w, n);
+        }
+        let sum: Vec<f64> = matrix_product(&a, &b, n)
+            .iter()
+            .zip(matrix_product(&b, &a, n))
+            .map(|(l, r)| l + r)
+            .collect();
+        assert_eq!(sample_of(&y, s, samples), sum, "Y, sample {s}");
+        assert_eq!(sample_of(&z, s, samples), w, "Z, sample {s}");
     }
 }

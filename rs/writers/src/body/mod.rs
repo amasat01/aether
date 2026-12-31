@@ -240,8 +240,9 @@ pub struct Frame<'e> {
     wing: WingView,
     /// The banded `sincos` pairs bound so far, by the position of the shared operand: the names of the sine and the cosine.
     sincos: Vec<(usize, String, String)>,
-    /// The held copies a library call made of its operands, by the operand's node: the node's value never changes, so a
-    /// copy is reused as long as its declaration is in scope.
+    /// The locals bound for the value of a node that are not its own text, by the node: the held copies a library call made
+    /// of its operands and the operands `held_operand` held. A cut gives each the node's type when it crosses; the node's
+    /// value never changes, so a held copy is reused as long as its declaration is in scope.
     pub(crate) held_items: Vec<(u32, String)>,
 }
 
@@ -388,9 +389,23 @@ impl Frame<'_> {
     /// Binds a text to a fresh named local ahead of the current line.
     pub fn hoist(&mut self, text: String) -> String {
         let name = self.names.hoist();
-        self.declare_auto(name.clone(), &text);
+        self.bind_ahead(|f| f.declare_auto(name.clone(), &text));
         self.add_read(&name.text);
         name.text
+    }
+
+    /// Writes the lines of `bind` ahead of the line being built: they record the names read so far, and those names stay
+    /// read by the line being built, which may hold them beside the bound local (an operand held before this one).
+    fn bind_ahead(&mut self, bind: impl FnOnce(&mut Self)) {
+        // a copy of the names read so far: the bound lines take them, then the line being built has them again
+        let pending = self.table.take_reads();
+        for name in &pending {
+            self.table.add_read(name)
+        }
+        bind(self);
+        for name in &pending {
+            self.table.add_read(name)
+        }
     }
 
     /// Binds a text of `bytes` (as the IR types it) to a fresh named local ahead of the current line: in a slot of the thread's
@@ -401,7 +416,7 @@ impl Frame<'_> {
         {
             let name = self.names.hoist();
             let held = name.text.clone();
-            self.place_modelled(name, &text, bytes, ("auto", true));
+            self.bind_ahead(|f| f.place_modelled(name, &text, bytes, ("auto", true)));
             self.add_read(&held);
             return held;
         }
@@ -425,7 +440,10 @@ impl Frame<'_> {
         let ty = &self.node(q).ty;
         let bytes =
             ty.shape.iter().product::<usize>() * crate::spell::group::element_bytes(&ty.dtype);
-        self.hoist_sized(text, bytes)
+        let held = self.hoist_sized(text, bytes);
+        let h = self.node(q).h;
+        self.held_items.push((h, held.clone()));
+        held
     }
 }
 
