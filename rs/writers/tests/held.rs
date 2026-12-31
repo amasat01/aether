@@ -11092,3 +11092,163 @@ fn a_sum_of_products_made_before_a_loop_and_stored_after_it_is_written_and_gives
         assert_eq!(sample_of(&z, s, samples), w, "Z, sample {s}");
     }
 }
+
+/// `C = A; for j in range(3): C = C B`, the carry held in `hd0` and each trip's product held in `hd1`, then `Y = C B` and
+/// `Z = C A`, each held in a plane of its own: the value the loop leaves lies in the carry's slot (the plan's class for it is
+/// in memory), read by two products after the loop.
+fn carried_read_twice(n: i64) -> Fixture {
+    let (c, sq) = (kinds(), [n, n]);
+    let a = square(c, "A", 0, n);
+    let b = square(c, "B", 1, n);
+    let index = make(
+        c,
+        "LoopIndex",
+        "i32",
+        &[],
+        "(('depth', 0), ('name', 'j'), ('bounds', None))",
+    );
+    let carry = shaped(
+        c,
+        "LoopCarry",
+        "f64",
+        &sq,
+        &[],
+        "(('depth', 0), ('slot', 0), ('name', 's'))",
+    );
+    let init = held(c, a, "hd0", &sq);
+    let product = held(c, typed(c, "mm", &[carry, b], ""), "hd1", &sq);
+    let mut lp = u32::MAX;
+    // SAFETY: every array holds live handles of the context and is as long as its count; `lp` receives the loop.
+    let status = unsafe {
+        rx_new_loop(
+            c.raw(),
+            index,
+            [carry].as_ptr(),
+            1,
+            [init].as_ptr(),
+            [product].as_ptr(),
+            0,
+            TRIPS,
+            1,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            &mut lp,
+        )
+    };
+    assert_eq!(status, 0, "{}", safe::last_error(c));
+    let value = shaped(c, "LoopValue", "f64", &sq, &[lp], "(('literal', 0),)");
+    let slots = vec![
+        wide(Role::PlaneIn, "A", 0, &sq),
+        wide(Role::PlaneIn, "B", 1, &sq),
+        wide(Role::Mutable, "Y", 2, &sq),
+        wide(Role::Mutable, "Z", 3, &sq),
+        held_slot("hd0", 4, n * n),
+        held_slot("hd1", 5, n * n),
+        held_slot("hd2", 6, n * n),
+        held_slot("hd3", 7, n * n),
+    ];
+    let y = held(c, typed(c, "mm", &[value, b], ""), "hd2", &sq);
+    let z = held(c, typed(c, "mm", &[value, a], ""), "hd3", &sq);
+    fixture(
+        c,
+        vec![assign(c, "Y", y, &sq), assign(c, "Z", z, &sq)],
+        "Float64",
+        slots,
+    )
+}
+
+/// The planes `A`, `B`, `Y`, `Z` and the held planes of `carried_read_twice` over two samples, the held ones untouched.
+fn read_twice_planes() -> Vec<(&'static str, bool, Vec<f64>)> {
+    let size = (WIDE * WIDE * 2) as usize;
+    let mut planes = vec![
+        ("A", false, small(size, 3)),
+        ("B", false, small(size, 5)),
+        ("Y", false, vec![0.0; size]),
+        ("Z", false, vec![0.0; size]),
+    ];
+    for name in ["hd0", "hd1", "hd2", "hd3"] {
+        planes.push((name, true, vec![0.0; size]));
+    }
+    planes
+}
+
+/// Oracle: `Y = A B^3 B` and `Z = A B^3 A` per sample, computed here entry by entry over small integers, so every sum is exact
+/// in any order (each stays below 2^53). Both writers read the slot the loop leaves its value in where it lies: no item holds
+/// the value on the stack, and no local is bound to the slot's view; on the host a cut lies between the loop and both readers.
+#[test]
+fn a_loop_value_left_in_its_held_slot_is_read_in_place_by_two_products_on_both_writers() {
+    let (n, samples) = (WIDE as usize, 2);
+    let f = carried_read_twice(WIDE);
+    for (device, text) in written_by_writer(&f) {
+        assert_eq!(items_on_the_stack(&text), Vec::<&str>::new(), "{text}");
+        assert_eq!(lines_with(&text, "auto t"), Vec::<&str>::new(), "{text}");
+        // each product reads the slot's view, and nothing writes the slot between the two readers of the loop's value
+        let lines: Vec<&str> = text.lines().collect();
+        let (y, z) = (", hawk_hd0_2, mtx_B_i);", ", hawk_hd0_2, mtx_A_i);");
+        let products = lines_with(&text, "aether::rt::matMat(");
+        assert!(
+            products.iter().all(|line| line.contains(", hawk_hd0_2, ")),
+            "{text}"
+        );
+        let writes = if device {
+            written_into(true, "hd0")
+        } else {
+            "hawk_hd0_2.data()[hawk_lk] = ".into()
+        };
+        for (at, _) in lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.contains(z))
+        {
+            let before = lines[..at]
+                .iter()
+                .rposition(|line| line.contains(y))
+                .expect("Y read first");
+            assert!(
+                lines[before..at].iter().all(|line| !line.contains(&writes)),
+                "{text}"
+            );
+        }
+        assert!(!lines_with(&text, z).is_empty(), "{text}");
+    }
+    let planes = read_twice_planes();
+    let host = run("read_twice", &f, &plane_driver(&planes, samples));
+    let device = render_with::<Device>(f.ctx, f.walk, f.device_json().as_bytes())
+        .unwrap_or_else(|why| panic!("device: {}", why.reason));
+    let device = build_and_run(
+        "read_twice_device",
+        &on_the_host(&device.text),
+        &device_driver(&planes, samples, (0, samples)),
+        &[],
+    );
+    let size = n * n * samples;
+    for got in [host, device] {
+        for s in 0..samples {
+            let (a, b) = (
+                sample_of(&planes[0].2, s, samples),
+                sample_of(&planes[1].2, s, samples),
+            );
+            let mut c = a.clone();
+            for _ in 0..TRIPS {
+                c = matrix_product(&c, &b, n);
+            }
+            let (y, z) = (&got[2 * size..3 * size], &got[3 * size..4 * size]);
+            assert_eq!(
+                sample_of(y, s, samples),
+                matrix_product(&c, &b, n),
+                "Y, sample {s}"
+            );
+            assert_eq!(
+                sample_of(z, s, samples),
+                matrix_product(&c, &a, n),
+                "Z, sample {s}"
+            );
+        }
+    }
+}

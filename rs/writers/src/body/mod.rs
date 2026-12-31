@@ -511,9 +511,11 @@ pub(crate) fn name_value(
     let named = f.naming(p, ScopeKind::Top, role.as_deref(), f.fanout(p))?;
     // A loop value whose text is a plane proxy stays unnamed: a run-time index read recognises the
     // proxy by its text and reads the plane in place; a named copy would be a local item of the
-    // plane's full width that the read then indexes.
-    let named =
-        named && !(f.node(p).class == Class::LoopValue && f.proxies.iter().any(|x| x.name == text));
+    // plane's full width that the read then indexes. So does one whose text is the slice of the
+    // held slot its carry lives in: every reader reads the value where the loop left it.
+    let in_place = f.node(p).class == Class::LoopValue
+        && (f.proxies.iter().any(|x| x.name == text) || linalg::is_held_carry(f, &text)?);
+    let named = named && !in_place;
     if named {
         let name = match &role {
             Some(r) => Name::new(
