@@ -51,8 +51,7 @@
 
 #include <gtest/gtest.h>
 
-#include "tests/WideReference.h"
-
+#include "tests/DoubleDouble.h"
 #include "tests/bandmath/BandMathCertRound.h"
 #include "tests/bandmath/golden_floor.h"
 #include "tests/bandmath/golden_ceil.h"
@@ -392,12 +391,7 @@ TEST(BandMathRound, FmaRedFirstIdentityMutant)
 // =========================================================================
 namespace fmod_fast {
 
-#if defined(__aarch64__)
-// aarch64 has no __float128; long double is the same 113-bit format on Linux
-using Q = long double;
-#else
-using Q = __float128;
-#endif
+using Q = DoubleDouble;
 inline Q val(Band b) { return static_cast<Q>(b.hi) + b.lo + b.tail; }
 inline Band fromQ(Q v)
 {
@@ -483,7 +477,6 @@ std::size_t mismatches(const std::vector<Pair>& rows)
 
 TEST(BandMathRound, FmodFastPathEqualsTheLoop)
 {
-    AETHER_SKIP_WITHOUT_WIDE_REFERENCE();
     const char* names[] = { "general", "ambiguous", "small", "wide", "EDGE" };
     for (int w = 0; w < 5; ++w) {
         const auto rows = fmod_fast::corpus(w, 60000);

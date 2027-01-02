@@ -29,7 +29,7 @@ void luLanes(const T* a, const T* b, T* factor, std::int32_t* info, T* x, T* det
         const al::Lu<T, kN> f = al::lu<kN>(a + i * kN * kN);
         for (std::size_t k = 0; k < kN * kN; ++k)
             factor[i * kN * kN + k] = f.a[k];
-        info[i] = f.info;
+        info[i] = al::info(f);
         al::luSolve(f, b + i * kN, x + i * kN);
         det[i] = al::luDet(f);
     }
@@ -43,7 +43,7 @@ void cholLanes(const T* a, const T* b, T* factor, std::int32_t* info, T* x)
     if (i < kLanes) {
         const al::Cholesky<T, kN> f = al::cholesky<kN>(a + i * kN * kN);
         al::choleskyFactor(f, factor + i * kN * kN);
-        info[i] = f.info;
+        info[i] = al::info(f);
         al::choSolve(f, b + i * kN, x + i * kN);
     }
 }
@@ -59,7 +59,7 @@ void eighLanes(const T* a, T* w, T* v, std::int32_t* info)
             w[i * kN + k] = r.w[k];
         for (std::size_t k = 0; k < kN * kN; ++k)
             v[i * kN * kN + k] = r.v[k];
-        info[i] = r.info;
+        info[i] = al::info(r);
     }
 }
 
@@ -183,7 +183,7 @@ void checkLuLanes()
     std::vector<T> hf(a.size()), hx(b.size()), hd(kLanes);
     for (std::size_t i = 0; i < kLanes; ++i) {
         const al::Lu<T, kN> f = al::lu<kN>(a.data() + i * kN * kN);
-        EXPECT_EQ(info[i], f.info) << "lane " << i;
+        EXPECT_EQ(info[i], al::info(f)) << "lane " << i;
         std::copy(f.a, f.a + kN * kN, hf.begin() + static_cast<std::ptrdiff_t>(i * kN * kN));
         al::luSolve(f, b.data() + i * kN, hx.data() + i * kN);
         hd[i] = al::luDet(f);
@@ -211,7 +211,7 @@ void checkCholLanes()
     std::vector<T> hf(a.size()), hx(b.size());
     for (std::size_t i = 0; i < kLanes; ++i) {
         const al::Cholesky<T, kN> f = al::cholesky<kN>(a.data() + i * kN * kN);
-        EXPECT_EQ(info[i], f.info) << "lane " << i;
+        EXPECT_EQ(info[i], al::info(f)) << "lane " << i;
         al::choleskyFactor(f, hf.data() + i * kN * kN);
         al::choSolve(f, b.data() + i * kN, hx.data() + i * kN);
     }
@@ -242,7 +242,7 @@ void checkEighLanes()
     std::vector<T> hw(kLanes * kN), hv(a.size());
     for (std::size_t i = 0; i < kLanes; ++i) {
         const al::Eigh<T, kN> r = al::eigh<kN>(a.data() + i * kN * kN);
-        EXPECT_EQ(info[i], r.info) << "lane " << i;
+        EXPECT_EQ(info[i], al::info(r)) << "lane " << i;
         std::copy(r.w, r.w + kN, hw.begin() + static_cast<std::ptrdiff_t>(i * kN));
         std::copy(r.v, r.v + kN * kN, hv.begin() + static_cast<std::ptrdiff_t>(i * kN * kN));
     }

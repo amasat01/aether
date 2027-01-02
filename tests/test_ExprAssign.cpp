@@ -166,6 +166,34 @@ TEST_F(ExprAssignTest, RankGenericAssignWorksForSixComponentVectors)
             EXPECT_DOUBLE_EQ(ov(c, i), av(c, i) + s * bv(c, i));
 }
 
+TEST_F(ExprAssignTest, AssignOverMoreComponentsThanClangsFoldLimitWritesEveryComponent)
+{
+    // The unrolled component loop is a fold, and clang refuses a fold past its expression nesting limit
+    // (2048 in current releases, 256 in older ones), so the engine cuts it into chunks. 2049 components is
+    // past the current limit and not a multiple of the chunk: the build fails if the cut is lost and the
+    // values fail if the last partial chunk is dropped.
+    constexpr std::size_t N = 2;
+    constexpr std::size_t K = 2049;
+    Array<double, K> out(N), a(N), b(N);
+    auto ov = out.hostView();
+    auto av = a.hostView();
+    auto bv = b.hostView();
+    for (std::size_t i = 0; i < N; ++i) {
+        for (std::size_t c = 0; c < K; ++c) {
+            av(c, i) = static_cast<double>(c) - static_cast<double>(i);
+            bv(c, i) = static_cast<double>(c) * 0.5;
+        }
+    }
+    const double s = -2.0;
+    for (std::size_t i = 0; i < N; ++i)
+        ov[SampleIndex::make(i)] = av[SampleIndex::make(i)].get() + s * bv[SampleIndex::make(i)].get();
+
+    // reference: c - i + (-2)(c / 2) is -i in every component, whatever the component
+    for (std::size_t i = 0; i < N; ++i)
+        for (std::size_t c = 0; c < K; ++c)
+            EXPECT_DOUBLE_EQ(ov(c, i), -static_cast<double>(i));
+}
+
 TEST_F(ExprAssignTest, Vec6ItemFromExpressionMatchesHandComputed)
 {
     Vec6d a, b;

@@ -16,11 +16,6 @@ Chunk
   out of scope, or wraps memory you already own without freeing it. See
   {doc}`memory_ownership`.
 
-Array (Python)
-  The array of `import aether`: one typed buffer on one device (cpu, pinned or
-  CUDA), shared through the buffer protocol and DLPack. Not the C++ `aether::Array`. See
-  {doc}`python/arrays`.
-
 View
   A lightweight, non-owning handle over memory, indexed like a small tensor
   as `v(component, sample)`. Building one copies nothing. See
@@ -51,8 +46,16 @@ replica, partition
   non-overlapping blocks, one per device or worker, without copying. See
   {doc}`multi_device_residency`.
 
-packet, lane
-  A packet is one CPU vector register holding several values
+sample
+  One of the N independent inputs of a batch. A view indexes its data by
+  sample, and a kernel computes one result per sample. A sample is a part of
+  your data, whatever hardware runs it.
+
+lane
+  An execution slot, never an input: one position in a packet, a warp, a
+  thread block or a group of threads (`aether::lanes(N)`). Changing how a
+  launch is sized changes the lanes and leaves the samples as they were. A
+  packet is one CPU vector register holding several values
   (`aether::simd::Packet`); each value's slot in it is a lane. See
   {doc}`cpu_simd`.
 
@@ -77,6 +80,6 @@ numerics contract
 
 language core
   The numerics contract written out in a language that cannot compile
-  aether's C++23 templates, generated and checked against the same reference
+  aether's C++23 templates, checked against the same reference
   set. See {doc}`numerics_contract` and {doc}`c_core`.
 ```

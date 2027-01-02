@@ -295,11 +295,13 @@ public:
             return false;
         return orderKey_(a.c.w) == orderKey_(b.c.w);
     }
+    /// @brief True unless both are numbers and equal; so it is true when either is NaN.
     [[nodiscard]] friend AETHER_DEVICEHOST() AETHER_FORCEINLINE() bool operator!=(
         BandedReal a, BandedReal b)
     {
         return !(a == b);
     }
+    /// @brief Numeric less-than; false when either is NaN.
     [[nodiscard]] friend AETHER_DEVICEHOST() AETHER_FORCEINLINE() bool operator<(
         BandedReal a, BandedReal b)
     {
@@ -307,11 +309,13 @@ public:
             return false;
         return orderKey_(a.c.w) < orderKey_(b.c.w);
     }
+    /// @brief Numeric greater-than; false when either is NaN.
     [[nodiscard]] friend AETHER_DEVICEHOST() AETHER_FORCEINLINE() bool operator>(
         BandedReal a, BandedReal b)
     {
         return b < a;
     }
+    /// @brief Numeric less-or-equal; false when either is NaN.
     [[nodiscard]] friend AETHER_DEVICEHOST() AETHER_FORCEINLINE() bool operator<=(
         BandedReal a, BandedReal b)
     {
@@ -319,6 +323,7 @@ public:
             return false;
         return orderKey_(a.c.w) <= orderKey_(b.c.w);
     }
+    /// @brief Numeric greater-or-equal; false when either is NaN.
     [[nodiscard]] friend AETHER_DEVICEHOST() AETHER_FORCEINLINE() bool operator>=(
         BandedReal a, BandedReal b)
     {
@@ -331,7 +336,7 @@ public:
 // =====================================================================
 
 static_assert(sizeof(BandedReal) == sizeof(BandCell8),
-    "BandedReal must cost exactly what the codec word costs — the whole premise "
+    "BandedReal must cost exactly what the codec word costs -- the whole premise "
     "of the storage port is an 8-byte element");
 static_assert(sizeof(BandedReal) == 8, "one 64-bit memory transaction");
 static_assert(alignof(BandedReal) == 8, "naturally aligned 64-bit access");
@@ -339,7 +344,7 @@ static_assert(std::is_trivially_copyable_v<BandedReal>,
     "BandedReal must stay trivially copyable (SoA buffers, cudaMemcpy, "
     "byte-transparent host<->device transfers)");
 static_assert(std::is_standard_layout_v<BandedReal>,
-    "BandedReal must stay standard-layout — the chunk memcpy contract and the "
+    "BandedReal must stay standard-layout -- the chunk memcpy contract and the "
     "texel punning both depend on it");
 static_assert(std::is_trivially_default_constructible_v<BandedReal>,
     "aether's chunk/allocator fast path is gated on trivial default construction");
@@ -384,13 +389,16 @@ static_assert(std::is_trivially_default_constructible_v<BandedReal>,
  */
 template<>
 struct WorkingType<banded::BandedReal> {
+    /// @brief The working carrier of `BandedReal`: `Band`.
     using type = banded::Band;
 
+    /// @brief Converts `v` to the working carrier `Band`.
     [[nodiscard]] static AETHER_DEVICEHOST() AETHER_FORCEINLINE() type toWorking(
         const banded::BandedReal& v)
     {
         return static_cast<banded::Band>(v);
     }
+    /// @brief Packs the working carrier `w` into a `BandedReal`.
     [[nodiscard]] static AETHER_DEVICEHOST() AETHER_FORCEINLINE() banded::BandedReal fromWorking(
         const type& w)
     {

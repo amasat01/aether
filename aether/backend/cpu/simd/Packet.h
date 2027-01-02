@@ -64,44 +64,66 @@ struct Packet;
 //  Width == 1  (scalar fallback — zero overhead)
 // ═══════════════════════════════════════════════════════════════════════
 
+/// The width-1 packet: one element held as a scalar, with the same member
+/// surface as the wider packets.
 template<class DataT>
 struct Packet<DataT, 1> {
+    /** @brief Mask type of this packet: one boolean lane. */
     using MaskT = PacketMask<DataT, 1>;
+    /** @brief Number of lanes: 1. */
     static constexpr std::size_t width = 1;
 
+    /** @brief The single lane value. */
     DataT val_;
 
+    /** @brief Makes a packet whose lane is left uninitialized. */
     Packet() = default;
+    /** @brief Makes a packet whose lane holds `v`. */
     explicit Packet(DataT v)
         : val_(v)
     {
     }
 
+    /** @brief Packet whose lane holds `v`. */
     static Packet broadcast(DataT v) { return Packet{ v }; }
+    /** @brief Packet whose lane holds zero. */
     static Packet zero() { return Packet{ DataT{ 0 } }; }
 
+    /** @brief Reads one value from `p`. */
     static Packet load(const DataT* p) { return Packet{ *p }; }
+    /** @brief Writes the lane of `a` to `*p`. */
     static void store(DataT* p, Packet a) { *p = a.val_; }
+    /** @brief Reads `*p` where the mask lane is set; the lane is zero where it is not (and `p` is not read). */
     static Packet maskLoad(const DataT* p, MaskT m) { return m.mask_ ? Packet{ *p } : zero(); }
+    /** @brief Writes the lane of `a` to `*p` only where the mask lane is set. */
     static void maskStore(DataT* p, MaskT m, Packet a)
     {
         if (m.mask_)
             *p = a.val_;
     }
 
+    /** @brief Lane-wise sum. */
     friend Packet operator+(Packet a, Packet b) { return Packet{ a.val_ + b.val_ }; }
+    /** @brief Lane-wise difference. */
     friend Packet operator-(Packet a, Packet b) { return Packet{ a.val_ - b.val_ }; }
+    /** @brief Lane-wise product. */
     friend Packet operator*(Packet a, Packet b) { return Packet{ a.val_ * b.val_ }; }
+    /** @brief Lane-wise quotient. */
     friend Packet operator/(Packet a, Packet b) { return Packet{ a.val_ / b.val_ }; }
+    /** @brief Lane-wise negation. */
     Packet operator-() const { return Packet{ -val_ }; }
 
+    /** @brief `a * b + c` per lane, written as a multiply and an add; no fused operation is requested. */
     friend Packet fmadd(Packet a, Packet b, Packet c) { return Packet{ a.val_ * b.val_ + c.val_ }; }
 
     /** @brief `mask ? a : b`, lane-wise — here just the C++ ternary (Width==1). */
     friend Packet select(MaskT m, Packet a, Packet b) { return m.mask_ ? a : b; }
 
+    /** @brief Mask set where `a >= b`. */
     friend MaskT cmpGe(Packet a, Packet b) { return MaskT{ a.val_ >= b.val_ }; }
+    /** @brief Mask set where `a < b`. */
     friend MaskT cmpLt(Packet a, Packet b) { return MaskT{ a.val_ < b.val_ }; }
+    /** @brief Mask set where `a > b`. */
     friend MaskT cmpGt(Packet a, Packet b) { return MaskT{ a.val_ > b.val_ }; }
 };
 
@@ -111,6 +133,7 @@ struct Packet<DataT, 1> {
 
 #if defined(__AVX512F__)
 
+/// Packet of 8 `double` held in one AVX-512 register.
 template<>
 struct Packet<double, 8> {
     using MaskT = PacketMask<double, 8>;
@@ -153,6 +176,7 @@ struct Packet<double, 8> {
     friend MaskT cmpGt(Packet a, Packet b) { return MaskT{ _mm512_cmp_pd_mask(a.reg_, b.reg_, _CMP_GT_OQ) }; }
 };
 
+/// Packet of 16 `float` held in one AVX-512 register.
 template<>
 struct Packet<float, 16> {
     using MaskT = PacketMask<float, 16>;
@@ -198,6 +222,7 @@ struct Packet<float, 16> {
 
 #if defined(__AVX2__) || defined(__AVX__)
 
+/// Packet of 4 `double` held in one AVX2 register.
 template<>
 struct Packet<double, 4> {
     using MaskT = PacketMask<double, 4>;
@@ -277,6 +302,7 @@ struct Packet<double, 4> {
     }
 };
 
+/// Packet of 8 `float` held in one AVX2 register.
 template<>
 struct Packet<float, 8> {
     using MaskT = PacketMask<float, 8>;
@@ -363,6 +389,7 @@ inline unsigned sse2MaskFromCmp128d(__m128d cmp) { return static_cast<unsigned>(
 inline unsigned sse2MaskFromCmp128(__m128 cmp) { return static_cast<unsigned>(_mm_movemask_ps(cmp)); }
 } // namespace detail
 
+/// Packet of 2 `double` held in one SSE2 register.
 template<>
 struct Packet<double, 2> {
     using MaskT = PacketMask<double, 2>;
@@ -433,6 +460,7 @@ struct Packet<double, 2> {
     friend MaskT cmpGt(Packet a, Packet b) { return MaskT{ detail::sse2MaskFromCmp128d(_mm_cmpgt_pd(a.reg_, b.reg_)) }; }
 };
 
+/// Packet of 4 `float` held in one SSE2 register.
 template<>
 struct Packet<float, 4> {
     using MaskT = PacketMask<float, 4>;

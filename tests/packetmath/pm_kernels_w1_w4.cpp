@@ -6,9 +6,6 @@
 
 #include "tests/packetmath/PacketMathKernelImpl.h"
 
-#if !defined(__AVX__)
-#error "pm_kernels_w1_w4.cpp expects an AVX target (the suite's default -march)"
-#endif
 
 namespace aether_pm_test {
 namespace {
@@ -23,8 +20,12 @@ const Kernels& kernelsW1()
 
 const Kernels& kernelsW4()
 {
+#if defined(__AVX__)
     static const Kernels k{ 4, &always, &unaryImpl<4>, &binaryImpl<4> };
     return k;
+#else
+    return unavailableKernels<4>(); // Packet<double, 4> exists only on an AVX target
+#endif
 }
 
 } // namespace aether_pm_test

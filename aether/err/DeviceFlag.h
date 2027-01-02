@@ -48,8 +48,10 @@ namespace aether {
  */
 class DeviceFlagView {
 public:
+    /** @brief Makes a view with no flag word behind it; it must be assigned before use. */
     DeviceFlagView() = default;
 
+    /** @brief Makes a view over the flag word at `ptr`; nothing is copied or owned. */
     AETHER_DEVICEHOST() constexpr explicit DeviceFlagView(std::uint32_t* ptr)
         : ptr_(ptr)
     {
@@ -84,6 +86,7 @@ private:
  */
 class DeviceFlag {
 public:
+    /** @brief Allocates the flag word and clears it, so the flag starts unset. */
     DeviceFlag()
 #ifdef AETHER_HAS_CUDA
         : hostChunk_(Chunk::allocate(Device(kDLCUDAHost), sizeof(std::uint32_t)))

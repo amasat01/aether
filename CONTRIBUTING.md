@@ -51,7 +51,7 @@ A new Doxygen warning is a regression; do not add it to `docs/doxygen_allowlist.
 ## What a PR here must show
 
 - The code stays header-only C++23 and builds in both modes, CUDA and `AETHER_CPP_MODE`, with the same API.
-- Device-reachable headers stay NVRTC-clean (`python -m aether_dsc.seal` checks them).
+- Device-reachable headers stay NVRTC-clean (`make gate-nvrtc` checks them).
 - The host-compiler matrix stays green: the `host-gcc` job builds with g++ 12, 13 and 14. A compiler bug is worked around here and
   pinned by a check that fails on the bad compiler.
 - Math changes carry their rounding bound and a test that fails when the code is wrong.

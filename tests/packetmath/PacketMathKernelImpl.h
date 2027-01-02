@@ -85,6 +85,8 @@ void binaryImpl(int fn, const double* x, const double* y, double* out, std::size
         case kHypot: r = packetHypot(a, b); break;
         case kFmax: r = packetFmax(a, b); break;
         case kFmin: r = packetFmin(a, b); break;
+        case kMaximum: r = packetMaximum(a, b); break;
+        case kMinimum: r = packetMinimum(a, b); break;
         case kFdim: r = packetFdim(a, b); break;
         case kCopysign: r = packetCopysign(a, b); break;
         default: r = a; break;

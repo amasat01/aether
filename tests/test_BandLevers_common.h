@@ -287,7 +287,7 @@ TEST_F(BandLevers, BandAccumVecExpressionFormMatchesPerLaneLoop)
     EXPECT_EQ(mismatches, 0)
         << "BandAccumVec::addTerm(Expression) must recurse into the exact "
            "same per-lane addTerm sequence the hand-rolled loop runs -- "
-           "same lane order, same Band adds, so the two are the same "
+           "same order of the lanes, same Band adds, so the two are the same "
            "computation and must agree bit for bit, not merely closely";
 }
 

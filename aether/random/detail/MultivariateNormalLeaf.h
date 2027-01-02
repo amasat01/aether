@@ -82,7 +82,7 @@ public:
     template<std::size_t... Is>
     AETHER_DEVICEHOST() constexpr Real eval(const SampleIndex& i) const
     {
-        static_assert(sizeof...(Is) == 1, "MultivariateNormalLeaf: rank-1 expression — exactly one component index");
+        static_assert(sizeof...(Is) == 1, "MultivariateNormalLeaf: rank-1 expression -- exactly one component index");
         return row_<Is...>(this->seed_ ^ salt, i.global());
     }
 

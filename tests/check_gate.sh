@@ -432,7 +432,7 @@ if [ "$BIN_RC" -ne 0 ]; then
 fi
 
 # C1/C4 — the summary line must exist and report ran >= 1.
-RAN=$(sed -nE 's/^\[==========\] ([0-9]+) tests? from .* ran.*/\1/p' "$LOG" | tail -1)   # POSIX sed: BSD grep has no -P
+RAN=$(sed -n 's/^\[==========\] \([0-9][0-9]*\) tests\{0,1\} from .* ran.*/\1/p' "$LOG" | tail -1)
 if [ -z "$RAN" ]; then
     red "[C4] no gtest summary line in $LOG — the suite never reported a run (aborted, crashed, or not a gtest binary)"
 elif [ "$RAN" -lt 1 ]; then

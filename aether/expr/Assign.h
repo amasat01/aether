@@ -201,7 +201,7 @@ struct AssignDispatch {
 template<class ExprL, class ExprR>
 AETHER_DETAIL_UNROLL_INLINE AETHER_DEVICEHOST() constexpr void assign(const SampleIndex& i, ExprL& to, const ExprR& from)
 {
-    static_assert(std::is_same_v<typename ExprL::element_type, typename ExprR::element_type>,
+    static_assert(std::is_same_v<typename ExprL::element_type, std::remove_const_t<typename ExprR::element_type>>,
         "assign: element_type mismatch");
     static_assert(std::is_same_v<typename ExprL::element_extents, typename ExprR::element_extents>,
         "assign: element_extents mismatch");
@@ -212,7 +212,7 @@ AETHER_DETAIL_UNROLL_INLINE AETHER_DEVICEHOST() constexpr void assign(const Samp
 template<class ExprL, class ExprR>
 AETHER_DETAIL_UNROLL_INLINE AETHER_DEVICEHOST() constexpr void assignAdd(const SampleIndex& i, ExprL& to, const ExprR& from)
 {
-    static_assert(std::is_same_v<typename ExprL::element_type, typename ExprR::element_type>,
+    static_assert(std::is_same_v<typename ExprL::element_type, std::remove_const_t<typename ExprR::element_type>>,
         "assignAdd: element_type mismatch");
     static_assert(std::is_same_v<typename ExprL::element_extents, typename ExprR::element_extents>,
         "assignAdd: element_extents mismatch");
@@ -223,7 +223,7 @@ AETHER_DETAIL_UNROLL_INLINE AETHER_DEVICEHOST() constexpr void assignAdd(const S
 template<class ExprL, class ExprR>
 AETHER_DETAIL_UNROLL_INLINE AETHER_DEVICEHOST() constexpr void assignSub(const SampleIndex& i, ExprL& to, const ExprR& from)
 {
-    static_assert(std::is_same_v<typename ExprL::element_type, typename ExprR::element_type>,
+    static_assert(std::is_same_v<typename ExprL::element_type, std::remove_const_t<typename ExprR::element_type>>,
         "assignSub: element_type mismatch");
     static_assert(std::is_same_v<typename ExprL::element_extents, typename ExprR::element_extents>,
         "assignSub: element_extents mismatch");
@@ -251,9 +251,12 @@ using ItemFromExtents = typename ItemFromExtentsImpl<T, Extents, std::make_index
 template<class V>
 class SampleRef {
 public:
+    /** @brief Element type of the referenced view. */
     using element_type = typename V::element_type;
+    /** @brief Element extents of the referenced view. */
     using element_extents = typename V::element_extents;
 
+    /** @brief Makes a proxy for sample `i` of `view`; it keeps a reference to `view` and a copy of `i`. */
     AETHER_DEVICEHOST() constexpr SampleRef(V& view, const SampleIndex& i)
         : view_(view)
         , i_(i)
@@ -332,10 +335,11 @@ public:
         return view_(ks..., i_.global());
     }
 
-    /** @brief Register materialization: an `Item` snapshot of this sample. */
-    AETHER_DETAIL_UNROLL_INLINE AETHER_DEVICEHOST() constexpr detail::ItemFromExtents<element_type, element_extents> get() const
+    /** @brief Register materialization: an `Item` snapshot of this sample. The snapshot is a value of
+     *  its own, so a view of const elements gives an `Item` of the plain element type. */
+    AETHER_DETAIL_UNROLL_INLINE AETHER_DEVICEHOST() constexpr detail::ItemFromExtents<std::remove_const_t<element_type>, element_extents> get() const
     {
-        detail::ItemFromExtents<element_type, element_extents> result;
+        detail::ItemFromExtents<std::remove_const_t<element_type>, element_extents> result;
         detail::assign(i_, result, view_);
         return result;
     }
@@ -365,9 +369,12 @@ private:
 template<class V>
 class ConstSampleRef {
 public:
+    /** @brief Element type of the referenced view. */
     using element_type = typename V::element_type;
+    /** @brief Element extents of the referenced view. */
     using element_extents = typename V::element_extents;
 
+    /** @brief Makes a read-only proxy for sample `i` of `view`; it keeps a reference to `view` and a copy of `i`. */
     AETHER_DEVICEHOST() constexpr ConstSampleRef(V& view, const SampleIndex& i)
         : view_(view)
         , i_(i)
@@ -393,10 +400,11 @@ public:
         return view_(ks..., i_.global());
     }
 
-    /** @brief Register materialization: an `Item` snapshot of this sample. */
-    AETHER_DETAIL_UNROLL_INLINE AETHER_DEVICEHOST() constexpr detail::ItemFromExtents<element_type, element_extents> get() const
+    /** @brief Register materialization: an `Item` snapshot of this sample. The snapshot is a value of
+     *  its own, so a view of const elements gives an `Item` of the plain element type. */
+    AETHER_DETAIL_UNROLL_INLINE AETHER_DEVICEHOST() constexpr detail::ItemFromExtents<std::remove_const_t<element_type>, element_extents> get() const
     {
-        detail::ItemFromExtents<element_type, element_extents> result;
+        detail::ItemFromExtents<std::remove_const_t<element_type>, element_extents> result;
         detail::assign(i_, result, view_);
         return result;
     }
@@ -433,18 +441,19 @@ template<class E>
 AETHER_DEVICEHOST() constexpr Item<T, Es...>::Item(const E& expr)
 {
     static_assert(aether_expression<E>, "Item(expr): E must satisfy aether_expression");
-    static_assert(std::is_same_v<typename E::element_type, T>, "Item(expr): element_type mismatch");
+    static_assert(std::is_same_v<std::remove_const_t<typename E::element_type>, T>, "Item(expr): element_type mismatch");
     static_assert(std::is_same_v<typename E::element_extents, typename Item<T, Es...>::element_extents>,
         "Item(expr): element_extents mismatch");
     detail::assign(SampleIndex::make(0), *this, expr);
 }
 
+/** @brief Assigns the expression `expr` to this item; the element type and extents must match, or it does not compile. */
 template<class T, std::size_t... Es>
 template<class E>
 AETHER_DEVICEHOST() constexpr Item<T, Es...>& Item<T, Es...>::operator=(const E& expr)
 {
     static_assert(aether_expression<E>, "Item::operator=(expr): E must satisfy aether_expression");
-    static_assert(std::is_same_v<typename E::element_type, T>, "Item::operator=(expr): element_type mismatch");
+    static_assert(std::is_same_v<std::remove_const_t<typename E::element_type>, T>, "Item::operator=(expr): element_type mismatch");
     static_assert(std::is_same_v<typename E::element_extents, typename Item<T, Es...>::element_extents>,
         "Item::operator=(expr): element_extents mismatch");
     detail::assign(SampleIndex::make(0), *this, expr);

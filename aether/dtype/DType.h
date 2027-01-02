@@ -45,6 +45,7 @@ struct DType {
     // No AETHER_DEVICEHOST() here: a `= default` special member on its
     // first declaration is automatically host+device eligible under nvcc,
     // which warns (#20012-D) that an explicit annotation is redundant.
+    /** @brief Makes a data type whose `(code, bits, lanes)` triple is value-initialized (all zero). */
     constexpr DType() = default;
 
     /** @brief Construct from a raw `(code, bits, lanes)` triple. */
@@ -74,11 +75,13 @@ struct DType {
     }
 };
 
+/** @brief True when code, bits and lanes all match. */
 AETHER_DEVICEHOST() constexpr bool operator==(const DType& a, const DType& b)
 {
     return a.raw.code == b.raw.code && a.raw.bits == b.raw.bits && a.raw.lanes == b.raw.lanes;
 }
 
+/** @brief True when `a == b` is false. */
 AETHER_DEVICEHOST() constexpr bool operator!=(const DType& a, const DType& b)
 {
     return !(a == b);
@@ -157,12 +160,12 @@ AETHER_DEVICEHOST() constexpr DType dtype_of()
     } else if constexpr (std::is_same_v<T, banded::Band>) {
         static_assert(sizeof(T) == 0,
             "aether::dtype_of<banded::Band>: `Band` is a REGISTER carrier with no "
-            "memory form — there is nothing to export. Export the STORAGE type "
+            "memory form -- there is nothing to export. Export the STORAGE type "
             "`aether::banded::BandedReal` instead (it maps to uint64, the codec "
             "word, bit-transparently).");
     } else {
         static_assert(sizeof(T) == 0,
-            "aether::dtype_of<T>: unsupported T — no DLPack DType mapping is defined for it");
+            "aether::dtype_of<T>: unsupported T -- no DLPack DType mapping is defined for it");
     }
 }
 

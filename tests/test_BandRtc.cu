@@ -15,6 +15,6 @@
 TEST(BandRtc, CompilesUnderNvrtcWithIncludeBudgetAndRejectsHostSymbol)
 {
     const std::string scratch = std::string(::testing::TempDir()) + "band_rtc";
-    const std::string cmd = std::string("bash ") + AETHER_RTC_ROW + "/check_banded_rtc.sh " + scratch;
+    const std::string cmd = std::string("AETHER_INTEGERS_DIR='") + AETHER_RTC_INTEGERS + "' bash " + AETHER_RTC_ROW + "/check_banded_rtc.sh " + scratch;
     EXPECT_EQ(std::system(cmd.c_str()), 0) << cmd;
 }

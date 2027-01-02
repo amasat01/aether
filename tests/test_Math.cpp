@@ -23,6 +23,7 @@
 
 #include <cmath>
 #include <limits>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -64,6 +65,48 @@ TEST_F(MathDispatchTest, FmaxFminMinMatchKnownAnswers)
     EXPECT_FLOAT_EQ(aether::math::fmax(3.0f, 7.0f), 7.0f);
 }
 
+/// The special pairs of a two-value row: finite values of both signs, both zeros, both infinities and NaN, each against
+/// each.
+template<class T>
+std::vector<T> specialValues()
+{
+    const T inf = std::numeric_limits<T>::infinity();
+    return { T(-3.5), T(-1), T(-0.0), T(0), T(1), T(2.25), -inf, inf, std::numeric_limits<T>::quiet_NaN() };
+}
+
+/// Oracle: `std::fmax` / `std::fmin`. `maximum` / `minimum` keep a missing value (NaN when either operand is NaN) and
+/// otherwise equal `std::fmax` / `std::fmin`, up to the sign of a zero (`==` treats `+0` and `-0` alike).
+template<class T>
+void checkKeepsTheMissingValue()
+{
+    for (const T a : specialValues<T>()) {
+        for (const T b : specialValues<T>()) {
+            const T larger = aether::math::maximum(a, b);
+            const T smaller = aether::math::minimum(a, b);
+            if (std::isnan(a) || std::isnan(b)) {
+                EXPECT_TRUE(std::isnan(larger)) << a << " " << b;
+                EXPECT_TRUE(std::isnan(smaller)) << a << " " << b;
+            } else {
+                EXPECT_EQ(larger, std::fmax(a, b)) << a << " " << b;
+                EXPECT_EQ(smaller, std::fmin(a, b)) << a << " " << b;
+            }
+        }
+    }
+}
+
+TEST_F(MathDispatchTest, MaximumAndMinimumKeepAMissingValueAndOtherwiseAreFmaxAndFmin)
+{
+    checkKeepsTheMissingValue<double>();
+    checkKeepsTheMissingValue<float>();
+}
+
+TEST_F(MathDispatchTest, MaximumAndMinimumNestedTakeTheirOperandsByValue)
+{
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_EQ(aether::math::maximum(aether::math::minimum(5.0, 2.0) + 1.0, 4.0), 4.0);
+    EXPECT_TRUE(std::isnan(aether::math::maximum(aether::math::minimum(nan, 2.0), 4.0)));
+}
+
 TEST_F(MathDispatchTest, FmaxFminMinAreExactOnIntegers)
 {
     // Values a double cannot hold: a float round trip would return the wrong one.
@@ -86,6 +129,30 @@ TEST_F(MathDispatchTest, PowMatchesStdForFloatAndDouble)
     EXPECT_DOUBLE_EQ(aether::math::pow(2.0, 10.0), std::pow(2.0, 10.0));
     EXPECT_DOUBLE_EQ(aether::math::pow(2.0, 10.0), 1024.0);
     EXPECT_FLOAT_EQ(aether::math::pow(2.0f, 10.0f), std::pow(2.0f, 10.0f));
+}
+
+TEST_F(MathDispatchTest, PowOfAnIntegerExponentIsThePowOfTheSameValueAsAReal)
+{
+    // The meaning is exactly pow(a, T(n)), so every comparison is bit-exact.
+    for (const double a : { -2.5, -1.0, -0.0, 0.0, 0.3, 1.0, 1.7, 40.0 }) {
+        for (int n = -4; n <= 8; ++n) {
+            EXPECT_EQ(aether::math::pow(a, n), aether::math::pow(a, double(n))) << a << " ** " << n;
+            EXPECT_EQ(aether::math::pow(float(a), n), aether::math::pow(float(a), float(n))) << a << " ** " << n;
+        }
+    }
+    // n == 0 is 1 for every base, a NaN too; the other results are the plain powers.
+    EXPECT_EQ(aether::math::pow(std::nan(""), 0), 1.0);
+    EXPECT_EQ(aether::math::pow(0.0, 0), 1.0);
+    EXPECT_EQ(aether::math::pow(-3.0, 3), -27.0);
+    EXPECT_EQ(aether::math::pow(-3.0, 4), 81.0);
+    EXPECT_EQ(aether::math::pow(2.0, -2), 0.25);
+    // A zero base with a negative n is an infinity, signed by the base when n is odd.
+    EXPECT_EQ(aether::math::pow(0.0, -3), std::numeric_limits<double>::infinity());
+    EXPECT_EQ(aether::math::pow(-0.0, -3), -std::numeric_limits<double>::infinity());
+    EXPECT_EQ(aether::math::pow(-0.0, -2), std::numeric_limits<double>::infinity());
+    EXPECT_EQ(aether::math::pow(0.0, 2), 0.0);
+    static_assert(std::is_same_v<decltype(aether::math::pow(1.0f, 2)), float>);
+    static_assert(std::is_same_v<decltype(aether::math::pow(1.0, 2L)), double>);
 }
 
 TEST_F(MathDispatchTest, SqrtMatchesStdForFloatAndDouble)

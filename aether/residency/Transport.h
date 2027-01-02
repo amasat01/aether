@@ -77,6 +77,7 @@ concept transport = requires(T t, Chunk& dst, const Chunk& src) {
  */
 class StreamTransport {
 public:
+    /** @brief Makes a transport that does not force staging (`forceStaging()` is false). */
     StreamTransport() = default;
     /** @brief `forceStaging=true` routes every CUDA<->CUDA pair (same
      *         device included) through `Route::STAGED` — a test-only

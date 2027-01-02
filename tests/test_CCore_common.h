@@ -6,8 +6,7 @@
 /**
  * @file test_CCore_common.h
  * @brief `CCore` suite: aether's C reference core
- *        (`dsc/aether_dsc/c_core.py`, minted into
- *        `tests/c_core/aether_c_corpus.h` by `tools/c_core/mint_golden.py`)
+ *        (`tests/c_core/aether_c_corpus.h`)
  *        pinned bit for bit against the expression templates it transcribes.
  *
  * Every corpus function of both widths (`aether_c_f64_*`, `aether_c_f32_*`)
@@ -447,7 +446,7 @@ void checkKind(const Corpus<T>& corpus, const char* w, const char* shape, const 
     }
 
 /// One checker per family and width, each covering every corpus shape of
-/// the family (the shapes of tools/c_core/mint_golden.py).
+/// the family (the shapes under tests/c_core/corpus/).
 #define CCORE_FAMILIES(w, Real) \
     inline void checkScalars_##w(const Corpus<Real>& corpus) \
     { \

@@ -66,7 +66,9 @@ public:
      *  false`). */
     TextureBinding() = default;
 
+    /** @brief Deleted: a binding owns its texture object, so it cannot be copied; move it instead. */
     TextureBinding(const TextureBinding&) = delete;
+    /** @brief Deleted: a binding owns its texture object, so it cannot be copy-assigned; move-assign it instead. */
     TextureBinding& operator=(const TextureBinding&) = delete;
 
     /** @brief Move constructor: leaves `other` unbound. */
@@ -90,6 +92,7 @@ public:
         return *this;
     }
 
+    /** @brief Destroys the texture object if the binding holds one. */
     ~TextureBinding() { destroy_(); }
 
     /**

@@ -62,7 +62,7 @@ View<T, typename detail::BuildExtents<typename detail::DropLast<Es...>::prefix, 
 
     using ResultExt = typename detail::BuildExtents<typename DropSrc::prefix, Ms...>::type;
     static_assert(ResultExt::RankDynamic == 1,
-        "reshaped: internal invariant — the result extents must carry exactly one dynamic mode");
+        "reshaped: internal invariant -- the result extents must carry exactly one dynamic mode");
 
     ResultExt resultExt(dynExtent);
     typename layout_right::mapping<ResultExt> resultMap(resultExt);

@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <type_traits>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -29,6 +30,17 @@ namespace {
 
 namespace al = aether::linalg;
 namespace gold = aether_test_linalg;
+
+// The storage a factor has by default is the plain array, whatever name the headers write it by.
+template<class T, std::size_t N>
+constexpr bool defaultsAreArrays()
+{
+    return std::is_same_v<al::Lu<T, N>, al::Lu<T, N, T[N * N], std::int32_t[N + 1]>>
+           && std::is_same_v<al::Cholesky<T, N>, al::Cholesky<T, N, T[N * N], std::int32_t[1]>>
+           && std::is_same_v<al::Eigh<T, N>, al::Eigh<T, N, T[N], T[N * N], std::int32_t[1]>>
+           && std::is_same_v<al::EighValues<T, N>, al::EighValues<T, N, T[N], std::int32_t[1]>>;
+}
+static_assert(defaultsAreArrays<float, 1>() && defaultsAreArrays<double, 5>() && defaultsAreArrays<double, 32>());
 
 using Mat = std::vector<double>;
 
@@ -192,7 +204,7 @@ void checkLuReconstructs(std::uint64_t seed)
     const std::vector<T> at = cast<T>(a);
     const Mat ar = widen(at.data(), N * N);
     const al::Lu<T, N> f = al::lu<N>(at.data());
-    ASSERT_EQ(f.info, 0);
+    ASSERT_EQ(al::info(f), 0);
     Mat l(N * N, 0.0), u(N * N, 0.0), pa = ar;
     for (std::size_t i = 0; i < N; ++i)
         for (std::size_t j = 0; j < N; ++j) {
@@ -204,7 +216,7 @@ void checkLuReconstructs(std::uint64_t seed)
                 l[i * N + j] = 1.0;
         }
     for (std::size_t k = 0; k < N; ++k) {
-        const std::size_t p = static_cast<std::size_t>(f.piv[k]);
+        const std::size_t p = static_cast<std::size_t>(f.ints[k]);
         ASSERT_GE(p, k);
         ASSERT_LT(p, N);
         for (std::size_t j = 0; j < N; ++j)
@@ -226,7 +238,7 @@ void checkLuSolve(std::uint64_t seed)
     for (T& v : b)
         v = static_cast<T>(rng.next());
     const al::Lu<T, N> f = al::lu<N>(a.data());
-    ASSERT_EQ(f.info, 0);
+    ASSERT_EQ(al::info(f), 0);
     al::luSolve<K>(f, b.data(), x.data());
     expectSolves<T>(widen(a.data(), N * N), widen(x.data(), N * K), widen(b.data(), N * K), N, K);
     al::luSolveT<K>(f, b.data(), xt.data());
@@ -242,7 +254,7 @@ void checkCholesky(std::uint64_t seed)
     Stream rng(seed);
     const std::vector<T> s = cast<T>(randomSpd(N, rng));
     const al::Cholesky<T, N> f = al::cholesky<N>(s.data());
-    ASSERT_EQ(f.info, 0);
+    ASSERT_EQ(al::info(f), 0);
     const Mat l = widen(f.l, N * N);
     for (std::size_t i = 0; i < N; ++i)
         for (std::size_t j = i + 1; j < N; ++j)
@@ -261,7 +273,7 @@ void checkChoSolve(std::uint64_t seed)
     for (T& v : b)
         v = static_cast<T>(rng.next());
     const al::Cholesky<T, N> f = al::cholesky<N>(s.data());
-    ASSERT_EQ(f.info, 0);
+    ASSERT_EQ(al::info(f), 0);
     al::choSolve<K>(f, b.data(), x.data());
     expectSolves<T>(widen(s.data(), N * N), widen(x.data(), N * K), widen(b.data(), N * K), N, K);
 }
@@ -272,9 +284,9 @@ void checkEigh(const Mat& s, const Mat& expectedW, bool allowClose)
     const std::vector<T> st = cast<T>(s);
     const Mat sr = widen(st.data(), N * N);
     const al::Eigh<T, N> r = al::eigh<N>(st.data());
-    EXPECT_EQ(r.info & 1, 0) << "not converged, n=" << N;
+    EXPECT_EQ(al::info(r) & 1, 0) << "not converged, n=" << N;
     if (!allowClose) {
-        EXPECT_EQ(r.info & 2, 0) << "n=" << N;
+        EXPECT_EQ(al::info(r) & 2, 0) << "n=" << N;
     }
     const Mat v = widen(r.v, N * N);
     double fro = 0;
@@ -382,9 +394,9 @@ TEST(LinalgLu, SolveResidualVectorAndMatrixRhs)
 TEST(LinalgLu, MatchesLapackGetrf)
 {
     const al::Lu<double, 4> f = al::lu<4>(gold::kA4);
-    EXPECT_EQ(f.info, 0);
+    EXPECT_EQ(al::info(f), 0);
     for (std::size_t i = 0; i < 4; ++i)
-        EXPECT_EQ(f.piv[i], gold::kPiv4[i]) << "pivot " << i;
+        EXPECT_EQ(f.ints[i], gold::kPiv4[i]) << "pivot " << i;
     for (std::size_t i = 0; i < 16; ++i)
         EXPECT_NEAR(f.a[i], gold::kLu4[i], 64 * eps<double>() * 8.0) << "packed LU entry " << i;
 }
@@ -415,10 +427,10 @@ TEST(LinalgLu, PivotTiesGoToTheLowestRow)
 {
     const double a[4] = { 2, 1, -2, 1 };
     const al::Lu<double, 2> f = al::lu<2>(a);
-    EXPECT_EQ(f.piv[0], 0);
-    EXPECT_EQ(f.info, 0);
+    EXPECT_EQ(f.ints[0], 0);
+    EXPECT_EQ(al::info(f), 0);
     const double b[4] = { 1, 1, 3, 1 };
-    EXPECT_EQ(al::lu<2>(b).piv[0], 1) << "the larger magnitude wins";
+    EXPECT_EQ(al::lu<2>(b).ints[0], 1) << "the larger magnitude wins";
 }
 
 namespace {
@@ -427,7 +439,7 @@ template<std::size_t N>
 void expectSingularPolicy(const double* a, int lapackInfo)
 {
     const al::Lu<double, N> f = al::lu<N>(a);
-    EXPECT_EQ(f.info, lapackInfo);
+    EXPECT_EQ(al::info(f), lapackInfo);
     double b[N], x[N], inv[N * N];
     for (std::size_t i = 0; i < N; ++i) {
         b[i] = static_cast<double>(i + 1);
@@ -461,7 +473,7 @@ TEST(LinalgLu, SingularInfoMatchesLapackAndEverythingIsZero)
 TEST(LinalgLu, FailedFactorKeepsThePartialFactorisation)
 {
     const al::Lu<double, 3> f = al::lu<3>(gold::kSingD);
-    EXPECT_EQ(f.info, 2);
+    EXPECT_EQ(al::info(f), 2);
     EXPECT_EQ(f.a[0], 1.0);
     EXPECT_EQ(f.a[8], 1.0) << "elimination carries on past the zero pivot";
 }
@@ -472,7 +484,7 @@ TEST(LinalgLu, SizeOneIsAScalarDivision)
     double x[1];
     EXPECT_EQ(al::solve<1>(a, b, x), 0);
     EXPECT_EQ(x[0], 0.5);
-    EXPECT_EQ(al::lu<1>(a).piv[0], 0);
+    EXPECT_EQ(al::lu<1>(a).ints[0], 0);
 }
 
 // ---------------------------------------------------------------- Cholesky
@@ -492,7 +504,7 @@ TEST(LinalgCholesky, ReconstructsTheMatrix)
 TEST(LinalgCholesky, MatchesLapackPotrf)
 {
     const al::Cholesky<double, 3> f = al::cholesky<3>(gold::kS3);
-    EXPECT_EQ(f.info, 0);
+    EXPECT_EQ(al::info(f), 0);
     for (std::size_t i = 0; i < 9; ++i)
         EXPECT_NEAR(f.l[i], gold::kChol3[i], 16 * eps<double>() * 8.0) << i;
     double l[9];
@@ -528,7 +540,7 @@ TEST(LinalgCholesky, ReadsTheSymmetricPartOfTheInput)
             sym[i * N + j] = 0.5 * a[i * N + j] + 0.5 * a[j * N + i];
     const al::Cholesky<double, N> f = al::cholesky<N>(a.data());
     const al::Cholesky<double, N> g = al::cholesky<N>(sym.data());
-    EXPECT_EQ(f.info, 0);
+    EXPECT_EQ(al::info(f), 0);
     EXPECT_EQ(std::memcmp(f.l, g.l, sizeof f.l), 0) << "cholesky(A) is bitwise cholesky(sym(A))";
 }
 
@@ -538,7 +550,7 @@ template<std::size_t N>
 void expectNotPositiveDefinite(const double* a, int lapackInfo)
 {
     const al::Cholesky<double, N> f = al::cholesky<N>(a);
-    EXPECT_EQ(f.info, lapackInfo);
+    EXPECT_EQ(al::info(f), lapackInfo);
     double l[N * N], b[N], x[N];
     al::choleskyFactor(f, l);
     EXPECT_TRUE(allPlusZero(l, N * N)) << "the projected factor is zero-filled";
@@ -568,7 +580,7 @@ TEST(LinalgCholesky, NotPositiveDefiniteInfoMatchesLapack)
 TEST(LinalgCholesky, FailedFactorKeepsTheCompletedColumns)
 {
     const al::Cholesky<double, 3> f = al::cholesky<3>(gold::kNpdC);
-    EXPECT_EQ(f.info, 2);
+    EXPECT_EQ(al::info(f), 2);
     EXPECT_EQ(f.l[0], 2.0);
     EXPECT_EQ(f.l[3], 1.0);
 }
@@ -577,7 +589,7 @@ TEST(LinalgCholesky, SizeOneIsASquareRoot)
 {
     const double a[1] = { 9.0 };
     const al::Cholesky<double, 1> f = al::cholesky<1>(a);
-    EXPECT_EQ(f.info, 0);
+    EXPECT_EQ(al::info(f), 0);
     EXPECT_EQ(f.l[0], 3.0);
     double x[1];
     const double b[1] = { 18.0 };
@@ -598,7 +610,7 @@ TEST(LinalgCholesky, FromAFactorIsTheFactorItWasMadeOf)
             l[i * N + j] = std::numeric_limits<double>::quiet_NaN();    // above the diagonal: never read
     al::Cholesky<double, N> g;
     al::choleskyFrom(g, l);
-    EXPECT_EQ(g.info, 0);
+    EXPECT_EQ(al::info(g), 0);
     EXPECT_EQ(std::memcmp(f.l, g.l, sizeof f.l), 0);
     double b0[N], x[N], y[N];
     for (std::size_t i = 0; i < N; ++i)
@@ -619,13 +631,271 @@ TEST(LinalgCholesky, FromAnUnusableDiagonalFailsAtItsFirstBadColumn)
         l[3 * N + 3] = -1.0;                   // a later bad column does not change the first
         al::Cholesky<double, N> f;
         al::choleskyFrom(f, l);
-        EXPECT_EQ(f.info, 3);
+        EXPECT_EQ(al::info(f), 3);
         EXPECT_TRUE(allPlusZero(f.l, N * N)) << "a failed factor is all zeros";
         const double b0[N] = { 1.0, 1.0, 1.0, 1.0 };
         double x[N] = { -7.0, -7.0, -7.0, -7.0 };
         al::choSolve(f, b0, x);
         EXPECT_TRUE(allPlusZero(x, N));
     }
+}
+
+// ------------------------------------------------- factoring a matrix in place
+
+namespace {
+
+/** @brief `lu` as it was before it factored in place: the operand copied into `a`, then the factorisation, written on plain
+ *         arrays. The reference every entry is compared with, bit for bit. */
+template<class T, std::size_t N>
+void referenceLu(const T* operand, T* a, std::int32_t* ints)
+{
+    ints[N] = 0;
+    for (std::size_t i = 0; i < N * N; ++i)
+        a[i] = operand[i];
+    for (std::size_t j = 0; j < N; ++j) {
+        for (std::size_t i = 0; i < N; ++i) {
+            const std::size_t m = i < j ? i : j;
+            T acc = T(0);
+            for (std::size_t k = 0; k < m; ++k)
+                acc += a[i * N + k] * a[k * N + j];
+            a[i * N + j] -= acc;
+        }
+        std::size_t p = j;
+        T big = aether::math::abs(a[j * N + j]);
+        for (std::size_t i = j + 1; i < N; ++i) {
+            const T m = aether::math::abs(a[i * N + j]);
+            if (m > big) {
+                big = m;
+                p = i;
+            }
+        }
+        ints[j] = static_cast<std::int32_t>(p);
+        if (a[p * N + j] != T(0)) {
+            if (p != j)
+                for (std::size_t c = 0; c < N; ++c) {
+                    const T t = a[j * N + c];
+                    a[j * N + c] = a[p * N + c];
+                    a[p * N + c] = t;
+                }
+            const T r = T(1) / a[j * N + j];
+            for (std::size_t i = j + 1; i < N; ++i)
+                a[i * N + j] *= r;
+        } else if (ints[N] == 0) {
+            ints[N] = static_cast<std::int32_t>(j + 1);
+        }
+    }
+}
+
+/** @brief `cholesky` as it was before it factored in place: the factor zeroed, then built from the symmetric part of the
+ *         operand, on plain arrays. */
+template<class T, std::size_t N>
+void referenceCholesky(const T* a, T* l, std::int32_t* info)
+{
+    *info = 0;
+    for (std::size_t i = 0; i < N * N; ++i)
+        l[i] = T(0);
+    const auto sym = [&](std::size_t i, std::size_t j) { return T(0.5) * a[i * N + j] + T(0.5) * a[j * N + i]; };
+    for (std::size_t j = 0; j < N; ++j) {
+        if (*info == 0) {
+            T d = sym(j, j);
+            for (std::size_t k = 0; k < j; ++k)
+                d -= l[j * N + k] * l[j * N + k];
+            if (d > T(0)) {
+                const T ljj = aether::math::sqrt(d);
+                l[j * N + j] = ljj;
+                for (std::size_t i = j + 1; i < N; ++i) {
+                    T s = sym(i, j);
+                    for (std::size_t k = 0; k < j; ++k)
+                        s -= l[i * N + k] * l[j * N + k];
+                    l[i * N + j] = s / ljj;
+                }
+            } else {
+                *info = static_cast<std::int32_t>(j + 1);
+            }
+        }
+    }
+}
+
+/** @brief The operands the in-place entries are compared on at order `N`. */
+template<class T, std::size_t N>
+std::vector<std::pair<const char*, std::vector<T>>> factoringOperands(Stream& rng)
+{
+    std::vector<std::pair<const char*, std::vector<T>>> all;
+    const auto general = [&] {
+        std::vector<T> a(N * N);
+        for (T& x : a)
+            x = static_cast<T>(rng.next());
+        return a;
+    };
+    all.emplace_back("general", general());
+    // symmetric positive definite, then not symmetric (the factor reads the symmetric part)
+    std::vector<T> spd = cast<T>(randomSpd(N, rng));
+    all.emplace_back("spd", spd);
+    std::vector<T> skew = spd;
+    for (std::size_t i = 0; i < N; ++i)
+        for (std::size_t j = 0; j < i; ++j)
+            skew[i * N + j] += static_cast<T>(0.37 * rng.next());
+    all.emplace_back("not symmetric", skew);
+    // a singular matrix: the last row repeats the first
+    std::vector<T> singular = general();
+    for (std::size_t j = 0; j < N; ++j)
+        singular[(N - 1) * N + j] = singular[j];
+    all.emplace_back("singular", singular);
+    // not positive definite: a strong diagonal with one entry negative, at the first, a middle and the last column
+    for (const std::size_t at : { std::size_t(0), N / 2, N - 1 }) {
+        std::vector<T> npd(N * N);
+        for (std::size_t i = 0; i < N; ++i)
+            for (std::size_t j = 0; j < N; ++j)
+                npd[i * N + j] = i == j ? static_cast<T>(4) : static_cast<T>(0.05 * rng.next());
+        npd[at * N + at] = static_cast<T>(-1);
+        all.emplace_back(at == 0 ? "failed at the first column" : at == N - 1 ? "failed at the last column" : "failed at a middle column", npd);
+    }
+    return all;
+}
+
+/** @brief Whether the reference below is compiled as the library is: a build that contracts multiply-adds rounds the library's
+ *         templates and this file's plain loops differently, so the entries are then compared with each other alone. */
+#ifdef AETHER_LINALG_TEST_CONTRACTED
+constexpr bool kReferenceSameArithmetic = false;
+#else
+constexpr bool kReferenceSameArithmetic = true;
+#endif
+
+/** @brief Every output member of `lu` and `luInPlace` at order `N` equals the reference's, bit for bit, on every operand. */
+template<class T, std::size_t N>
+void expectLuEntriesAgree(Stream& rng)
+{
+    for (const auto& [label, a] : factoringOperands<T, N>(rng)) {
+        T want[N * N];
+        std::int32_t wantInts[N + 1];
+        referenceLu<T, N>(a.data(), want, wantInts);
+        const al::Lu<T, N> made = al::lu<N>(a.data());
+        al::Lu<T, N> placed;
+        std::memcpy(placed.a, a.data(), sizeof placed.a);
+        al::luInPlace<N>(placed);
+        EXPECT_EQ(std::memcmp(placed.a, made.a, sizeof want), 0) << "luInPlace, " << label << ", N = " << N;
+        EXPECT_EQ(std::memcmp(placed.ints, made.ints, sizeof wantInts), 0) << "luInPlace info, " << label << ", N = " << N;
+        if (kReferenceSameArithmetic) {
+            EXPECT_EQ(std::memcmp(made.a, want, sizeof want), 0) << "lu, " << label << ", N = " << N;
+            EXPECT_EQ(std::memcmp(made.ints, wantInts, sizeof wantInts), 0) << "lu info, " << label << ", N = " << N;
+        }
+    }
+}
+
+/**
+ * @brief Whether the factor `l` with the status `info` of the symmetric part `S = (A + A^T) / 2` of `a` is within the backward
+ *        error of the column algorithm at order `N`: every entry of a complete column (before column `info`, or all when
+ *        `info` is 0) satisfies `|S - L L^T|_ij <= gamma_(2N+3) (|S| + |L| |L^T|)_ij`, and every other entry of `l` is zero.
+ *
+ * Derivation (u the unit roundoff of `T`, `gamma_m = m u / (1 - m u)`): a computed factor satisfies `L L^T = S + dS` with
+ * `|dS| <= gamma_(N+1) |L| |L^T|` (Higham, Accuracy and Stability of Numerical Algorithms, Theorem 10.3), whether or not a
+ * product is fused into its subtraction, so in either rounding of the same source; the symmetrisation rounds `S_ij` once (u);
+ * this check's own sum of at most `N` products rounds by at most `gamma_(N+1)` of the same magnitudes. The three add to at
+ * most `gamma_(2N+3)`. No number here is fitted to what a compiler gives.
+ */
+template<class T, std::size_t N>
+::testing::AssertionResult withinCholeskyBackwardError(const T* a, const T* l, std::int32_t info)
+{
+    const std::size_t complete = info == 0 ? N : static_cast<std::size_t>(info) - 1;
+    const double u = std::numeric_limits<T>::epsilon() / 2;
+    const double gamma = (2 * N + 3) * u / (1 - (2 * N + 3) * u);
+    for (std::size_t i = 0; i < N; ++i) {
+        for (std::size_t j = 0; j < N; ++j) {
+            const double got = l[i * N + j];
+            if (j > i || j >= complete) {
+                if (got != 0.0)
+                    return ::testing::AssertionFailure() << "entry (" << i << ", " << j << ") is " << got << ", not zero";
+                continue;
+            }
+            const double sij = 0.5 * a[i * N + j] + 0.5 * a[j * N + i];
+            double product = 0, magnitude = std::fabs(sij);
+            for (std::size_t k = 0; k <= j; ++k) {
+                product += static_cast<double>(l[i * N + k]) * l[j * N + k];
+                magnitude += std::fabs(static_cast<double>(l[i * N + k]) * l[j * N + k]);
+            }
+            if (!(std::fabs(sij - product) <= gamma * magnitude))
+                return ::testing::AssertionFailure() << "entry (" << i << ", " << j << "): |S - L L^T| = "
+                                                     << std::fabs(sij - product) << " past " << gamma * magnitude;
+        }
+    }
+    return ::testing::AssertionSuccess();
+}
+
+/** @brief Every output member of `cholesky` and `choleskyInPlace` at order `N` equals the reference's, bit for bit, where the
+ *         reference is compiled as the library is. Under contraction the two forms are two inlined copies of the column
+ *         algorithm that a compiler may fuse differently, so each factor is held to the algorithm's backward error instead
+ *         (`withinCholeskyBackwardError`); the status is exact in every build, and `cholesky` of its own storage, which runs
+ *         `choleskyInPlace` itself, gives its bits. */
+template<class T, std::size_t N>
+void expectCholeskyEntriesAgree(Stream& rng)
+{
+    for (const auto& [label, a] : factoringOperands<T, N>(rng)) {
+        T want[N * N];
+        std::int32_t wantInfo;
+        referenceCholesky<T, N>(a.data(), want, &wantInfo);
+        const al::Cholesky<T, N> made = al::cholesky<N>(a.data());
+        al::Cholesky<T, N> placed;
+        std::memcpy(placed.l, a.data(), sizeof placed.l);
+        al::choleskyInPlace<N>(placed);
+        if (kReferenceSameArithmetic) {
+            EXPECT_EQ(std::memcmp(placed.l, made.l, sizeof want), 0) << "choleskyInPlace, " << label << ", N = " << N;
+        } else {
+            EXPECT_TRUE((withinCholeskyBackwardError<T, N>(a.data(), placed.l, placed.ints[0])))
+                << "choleskyInPlace, " << label << ", N = " << N;
+            EXPECT_TRUE((withinCholeskyBackwardError<T, N>(a.data(), made.l, made.ints[0])))
+                << "cholesky, " << label << ", N = " << N;
+        }
+        EXPECT_EQ(placed.ints[0], made.ints[0]) << "choleskyInPlace info, " << label << ", N = " << N;
+        al::Cholesky<T, N> aliased;
+        std::memcpy(aliased.l, a.data(), sizeof aliased.l);
+        al::cholesky<N>(aliased, aliased.l);
+        EXPECT_EQ(std::memcmp(aliased.l, placed.l, sizeof want), 0) << "cholesky of its own storage, " << label << ", N = " << N;
+        EXPECT_EQ(aliased.ints[0], placed.ints[0]) << "cholesky of its own storage, info, " << label << ", N = " << N;
+        if (kReferenceSameArithmetic) {
+            EXPECT_EQ(std::memcmp(made.l, want, sizeof want), 0) << "cholesky, " << label << ", N = " << N;
+            EXPECT_EQ(made.ints[0], wantInfo) << "cholesky info, " << label << ", N = " << N;
+        }
+    }
+}
+
+/** @brief `check<T, N>` at every order of the battery (the library factors up to 32). */
+template<class T, template<class, std::size_t> class Check>
+void atEveryOrder(Stream& rng)
+{
+    Check<T, 1>{}(rng);
+    Check<T, 2>{}(rng);
+    Check<T, 3>{}(rng);
+    Check<T, 5>{}(rng);
+    Check<T, 8>{}(rng);
+    Check<T, 9>{}(rng);
+    Check<T, 16>{}(rng);
+    Check<T, 32>{}(rng);
+}
+
+template<class T, std::size_t N>
+struct LuAgrees {
+    void operator()(Stream& rng) const { expectLuEntriesAgree<T, N>(rng); }
+};
+
+template<class T, std::size_t N>
+struct CholeskyAgrees {
+    void operator()(Stream& rng) const { expectCholeskyEntriesAgree<T, N>(rng); }
+};
+
+} // namespace
+
+TEST(LinalgLu, InPlaceAndCopyingEntriesGiveTheReferenceBitsAtEveryOrder)
+{
+    Stream rng(71);
+    atEveryOrder<float, LuAgrees>(rng);
+    atEveryOrder<double, LuAgrees>(rng);
+}
+
+TEST(LinalgCholesky, InPlaceAndCopyingEntriesGiveTheReferenceBitsOrItsBackwardErrorAtEveryOrder)
+{
+    Stream rng(72);
+    atEveryOrder<float, CholeskyAgrees>(rng);
+    atEveryOrder<double, CholeskyAgrees>(rng);
 }
 
 // ---------------------------------------------------------------- triangular
@@ -704,13 +974,13 @@ TEST(LinalgEigh, InvariantsOnRandomSymmetricMatrices)
 TEST(LinalgEigh, MatchesLapackEigh)
 {
     const al::Eigh<double, 4> r4 = al::eigh<4>(gold::kE4);
-    EXPECT_EQ(r4.info, 0);
+    EXPECT_EQ(al::info(r4), 0);
     for (std::size_t i = 0; i < 4; ++i)
         EXPECT_NEAR(r4.w[i], gold::kE4W[i], 64 * eps<double>()) << i;
     for (std::size_t i = 0; i < 16; ++i)
         EXPECT_NEAR(r4.v[i], gold::kE4V[i], 64 * eps<double>()) << i;
     const al::Eigh<double, 3> r3 = al::eigh<3>(gold::kE3);
-    EXPECT_EQ(r3.info, 0);
+    EXPECT_EQ(al::info(r3), 0);
     for (std::size_t i = 0; i < 3; ++i)
         EXPECT_NEAR(r3.w[i], gold::kE3W[i], 64 * eps<double>()) << i;
     for (std::size_t i = 0; i < 9; ++i)
@@ -741,7 +1011,7 @@ void checkEighValuesBitIdentical(Mat s)
     al::EighValues<T, N> values;
     al::eighValues<N>(values, st.data());
     EXPECT_EQ(std::memcmp(full.w, values.w, sizeof values.w), 0) << "n=" << N;
-    EXPECT_EQ(full.info, values.info) << "n=" << N;
+    EXPECT_EQ(al::info(full), al::info(values)) << "n=" << N;
 }
 
 TEST(LinalgEigh, ValuesOnlyIsBitIdenticalToTheFullDecomposition)
@@ -768,18 +1038,18 @@ TEST(LinalgEigh, CloseEigenvaluesSetInfoBitTwo)
 {
     const double eye[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
     const al::Eigh<double, 3> r = al::eigh<3>(eye);
-    EXPECT_EQ(r.info, 2);
+    EXPECT_EQ(al::info(r), 2);
     for (std::size_t i = 0; i < 3; ++i)
         EXPECT_EQ(r.w[i], 1.0);
     const double apart[4] = { 1, 0, 0, 3 };
-    EXPECT_EQ(al::eigh<2>(apart).info, 0);
+    EXPECT_EQ(al::info(al::eigh<2>(apart)), 0);
 }
 
 TEST(LinalgEigh, NaNInputSetsInfoBitOne)
 {
     const double nan = std::numeric_limits<double>::quiet_NaN();
     const double a[9] = { 2, 1, 0, 1, nan, 1, 0, 1, 2 };
-    EXPECT_NE(al::eigh<3>(a).info & 1, 0);
+    EXPECT_NE(al::info(al::eigh<3>(a)) & 1, 0);
 }
 
 TEST(LinalgEigh, ReadsTheSymmetricPartOfTheInput)
@@ -793,7 +1063,7 @@ TEST(LinalgEigh, ReadsTheSymmetricPartOfTheInput)
             sym[i * N + j] = 0.5 * a[i * N + j] + 0.5 * a[j * N + i];
     const al::Eigh<double, N> f = al::eigh<N>(a.data());
     const al::Eigh<double, N> g = al::eigh<N>(sym.data());
-    EXPECT_EQ(f.info, g.info);
+    EXPECT_EQ(al::info(f), al::info(g));
     EXPECT_EQ(std::memcmp(f.w, g.w, sizeof f.w), 0);
     EXPECT_EQ(std::memcmp(f.v, g.v, sizeof f.v), 0) << "eigh(A) is bitwise eigh(sym(A))";
 }
@@ -804,7 +1074,7 @@ TEST(LinalgEigh, SizeOneIsTheScalar)
     const al::Eigh<double, 1> r = al::eigh<1>(a);
     EXPECT_EQ(r.w[0], -3.5);
     EXPECT_EQ(r.v[0], 1.0);
-    EXPECT_EQ(r.info, 0);
+    EXPECT_EQ(al::info(r), 0);
 }
 
 } // namespace linalg

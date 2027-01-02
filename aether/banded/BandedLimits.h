@@ -83,6 +83,7 @@ inline constexpr int kBandedRealDigits = detail::kBandCell8Depth; // 56
 /// @brief The codec's raw tier-1 window, kept named so nothing is hidden by
 /// the margin-respecting envelope below. Not an admissible declaration.
 inline constexpr int kBandedRealCodecFloorExp = detail::kBandCell8FloorExp; // -94
+/// @brief Highest binary exponent of the codec's raw window; not an admissible declaration.
 inline constexpr int kBandedRealCodecCeilingExp = detail::kBandCell8CeilingExp; // 125
 
 /// @brief The admissible envelope: the raw window pulled in by
@@ -90,6 +91,7 @@ inline constexpr int kBandedRealCodecCeilingExp = detail::kBandCell8CeilingExp; 
 /// `bandCell8Admits` accepts at its default margin.
 inline constexpr int kBandedRealMinExp
     = kBandedRealCodecFloorExp + detail::kBandCell8AdmissionMargin; // -86
+/// @brief Highest binary exponent of the admissible envelope: the codec ceiling less the admission margin.
 inline constexpr int kBandedRealMaxExp
     = kBandedRealCodecCeilingExp - detail::kBandCell8AdmissionMargin; // 117
 
@@ -107,7 +109,7 @@ static_assert(!detail::bandCell8Admits(kBandedRealMaxExp, kBandedRealMinExp - 1)
     "one binade below the declared floor must be REFUSED");
 static_assert(!detail::bandCell8Admits(
                   kBandedRealCodecCeilingExp, kBandedRealCodecFloorExp),
-    "★ the CODEC's own tier-1 window is NOT admissible at the default margin -- "
+    "* the CODEC's own tier-1 window is NOT admissible at the default margin -- "
     "that is this file's whole subject, and if it ever became admissible the "
     "margin-respecting envelope above would be pointless");
 
@@ -121,6 +123,7 @@ static_assert(!detail::bandCell8Admits(
 /// all-ones one.
 inline constexpr std::uint64_t kBandedRealMaxWord
     = bandedRealWord(kBandedRealMaxExp, 0x7FFFFFu, 0xFFFFFFFFu, false);
+/// @brief Word of `lowest()`: the word of `kBandedRealMaxWord` with the sign set.
 inline constexpr std::uint64_t kBandedRealLowestWord
     = bandedRealWord(kBandedRealMaxExp, 0x7FFFFFu, 0xFFFFFFFFu, true);
 
@@ -146,7 +149,9 @@ inline constexpr std::uint64_t kBandedRealCodecTopWord
  * is the rational approximation of log10(2) that <float.h> uses for
  * FLT_DIG; keeping it integer avoids an FP64 constant expression in a
  * device TU. */
+/// @brief Numerator of 643/2136, a rational approximation of log10(2) used for decimal exponent members.
 inline constexpr int kBandedRealLog10Num = 643;
+/// @brief Denominator of 643/2136, a rational approximation of log10(2) used for decimal exponent members.
 inline constexpr int kBandedRealLog10Den = 2136;
 
 } // namespace banded
@@ -187,17 +192,9 @@ public:
     /* Every `double` subnormal encodes to canonical zero, and the flush is
      * sign-destroying: a negative subnormal comes back `+0`, not `-0`.
      * Checked by
-     * `BandedRealCert.SubnormalDoublesFlushToCanonicalZeroSignDestroying`. */
-    // C++23 deprecates the denorm style, but numeric_limits still declares the member
-#if !defined(__CUDACC__) && (defined(__clang__) || defined(__GNUC__))
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-#endif
-    static constexpr std::float_denorm_style has_denorm = std::denorm_absent;
-#if !defined(__CUDACC__) && (defined(__clang__) || defined(__GNUC__))
-#pragma GCC diagnostic pop
-#endif
-    static constexpr bool has_denorm_loss                = false;
+     * `BandedRealCert.SubnormalDoublesFlushToCanonicalZeroSignDestroying`.
+     * `has_denorm` and `has_denorm_loss` are not stated: C++23 deprecates
+     * them; `denorm_min() == min()` below says the same. */
 
     /* Representation is well defined but the arithmetic is not IEC 559:
      * the banded ops are certified to <= 1 ULP rather than correctly

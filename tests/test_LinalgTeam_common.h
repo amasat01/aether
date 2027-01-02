@@ -20,8 +20,6 @@
 
 #include <gtest/gtest.h>
 
-#include "tests/WideReference.h"
-
 #include <aether/aether.h>
 
 namespace aether_tests {
@@ -67,11 +65,7 @@ void runTeam(int size, F&& fn)
     std::vector<std::thread> threads;
     for (int r = 0; r < size; ++r) {
         threads.emplace_back([&, r] {
-            tl::Team t;
-            t.rank = r;
-            t.size = size;
-            t.barrier = trampoline;
-            t.ctx = &bar;
+            const tl::Team t(aether::Group::of(r, size, trampoline, &bar));
             fn(t);
         });
     }
@@ -395,7 +389,7 @@ void checkLuVsOneThread()
         const std::vector<T> a = generalMatrix<T>(N, 21 + N), b = randomVector<T>(N * kK, 22 + N);
         const LuRun<T> r = luTeam<N>(a, b, kK, 1);
         const al::Lu<T, N> f = al::lu<N>(a.data());
-        EXPECT_EQ(r.info, f.info);
+        EXPECT_EQ(r.info, al::info(f));
         std::vector<T> x1(N * kK);
         al::luSolve<kK>(f, b.data(), x1.data());
         const double tol = 50.0 * static_cast<double>(N) * eps<T>();
@@ -463,7 +457,7 @@ TEST(LinalgTeamLu, PivotTiesGoToTheLowestRowLikeTheOneThreadForm)
     const LuRun<double> r = luTeam<N>(a, b, 1, 4);
     const al::Lu<double, N> f = al::lu<N>(a.data());
     for (std::size_t k = 0; k < N; ++k)
-        EXPECT_EQ(r.piv[k], f.piv[k]) << "step " << k;
+        EXPECT_EQ(r.piv[k], f.ints[k]) << "step " << k;
 }
 
 TEST(LinalgTeamLu, SingularInfoMatchesTheOneThreadFormAndSolvesAreZero)
@@ -475,7 +469,7 @@ TEST(LinalgTeamLu, SingularInfoMatchesTheOneThreadFormAndSolvesAreZero)
     const std::vector<double> b = randomVector<double>(N, 42);
     for (int size : {1, 8}) {
         const LuRun<double> r = luTeam<N>(a, b, 1, size);
-        EXPECT_EQ(r.info, al::lu<N>(a.data()).info) << "team " << size;
+        EXPECT_EQ(r.info, al::info(al::lu<N>(a.data()))) << "team " << size;
         EXPECT_GT(r.info, 0);
         EXPECT_EQ(r.det, 0.0);
         for (std::size_t i = 0; i < N; ++i) {
@@ -532,7 +526,7 @@ void checkCholVsOneThread()
         const std::vector<T> a = spdMatrix<T>(N, 61 + N), b = randomVector<T>(N, 62 + N);
         const CholRun<T> r = cholTeam<N>(a, b, 1);
         const al::Cholesky<T, N> f = al::cholesky<N>(a.data());
-        ASSERT_EQ(r.info, f.info);
+        ASSERT_EQ(r.info, al::info(f));
         std::vector<T> x1(N);
         al::choSolve(f, b.data(), x1.data());
         const double tol = 50.0 * static_cast<double>(N) * eps<T>();
@@ -575,8 +569,9 @@ TEST(LinalgTeamCholesky, AgreesAcrossTeamSizesAndInPlace)
 
 TEST(LinalgTeamCholesky, FactorMatchesTheOneThreadFactorToAFewUlp)
 {
-    AETHER_SKIP_WITHOUT_WIDE_REFERENCE();
-    // Entry for entry the same arithmetic as `linalg::cholesky`; the compiler may contract the two loops differently.
+    // Entry for entry the same arithmetic as `linalg::cholesky`. A fused multiply-add the compiler forms in one of the two
+    // loops and not in the other moves an entry that is a cancelling sum by several eps of its own size (measured: 8.4 eps at
+    // an entry of size 1e-4), so this file is built with contraction off (tests/CMakeLists.txt) and the two factors round alike.
     constexpr std::size_t N = 32;
     const std::vector<double> a = spdMatrix<double>(N, 81), b = randomVector<double>(N, 82);
     const CholRun<double> r = cholTeam<N>(a, b, 4);
@@ -593,7 +588,7 @@ TEST(LinalgTeamCholesky, NotPositiveDefiniteInfoMatchesAndSolvesAreZero)
     const std::vector<double> b = randomVector<double>(N, 92);
     for (bool inPlace : {false, true}) {
         const CholRun<double> r = cholTeam<N>(a, b, 4, inPlace);
-        EXPECT_EQ(r.info, al::cholesky<N>(a.data()).info);
+        EXPECT_EQ(r.info, al::info(al::cholesky<N>(a.data())));
         EXPECT_EQ(r.info, 10);
         for (std::size_t i = 0; i < N; ++i) {
             EXPECT_EQ(r.x[i], 0.0);
@@ -688,7 +683,7 @@ TEST(LinalgTeamEigh, UlpContractAgainstTheOneThreadFormAndAgreesAcrossTeamSizes)
         const std::vector<double> a = symmetricMatrix<double>(N, 111 + N);
         const al::Eigh<double, N> f = al::eigh<N>(a.data());
         const EighRun<double> ref = eighTeam<N>(a, 4);
-        EXPECT_EQ(ref.info, f.info);
+        EXPECT_EQ(ref.info, al::info(f));
         for (std::size_t i = 0; i < N; ++i)
             EXPECT_NEAR(ref.w[i], f.w[i], 50.0 * N * eps<double>() * std::max(1.0, std::fabs(f.w[i]))) << "w " << i;
         for (std::size_t i = 0; i < N * N; ++i)
@@ -975,6 +970,38 @@ TEST(LinalgTeamBlockSum, StridedOutputHoldsTheContiguousValuesToTheUlpBound)
     }
 }
 
+TEST(LinalgTeamBlockSum, RowsAtAStrideOrInAMixedRadixWalkAddAsTheGatheredRowsDo)
+{
+    constexpr std::size_t P = 4, Q = 3, samples = 60;
+    const std::vector<double> u = randomVector<double>(samples * P, 181), v = randomVector<double>(samples * Q, 182);
+    // a sum over a leading axis (one progression) and over two summed axes with a kept axis between them (none)
+    struct Stride {
+        AETHER_DEVICEHOST() std::size_t operator()(std::size_t r) const { return 7 + r * 5; }
+    };
+    struct Radix {
+        AETHER_DEVICEHOST() std::size_t operator()(std::size_t r) const { return (r / 2) * 12 + (r % 2) * 3 + 1; }
+    };
+    const Stride stride;
+    const Radix radix;
+    const auto gathered = [&](std::size_t count, auto rowOf, int size) {
+        std::vector<double> gu(count * P), gv(count * Q);
+        for (std::size_t r = 0; r < count; ++r) {
+            std::copy_n(u.begin() + static_cast<std::ptrdiff_t>(rowOf(r) * P), P, gu.begin() + static_cast<std::ptrdiff_t>(r * P));
+            std::copy_n(v.begin() + static_cast<std::ptrdiff_t>(rowOf(r) * Q), Q, gv.begin() + static_cast<std::ptrdiff_t>(r * Q));
+        }
+        return blockSumTeam<P, Q>(gu, gv, 0, count, nullptr, size);
+    };
+    for (int size : {1, 4, 16}) {
+        std::vector<double> byStride(P * Q, -1.0), byRadix(P * Q, -1.0);
+        runTeam(size, [&](const tl::Team& t) {
+            tl::blockSumRows<P, Q>(t, byStride.data(), u.data(), v.data(), 10, stride, P, Q);
+            tl::blockSumRows<P, Q>(t, byRadix.data(), u.data(), v.data(), 8, radix, P, Q);
+        });
+        EXPECT_TRUE(bitwiseEqual(byStride, gathered(10, stride, size))) << "stride walk, team " << size;
+        EXPECT_TRUE(bitwiseEqual(byRadix, gathered(8, radix, size))) << "mixed-radix walk, team " << size;
+    }
+}
+
 TEST(LinalgTeamBlockSum, VectorPayloadAndAnActiveSetIndexMap)
 {
     constexpr std::size_t P = 33, Q = 1, rows = 120;
@@ -1030,9 +1057,9 @@ TEST(LinalgTeamBlockSum, EmptyRangeIsZero)
 TEST(LinalgTeamHandle, SizeOneTeamNeedsNoBarrierAndReportsItsPlace)
 {
     const tl::Team t = tl::Team::here();
-    EXPECT_EQ(t.rank, 0);
-    EXPECT_EQ(t.size, 1);
-    t.sync();
+    EXPECT_EQ(t.rank(), 0);
+    EXPECT_EQ(t.size(), 1);
+    t.barrier();
     EXPECT_EQ(tl::qrWorkSize(130, 5), 5u * 3u + 1u);
     EXPECT_EQ(tl::eighWorkSize(10), 104u);
 }

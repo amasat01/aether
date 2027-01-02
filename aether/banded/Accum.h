@@ -59,7 +59,7 @@
  *
  * @section vec BandAccumVec<N> — the vector-expression overload
  * `BandAccumVec<N>::%addTerm(Expression)`/`%subTerm(Expression)` unroll the
- * per-lane fold, strictly in lane order, via a private
+ * per-lane fold, strictly lane by lane, via a private
  * member-function-template fold over `std::index_sequence` (called with
  * `std::make_index_sequence<N>`) rather than a device lambda, since this
  * tree's CUDA flags carry no `--expt-extended-lambda`. The comma-fold
@@ -99,12 +99,18 @@ namespace banded {
  * `BandAccumK::combine` gives the same bits on every run.
  */
 struct alignas(16) BandPartial {
+    /// @brief Leading limb of the carrier.
     float hi;
+    /// @brief Second limb of the carrier.
     float lo;
+    /// @brief Residue limb of the carrier.
     float tail;
+    /// @brief Error lane of the compensated fold.
     float c;
 };
 
+/// Accumulator of `Band` terms that renormalises its limbs every `K` terms; `K`
+/// must be at least 1.
 template<unsigned K>
 struct BandAccumK {
     static_assert(K >= 1, "BandAccumK: the renormalise period must be positive");
@@ -112,9 +118,12 @@ struct BandAccumK {
     /// The renormalise period: the unroll factor at which a fold loop's gate folds away (file docstring).
     static constexpr unsigned period = K;
 
+    /// @brief The carrier holding the running sum; starts at zero.
     Band  s{ 0.0f, 0.0f, 0.0f };
+    /// @brief Error lane of the compensated fold; starts at zero.
     float c = 0.0f;
 
+    /// @brief Makes an empty accumulator: zero sum, zero error lane.
     BandAccumK() = default;
 
 private:
@@ -243,6 +252,7 @@ public:
             && detail::floatAsInt(a.s.tail) == detail::floatAsInt(b.s.tail)
             && detail::floatAsInt(a.c) == detail::floatAsInt(b.c);
     }
+    /// @brief True when `a == b` is false; the comparison is bit-wise on the limbs and the error lane.
     [[nodiscard]] friend AETHER_DEVICEHOST() AETHER_FORCEINLINE() bool operator!=(
         const BandAccumK& a, const BandAccumK& b)
     {
@@ -262,9 +272,12 @@ using BandAccum = BandAccumK<16>;
  */
 template<int N>
 struct BandAccumVec {
+    /// @brief The `N` independent accumulator lanes.
     BandAccum lanes[N];
 
+    /// @brief Accumulator of lane `i`, for writing; `i` must be in `[0, N)`.
     [[nodiscard]] AETHER_DEVICEHOST() AETHER_FORCEINLINE() BandAccum& lane(int i) { return lanes[i]; }
+    /// @brief Accumulator of lane `i`, for reading; `i` must be in `[0, N)`.
     [[nodiscard]] AETHER_DEVICEHOST() AETHER_FORCEINLINE() const BandAccum& lane(int i) const
     {
         return lanes[i];
@@ -285,7 +298,7 @@ private:
     }
 
 public:
-    /// @brief Add a vector expression term across all N lanes, in lane order.
+    /// @brief Add a vector expression term across all N lanes, lane by lane.
     template<class E>
     AETHER_DEVICEHOST() AETHER_FORCEINLINE() void addTerm(const Expression<E, Band>& term)
     {
@@ -297,7 +310,7 @@ public:
             static_cast<const E&>(term), std::make_index_sequence<static_cast<std::size_t>(N)>{});
     }
 
-    /// @brief Subtract a vector expression term across all N lanes, in lane order.
+    /// @brief Subtract a vector expression term across all N lanes, lane by lane.
     template<class E>
     AETHER_DEVICEHOST() AETHER_FORCEINLINE() void subTerm(const Expression<E, Band>& term)
     {

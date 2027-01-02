@@ -112,14 +112,17 @@ TEST_F(ViewTest, RawPointerWrapAllowsNullWithZeroSpan)
 
 TEST_F(ViewTest, RawPointerWrapThrowsWhenSpanExceedsOffsetRange)
 {
-    // aether addresses elements with a 32-bit `offset_t`
-    // (aether/index/Offset.h), so a view whose required span does not fit is
+    // aether addresses elements with `offset_t` (aether/index/Offset.h), 32
+    // bits by default, so a view whose required span does not fit is
     // refused at construction — the alternative is a silently wrapped address
     // computed inside device code, where nothing can throw.
     //
     // The raw-pointer wrap is the right instrument: make_view never touches
     // the memory, so an over-range shape needs no allocation to express. The
     // pointer below is never dereferenced.
+    if constexpr (aether::index_bytes == 8) {
+        GTEST_SKIP() << "under RAPTOR_ADDRESS_BITS=64 every span a std::size_t holds is addressable";
+    }
     double raw[1] = { 0.0 };
 
     // extents<3,3,dyn>: span == 9 * N. 9 * 477'218'589 == 4'294'967'301 > UINT32_MAX.

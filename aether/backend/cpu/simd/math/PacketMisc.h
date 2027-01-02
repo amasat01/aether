@@ -5,10 +5,12 @@
 
 /**
  * @file PacketMisc.h
- * @brief Vectorised `fabs`, `copysign`, `fmax`, `fmin`, `fdim`, `sqrt`,
+ * @brief Vectorised `fabs`, `copysign`, `fmax`, `fmin`, `maximum`, `minimum`, `fdim`, `sqrt`,
  *        `rsqrt`, `cbrt`, `hypot` for `aether::simd::Packet<double, W>`.
  *
- * fmax/fmin follow C: a NaN operand is ignored when the other is a number.
+ * fmax/fmin follow C: a NaN operand is ignored when the other is a number;
+ * maximum/minimum keep it, element by element as `aether::math::maximum`/
+ * `minimum` do (either zero for `+0` against `-0`).
  * cbrt: x = m 2^(3q + r), m in [1,2); a quadratic seed for cbrt(m 2^r)
  * (Chebyshev fit on [1,2], 8e-4 relative, times 2^(r/3)), two Halley steps
  * and a final Newton correction with the residual y^3 - t carried in
@@ -25,6 +27,8 @@ namespace aether {
 namespace simd {
 namespace pm {
 
+/// Larger of `a` and `b` per lane; a NaN operand yields the other, like
+/// `std::fmax`.
 template<class D>
 AETHER_PM_INLINE D vfmax(D a, D b)
 {
@@ -33,6 +37,8 @@ AETHER_PM_INLINE D vfmax(D a, D b)
     return select(isnan(b), a, r);
 }
 
+/// Smaller of `a` and `b` per lane; a NaN operand yields the other, like
+/// `std::fmin`.
 template<class D>
 AETHER_PM_INLINE D vfmin(D a, D b)
 {
@@ -41,6 +47,23 @@ AETHER_PM_INLINE D vfmin(D a, D b)
     return select(isnan(b), a, r);
 }
 
+/// The larger of `a` and `b` per element, NaN where either is NaN: `b` where `a < b` or `b` is NaN, else `a`, the
+/// select `aether::math::maximum` makes per scalar.
+template<class D>
+AETHER_PM_INLINE D vmaximum(D a, D b)
+{
+    return select(lt(a, b) | isnan(b), b, a);
+}
+
+/// The smaller of `a` and `b` per element, NaN where either is NaN. @see vmaximum.
+template<class D>
+AETHER_PM_INLINE D vminimum(D a, D b)
+{
+    return select(gt(a, b) | isnan(b), b, a);
+}
+
+/// Positive difference `max(a - b, 0)` per lane, like `std::fdim`; NaN if
+/// either is NaN.
 template<class D>
 AETHER_PM_INLINE D vfdim(D a, D b)
 {
@@ -65,8 +88,10 @@ AETHER_PM_INLINE D vrsqrt(D x)
     return select(eq(x, bc<D>(0.0)) | isinf(x) | isnan(x) | lt(x, bc<D>(0.0)), y * select(big, bc<D>(0x1p-100), bc<D>(1.0)), r);
 }
 
+/// @brief Coefficients of the polynomial that gives the starting estimate for the cube root of a mantissa.
 inline constexpr double kCbrtSeed[] = { -0.05836172077613443, 0.43356059182365825, 0.625687226564147 };
 
+/// Cube root of `x` per lane; the sign of `x` is kept.
 template<class D>
 AETHER_PM_INLINE D vcbrt(D x)
 {

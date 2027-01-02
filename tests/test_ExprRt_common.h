@@ -490,9 +490,9 @@ struct LinalgBody {
         for (std::size_t k = 0; k < N * N; ++k)
             v.data()[k] = e.v[k];
         aether::Item<double, 3> info;
-        info.data()[0] = f.info;
-        info.data()[1] = ch.info;
-        info.data()[2] = e.info;
+        info.data()[0] = la::info(f);
+        info.data()[1] = la::info(ch);
+        info.data()[2] = la::info(e);
         put(o, at, g, luA);
         put(o, at, g, x3);
         put(o, at, g, xt);
@@ -565,6 +565,174 @@ TEST(ExprRt, MatMat)
     checkMatMat<3, 7, 2>();
     checkMatMat<16, 16, 3>();
     checkMatMat<2, 144, 2>(); // long K; a 16x144 left operand costs minutes of nvcc per mode
+}
+
+// ---------------------------------------------------------------------------
+// Products against plain loops: `matVec`/`matMat` (Set, Add, Sub) over views of a sample plane (stride past 1), Items
+// (stride 1), a transposed view and a mix, each against the triple loop in the products' own order, bit for bit.
+// ---------------------------------------------------------------------------
+
+enum class Operands { Views, Items, Transposed, Mixed };
+
+template<class T, class A>
+void fillPlane(A& a, unsigned seed)
+{
+    std::mt19937 rng(seed);
+    auto v = a.hostView();
+    constexpr std::size_t n = A::ViewT::element_extents::Rank == 1 ? A::ViewT::element_extents::static_extent(0)
+                                                                    : A::ViewT::element_extents::static_extent(0) * A::ViewT::element_extents::static_extent(1);
+    for (std::size_t g = 0; g < kSamples; ++g) {
+        for (std::size_t k = 0; k < n; ++k) {
+            const double x = value(rng, g, k, n);
+            if constexpr (A::ViewT::element_extents::Rank == 1) {
+                v(k, g) = static_cast<T>(x);
+            } else {
+                constexpr std::size_t C = A::ViewT::element_extents::static_extent(1);
+                v(k / C, k % C, g)      = static_cast<T>(x);
+            }
+        }
+    }
+    a.upload();
+}
+
+template<class T, class A>
+void expectPlanesSame(A& s, A& r, const char* what)
+{
+    s.download();
+    r.download();
+    auto sv         = s.hostView();
+    auto rv         = r.hostView();
+    constexpr std::size_t n = A::ViewT::element_extents::Rank == 1 ? A::ViewT::element_extents::static_extent(0)
+                                                                    : A::ViewT::element_extents::static_extent(0) * A::ViewT::element_extents::static_extent(1);
+    std::size_t bad = 0;
+    for (std::size_t g = 0; g < kSamples; ++g) {
+        for (std::size_t k = 0; k < n; ++k) {
+            T a, b;
+            if constexpr (A::ViewT::element_extents::Rank == 1) {
+                a = sv(k, g);
+                b = rv(k, g);
+            } else {
+                constexpr std::size_t C = A::ViewT::element_extents::static_extent(1);
+                a                       = sv(k / C, k % C, g);
+                b                       = rv(k / C, k % C, g);
+            }
+            using Bits = std::conditional_t<sizeof(T) == 8, std::uint64_t, std::uint32_t>;
+            if (std::bit_cast<Bits>(a) != std::bit_cast<Bits>(b) && bad++ < 3)
+                ADD_FAILURE() << what << ": sample " << g << " element " << k << " plain loop " << a << " rt " << b;
+        }
+    }
+    EXPECT_EQ(bad, 0u) << what;
+}
+
+template<class T, Operands Kind, int Mode, std::size_t N, bool Vec, class VL, class VX, class VO>
+struct PlainLoopBody {
+    VL l;
+    VX x;
+    VO s, r;
+    AETHER_DEVICEHOST() void operator()(const SampleIndex& i)
+    {
+        using W                = aether::working_type_t<T>;
+        constexpr auto op      = Mode == 0 ? aether::detail::AssignOp::Set : (Mode == 1 ? aether::detail::AssignOp::Add : aether::detail::AssignOp::Sub);
+        constexpr std::size_t C = Vec ? 1 : N;
+        const auto il          = l[i].get();
+        const auto ix          = x[i].get();
+        // the left operand's element (row, k) and the right's (k, column), as the product reads them
+        auto left = [&](std::size_t row, std::size_t k) -> W {
+            if constexpr (Kind == Operands::Views) return static_cast<W>(l[i].at(row, k));
+            else if constexpr (Kind == Operands::Transposed) return static_cast<W>(l[i].at(k, row));
+            else return static_cast<W>(il(row, k));
+        };
+        auto right = [&](std::size_t k, std::size_t col) -> W {
+            const bool item = Kind == Operands::Items;
+            if constexpr (Vec) return static_cast<W>(item ? ix(k) : x[i].at(k));
+            else return static_cast<W>(item ? ix(k, col) : x[i].at(k, col));
+        };
+        for (std::size_t row = 0; row < N; ++row) {
+            for (std::size_t col = 0; col < C; ++col) {
+                W acc = left(row, 0) * right(0, col);
+                if constexpr (N > 1) {
+                    // a matrix-vector product folds its first two terms as the views do, whatever the mode
+                    if constexpr (Vec) acc = left(row, 1) * right(1, col) + left(row, 0) * right(0, col);
+                    else if constexpr (Mode == 0) acc = left(row, 1) * right(1, col) + acc;
+                    else acc = left(row, 1) * right(1, col) + left(row, 0) * right(0, col);
+                }
+                for (std::size_t k = 2; k < N; ++k)
+                    acc = left(row, k) * right(k, col) + acc;
+                if constexpr (Vec) aether::detail::storeWorking<op>(s[i].at(row), acc);
+                else aether::detail::storeWorking<op>(s[i].at(row, col), acc);
+            }
+        }
+        auto out = r[i];
+        if constexpr (Kind == Operands::Views) {
+            call<op>(out, l[i], x[i]);
+        } else if constexpr (Kind == Operands::Items) {
+            call<op>(out, il, ix);
+        } else if constexpr (Kind == Operands::Transposed) {
+            call<op>(out, aether::rt::transposed(l[i]), x[i]);
+        } else {
+            call<op>(out, il, x[i]);
+        }
+    }
+
+    template<aether::detail::AssignOp Op, class Out, class A, class B>
+    AETHER_DEVICEHOST() static void call(Out& out, const A& a, const B& b)
+    {
+        if constexpr (Vec) {
+            aether::rt::detail::matVec<Op>(out, a, b);
+        } else {
+            aether::rt::detail::matMat<Op>(out, a, b);
+        }
+    }
+};
+
+template<class T, Operands Kind, int Mode, std::size_t N, bool Vec>
+void checkPlainLoop(const char* what)
+{
+    using AL = Array<T, N, N>;
+    using AX = std::conditional_t<Vec, Array<T, N>, Array<T, N, N>>;
+    AL l(kSamples);
+    AX x(kSamples), s(kSamples), r(kSamples);
+    fillPlane<T>(l, 101 + N);
+    fillPlane<T>(x, 103 + N);
+    fillPlane<T>(s, 107);
+    fillPlane<T>(r, 107);
+    runSamples(PlainLoopBody<T, Kind, Mode, N, Vec, typename AL::ViewT, typename AX::ViewT, typename AX::ViewT>{
+        l.deviceView(), x.deviceView(), s.deviceView(), r.deviceView() });
+    expectPlanesSame<T>(s, r, what);
+}
+
+template<class T, std::size_t N>
+void checkPlainLoops()
+{
+    checkPlainLoop<T, Operands::Views, 0, N, false>("matMat views");
+    checkPlainLoop<T, Operands::Views, 1, N, false>("matMatAdd views");
+    checkPlainLoop<T, Operands::Views, 2, N, false>("matMatSub views");
+    checkPlainLoop<T, Operands::Items, 0, N, false>("matMat items");
+    checkPlainLoop<T, Operands::Transposed, 0, N, false>("matMat transposed");
+    checkPlainLoop<T, Operands::Transposed, 1, N, false>("matMatAdd transposed");
+    checkPlainLoop<T, Operands::Mixed, 0, N, false>("matMat mixed");
+    checkPlainLoop<T, Operands::Views, 0, N, true>("matVec views");
+    checkPlainLoop<T, Operands::Views, 1, N, true>("matVecAdd views");
+    checkPlainLoop<T, Operands::Views, 2, N, true>("matVecSub views");
+    checkPlainLoop<T, Operands::Items, 0, N, true>("matVec items");
+    checkPlainLoop<T, Operands::Transposed, 0, N, true>("matVec transposed");
+    checkPlainLoop<T, Operands::Mixed, 0, N, true>("matVec mixed");
+}
+
+template<class T>
+void checkPlainLoopSizes()
+{
+    checkPlainLoops<T, 1>();
+    checkPlainLoops<T, 2>();
+    checkPlainLoops<T, 9>();
+    checkPlainLoops<T, 20>();
+    checkPlainLoops<T, 33>();
+}
+
+TEST(ExprRt, ProductsMatchPlainLoops)
+{
+    checkPlainLoopSizes<double>();
+    checkPlainLoopSizes<float>();
 }
 
 TEST(ExprRt, Store)

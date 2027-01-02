@@ -1,0 +1,160 @@
+# identifier, class (slot, group or third), meaning; one row each. Rows are only removed.
+_lanes	slot	suffix of the name of the companion plane that holds a position column's winners
+a_keyed_sum_of_a_value_over_the_literal_count_of_the_summed_lanes_is_written_as_the_mean	group	test name: the lanes of a group
+a_lane_counts_the_trips_of_its_samples_as_positions_and_each_sample_s_index_in_its_dtype	slot	test name: the lane of a tile that runs several samples one after another
+a_lanes	slot	a test's binding name of an output plane of the lanes of a position
+a_plane_the_group_writes_and_the_sinks_beside_it_read_at_another_lane_is_refused_by_name	group	test name: another lane of the group
+a_scan_is_the_serial_running_sum_read_at_the_lanes_place	group	test name: the place of a lane in its group
+a_sum_with_a_lane_group_above_one_is_refused_by_name	slot	test name: the lanes per compaction group
+a_tree_sum_above_the_slot_count_folds_the_extra_lanes_into_the_slots_first	group	test name: the lanes of a group
+a_tree_sum_of_eight_lanes_adds_the_two_halves_at_the_widths_four_two_and_one	group	test name: the lanes of a group
+a_tree_sum_of_one_lane_is_its_first_element	group	test name: the lanes of a group
+accLane	third	test name or local: a component lane of a vector accumulator or of a plane
+AlternatingMaskPicksPerLane	slot	test name or helper: the lanes of a SIMD packet
+an_exclusive_scan_shifts_the_operands_up_by_one_lane_before_the_running_sum	group	test name: the lanes of a group
+ArithmeticMatchesPerLaneScalarArithmetic	slot	test name or helper: the lanes of a SIMD packet
+BAND_LANES	slot	threads of a block that fold the bands of an ordered sum
+BandAccumVecExpressionFormMatchesPerLaneLoop	third	test name or local: a component lane of a vector accumulator or of a plane
+BandAccumVecLaneIndependence	third	test name or local: a component lane of a vector accumulator or of a plane
+BandAccumWarpShapedTreeOfDeferredLanesIsAccurate	slot	test name or local: the lanes of a warp
+BandAccumWarpShapedTreeOfDeferredLanesIsAccurateOnDevice	slot	test name or local: the lanes of a warp
+box_lanes_max	slot	the contract's most lanes one thread of a thread box may serve
+boxLane	slot	test name or helper: the lane of a ray packet, one ray
+branches_per_lane	slot	whether an operation branches in each vector lane of the host loop
+BroadcastFillsEveryLane	slot	test name or helper: the lanes of a SIMD packet
+checkLanesMatchScalar	slot	test name or helper: the lanes of a SIMD packet
+CholeskyLanesMatchTheHostF32	slot	device test name: the lanes of a warp, one matrix each
+CholeskyLanesMatchTheHostF64	slot	device test name: the lanes of a warp, one matrix each
+ComparisonsMatchPerLaneScalarComparisons	slot	test name or helper: the lanes of a SIMD packet
+currentLane	group	the thread-local pointer to the LaneState (group/Shared.h)
+DevicePerSampleZeroClearsTheCompanionLane	slot	test name: the companion lane of a plane that holds the compensation
+edge_lanes	group	whether the lanes written are the edge lanes of a group phase
+EighLanesMatchTheHostF32	slot	device test name: the lanes of a warp, one matrix each
+EighLanesMatchTheHostF64	slot	device test name: the lanes of a warp, one matrix each
+ElementSlotMisalignedWarpCommitsPerLane	slot	test name or local: the lanes of a warp
+EqualityComparesCodeBitsLanes	third	test name: the lanes member of a DLPack data type
+finish_lanes	slot	the host helper that commits a block's guard lanes
+FINISH_LANES	slot	the text of that helper
+FinishLanes	slot	the guard lane, twin and counter of a host finish commit
+FirstNSetsExactlyTheFirstNLanes	slot	test name or helper: the lanes of a SIMD packet
+FLAT_LANE	slot	the thread of a flat launch (one thread per sample)
+flat_lane_is_the_default_prologue	slot	test name: the thread of a flat launch
+FmaddMatchesPerLaneStdFma	slot	test name or helper: the lanes of a SIMD packet
+FOLD_LANES	slot	virtual lanes one block of an ordered plain sum adds
+FusedLane	third	one member kernel of a fused group
+GroupLanes	group	the lanes of every group of a launch (group/Launch.h, Shared.h)
+hasCompanionLane	slot	a plane has a second storage lane for the compensation (accum/AccumPlane.h)
+HAWK_HOST_LANE_GUARDS	slot	macro of the written host text: guards held in vector lanes
+hawk_lane	slot	written text: the block of a team stage
+hawk_lane_on	slot	written text: whether a tile lane is live
+HAWK_LANE_T	slot	written text: the element type of the guard lanes
+hawk_lanes	slot	written text: the guard lanes of a block
+hawk_lanes0	slot	written text: the guard lanes of the first mask, as a test reads them
+hawk_ss_lane	slot	written text: the winners held per lane of a row fold
+hawk_tlane	slot	written text: the guard lanes of a tile
+HostLaneFinish	slot	written text: the finish object of a block's guard lanes
+HostLaneFinishRef	slot	written text: one lane of that object
+HostLaneMask	slot	written text: the guard lanes of a block
+HostLaneMaskRef	slot	written text: one lane of that mask
+HostLaneTally	slot	written text: the finished count a block's lanes tally into
+HostPerSampleZeroClearsTheCompanionLane	slot	test name: the companion lane of a plane that holds the compensation
+HostZeroLeavesEveryLaneAtZero	third	test name or local: a component lane of a vector accumulator or of a plane
+inner_of_lanes	slot	loops nested in an interchanged loop, vectorised across the tile's lanes
+is_lane_pointer_plane	group	whether a plane is read through the pointer a group hoists for its lane
+ItemLeafBroadcastsAcrossEveryLane	slot	test name: the lanes of a bundle
+kHostLaneBlock	slot	written text: the samples of one block of guard lanes
+kLanes	third	test name or local: a component lane of a vector accumulator or of a plane
+Lane	group	the retired order tag struct (group/Tags.h); also prose "Lane" of a SIMD lane in PacketMathCore.h
+LANE	slot	DeviceBundle: the SIMD-like lane selector (comment)
+lane_binding	group	the lines that bind the lane of the loop's place in a group
+lane_block_end	slot	written text: the end of a block of guard lanes
+lane_body	third	the body of one member kernel of a fused group
+lane_bytes	slot	bytes one lane of the host split's rows takes
+lane_component	group	a component of the lane's own element through the group's hoisted pointer
+lane_count	slot	the trip count of one lane of the host chunk
+lane_elem	slot	the element a row of the host tile's lanes is declared with
+lane_expression	group	the lane at a place of a group
+lane_form_access	slot	whether the lanes of a tile may run side by side (raptor's analysis of that name)
+lane_get	slot	written text: a value read from a lane row
+lane_keep	slot	written text: a value kept in a lane row under the lane's guard
+lane_line	slot	the line of a device prologue that says whether the thread takes part
+lane_mask	slot	the xor mask of a warp shuffle (emulated.h)
+lane_offset	group	the offset of a lane from the group's first lane
+LANE_PAD	slot	the indent of the host tile's lane statements
+lane_pitch	group	the pitch between a lane's components in a plane
+lane_pointer	group	the pointer a group hoists for a plane read at the lane's own element
+lane_pointer_declarations	group	the declarations of those pointers
+lane_prologue	slot	the lines that open the host tile's lane loop
+lane_put	slot	written text: a value put into a lane row
+lane_puts	slot	the statements that fill the lane rows at a sample's head
+lane_row	group	a row of a vector or matrix plane at the lane of a group
+LANE_ROW_HELPER	slot	the text of the host's lane row helpers
+lane_settings	slot	the build's numbers for runs of lanes
+lane_shape	slot	how the host loop runs its lanes side by side
+lane_shuffle	slot	the wing's shuffle between the lanes of a warp
+lane_step	slot	the lines of one trip of every lane of a tile
+lane_text	slot	the module of the host's lane helper text
+lane_type	slot	the type of the value one lane row holds
+lane_walk	third	the walk of one member kernel of a fused group
+lane0	third	test name or local: a component lane of a vector accumulator or of a plane
+lane1	third	test name or local: a component lane of a vector accumulator or of a plane
+lane2	third	test name or local: a component lane of a vector accumulator or of a plane
+lane2Add	third	test name or local: a component lane of a vector accumulator or of a plane
+lane2Sub	third	test name or local: a component lane of a vector accumulator or of a plane
+laneBytes_	third	bytes of one component lane of the plane (AccumPlane.h)
+laneCount_	third	elements of one component lane of the plane, capacity times VD (AccumPlane.h)
+laneFallback	slot	a scalar fallback for the masked SIMD lanes (PacketMathCore.h)
+laneGet	slot	helper of the interchanged-loop repro: one lane of the tile of vector registers
+laneid	slot	the device register that holds the lane of a warp
+laneId_	slot	the hardware lane id of a warp (accum/run.h)
+laneKeep	slot	helper of the interchanged-loop repro: one lane of the tile of vector registers
+laneKOnly	slot	test name or helper: the lanes of a SIMD packet
+LaneMask	slot	the SIMD lane mask type of the CPU packet math (backend/cpu/simd/math)
+lanemask_lt	slot	the device register that holds the lanes below one of a warp
+laneOf	group	the LaneState of the calling thread (group/Shared.h)
+LaneOf	slot	written text: the element type of a lane row
+laneOn	slot	helper of the interchanged-loop repro: one lane of the tile of vector registers
+lanePut	slot	helper of the interchanged-loop repro: one lane of the tile of vector registers
+Lanes	slot	the SIMD lane traits of one packet type (Lanes<D>::U)
+LaneSettings	slot	the contract record named by the build's member lanes
+LaneShape	slot	the form in which the host loop runs its lanes
+LanesMatchTheHostF32	slot	test name or helper: the lane of a ray packet, one ray
+LanesMatchTheHostF64	slot	test name or helper: the lane of a ray packet, one ray
+LaneState	group	what the calling thread, a member of a group, knows of its launch (group/Shared.h)
+LaneT	third	typedef of LaneView in the plane (AccumPlane.h; public)
+LaneView	third	what plane[i] is, the view of one sample's component lanes (AccumPlane.h; public type, not in the NS2 list)
+laneView_	third	the component slice of a plane, lane d of VD (accum/AccumPlane.h)
+loop_keeps_lanes	slot	whether a loop leaves the lanes of a tile vectorised
+loop_lanes	group	the lanes of a group the loop of a phase runs
+LuLanesMatchTheHostF32	slot	device test name: the lanes of a warp, one matrix each
+LuLanesMatchTheHostF64	slot	device test name: the lanes of a warp, one matrix each
+MaskLoadOnlyReadsActiveLanesRestAreZero	slot	test name or helper: the lanes of a SIMD packet
+MaskStoreOnlyWritesActiveLanesRestUntouched	slot	test name or helper: the lanes of a SIMD packet
+MisalignedWarpCommitsPerLane	slot	test name or local: the lanes of a warp
+PacketIndexScalarExtractsPerLaneSampleIndex	slot	test name or helper: the lanes of a SIMD packet
+perLane	slot	test name or local: the lanes of a warp
+ReadsAtAnotherLane	group	test case: a read at another lane of a group
+rw_cpu_lane_form_access	slot	the raptor symbol that answers lane_form_access
+rw_lanes_slice_sinks	slot	the raptor symbol that finds the sinks of a warp slice
+rw_lanes_warp_uniform	slot	the raptor symbol that finds the nodes equal over a warp's lanes
+scoreLanes	third	test name or local: a component lane of a vector accumulator or of a plane
+SingularLaneReportsInfoAndZeroFills	slot	device test name: the lanes of a warp, one matrix each
+SizeBytesAccountsForLanes	third	test name: the lanes member of a DLPack data type
+spanned_lanes	group	the lanes of one group of an axes group
+sphereLane	slot	test name or helper: the lane of a ray packet, one ray
+step_lane	slot	the lane shape of one step of a split
+TEAM_LANE	slot	the block that is the lane of a team stage
+team_of_a_warp_binds_the_lane_place	slot	test name: the place of a lane in its warp
+the_index_set_is_the_member_samples_and_the_old_word_lanes_is_refused_by_name	third	test name: the retired member word refused by name
+tile_lane	slot	written text: the helper that reads a tile's lane
+TiledLane	slot	written text: one lane of a tiled plane
+TileLane	slot	the need for the tile lane helper
+TREE_LANES	group	the most lanes one in-leaf tree holds
+unitLane	slot	test name or helper: the lane of a ray packet, one ray
+Vec3AxpyWithFmaSensitiveDataStillExactAcrossAllLanes	slot	test name or helper: the lanes of a SIMD packet
+virtual_lanes	slot	the virtual lanes all the groups of a block fold
+warp_lane	slot	the lane's place in its warp, bound by the team prologue
+WARP_LANE	slot	the written name that holds that place
+Width4LanesBitIdenticalToWidth1	slot	test name or helper: the lanes of a SIMD packet
+Width8LanesBitIdenticalToWidth1	slot	test name or helper: the lanes of a SIMD packet
+worstLane	third	test name or local: a component lane of a vector accumulator or of a plane

@@ -122,7 +122,7 @@
  * (`err/DeviceFlag.h`: the missing device-visible half of the
  * host-throw error contract `err/Error.h` states but cannot itself
  * express from device code) — plus `aether::accum::run` (`accum/run.h`:
- * a keyed sum with one atomic per run of lanes that share a slot).
+ * a keyed sum with one atomic per run of samples that share a slot).
  *
  * `view/TableView.h` (`TableView<T,Extents>`/`makeTableView` — a thin
  * alias over `View<const T,Extents,layout_right>`/`make_view`) and
@@ -162,7 +162,7 @@
  * `dtype/Fetch.h` also joins `aether/device.h` (see that header's own
  * docstring).
  *
- * `aether::linalg` (`linalg/linalg.h` — per-lane LU, Cholesky and Jacobi
+ * `aether::linalg` (`linalg/linalg.h` — per-sample LU, Cholesky and Jacobi
  * `eigh` on small static matrices, host and device).
  *
  * `View::component<I>` (`view/View.h` — a writable rank-1 strided view
@@ -179,6 +179,7 @@
 
 #include "aether/accum/AccumPlane.h"
 #include "aether/accum/AppendCounter.h"
+#include "aether/accum/ElementAtomic.h"
 #include "aether/accum/atomic.h"
 #include "aether/accum/run.h"
 #include "aether/array/Array.h"
@@ -204,6 +205,7 @@
 #include "aether/expr/nodes/Quaternion.h"
 #include "aether/expr/nodes/Structural.h"
 #include "aether/geometry/geometry.h"
+#include "aether/integer/integer.h"
 #include "aether/interop/Buffer.h"
 #include "aether/interop/DLPack.h"
 #include "aether/linalg/linalg.h"
@@ -216,6 +218,7 @@
 #include "aether/typedefs.h"
 #include "aether/version.h"
 #include "aether/view/Copy.h"
+#include "aether/view/Edge.h"
 #include "aether/view/MakeReshape.h"
 #include "aether/view/MakeRuntimeView.h"
 #include "aether/view/MakeTableView.h"
@@ -240,10 +243,14 @@ using Mat = Item<T, R, C>;
 
 /** @brief Same type as `eagle::Vec3R` (`eagle/typedefs.h`) under a different name. */
 using Vec3d = Vec<double, 3>;
+/// Four-component vector of `double`.
 using Vec4d = Vec<double, 4>;
+/// Six-component vector of `double`.
 using Vec6d = Vec<double, 6>;
 
+/// 3 x 3 matrix of `double`.
 using Mat33d = Mat<double, 3, 3>;
+/// 3 x 6 matrix of `double`.
 using Mat36d = Mat<double, 3, 6>;
 
 /** @brief Batched scalar view — every `*View` alias appends the dynamic SAMPLE mode. */
@@ -256,7 +263,9 @@ using VecView = View<T, extents<N, dyn>>;
 template<class T, std::size_t R, std::size_t C>
 using MatView = View<T, extents<R, C, dyn>>;
 
+/// Batched view of 3-component `double` vectors.
 using Vec3dView = VecView<double, 3>;
+/// Batched view of 3 x 3 `double` matrices.
 using Mat33dView = MatView<double, 3, 3>;
 
 } // namespace aether

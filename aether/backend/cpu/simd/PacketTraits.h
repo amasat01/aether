@@ -66,7 +66,9 @@ inline constexpr std::size_t PreferredWidth
 /** @brief Compile-time SIMD traits bundle for `DataT`. */
 template<class DataT>
 struct PacketTraits {
+    /** @brief Lane count of a packet of `DataT`: the widest the detected instruction set offers for it. */
     static constexpr std::size_t Width = PreferredWidth<DataT>;
+    /** @brief The instruction set level detected at compile time. */
     static constexpr ISA Level = DetectedISA;
     /** @brief `true` when a real (non-scalar-fallback) SIMD width is active. */
     static constexpr bool HasSIMD = (Width > 1);

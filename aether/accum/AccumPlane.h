@@ -56,15 +56,23 @@ struct Serialized { };
 template<class Policy>
 struct PolicyTraits;
 
+/// Traits of the `CompensatedAtomic` policy: safe under concurrent adds, with a
+/// companion lane that holds the rounding residual.
 template<>
 struct PolicyTraits<CompensatedAtomic> {
+    /// @brief True: adds from concurrent threads to one sample are safe.
     static constexpr bool concurrentSafe   = true;
+    /// @brief True: the plane keeps a second lane holding the rounding residual of each sum.
     static constexpr bool hasCompanionLane = true;
 };
 
+/// Traits of the `Serialized` policy: not safe under concurrent adds, with no
+/// companion lane.
 template<>
 struct PolicyTraits<Serialized> {
+    /// @brief False: adds from concurrent threads to one sample are not safe; the caller serializes them.
     static constexpr bool concurrentSafe   = false;
+    /// @brief False: the plane keeps no companion residual lane.
     static constexpr bool hasCompanionLane = false;
 };
 
@@ -77,11 +85,14 @@ struct PolicyTraits<Serialized> {
 template<class Real>
 struct DefaultPolicy;
 
+/// The policy of a `double` plane: `CompensatedAtomic`.
 template<>
 struct DefaultPolicy<double> {
+    /// @brief The policy chosen for a plane of `double`.
     using T = CompensatedAtomic;
 };
 
+/// The default policy of the scalar type `Real`.
 template<class Real>
 using DefaultPolicyT = typename DefaultPolicy<Real>::T;
 
@@ -181,8 +192,10 @@ class PlaneView;
 template<class Real, std::size_t VD, class Policy>
 class LaneView {
 public:
+    /// @brief The plane view this lane handle refers to.
     using PlaneViewT = PlaneView<Real, VD, Policy>;
 
+    /// @brief Makes the handle for sample `i` of `plane`; it keeps a reference to `plane` and a copy of `i`, and copies no lane data.
     AETHER_DEVICEHOST() AETHER_FORCEINLINE() LaneView(PlaneViewT& plane, const SampleIndex& i)
         : plane_{ plane }
         , i_{ i }
@@ -236,13 +249,21 @@ private:
 template<class Real, std::size_t VD, class Policy = DefaultPolicyT<Real>>
 class PlaneView {
 public:
+    /// @brief Operations of the policy on one stored element.
     using OpsT      = detail::PolicyOps<Real, Policy>;
+    /// @brief Element type stored in each lane of the plane.
     using StoreT     = typename OpsT::StoreT;
+    /// @brief Static properties (concurrent safety, companion lane) of the policy.
     using TraitsT    = PolicyTraits<Policy>;
+    /// @brief Owning array type that holds the VD lanes of the values, and separately of the companion.
     using ArrayT     = Array<StoreT, VD>;
+    /// @brief Non-owning view type over one lane array.
     using StoreViewT = typename ArrayT::ViewT;
+    /// @brief Per-sample handle returned by `operator[]`.
     using LaneT      = LaneView<Real, VD, Policy>;
+    /// @brief Item type of one sample, `VD` components of `Real`.
     using ItemT      = Item<Real, VD>;
+    /// @brief The accumulation policy of this plane.
     using PolicyT    = Policy;
 
     /** @brief Lanes per sample. */
@@ -252,8 +273,10 @@ public:
     /** @brief Whether a companion residual lane exists. */
     static constexpr bool hasCompanionLane = TraitsT::hasCompanionLane;
 
+    /// @brief Makes a view over default-constructed lane views; it covers no samples until assigned from another view.
     PlaneView() = default;
 
+    /// @brief Makes a view over the value lane `value` and the residual lane `comp`; it keeps copies of the two views, the lane data is not copied.
     AETHER_DEVICEHOST() AETHER_FORCEINLINE() PlaneView(const StoreViewT& value, const StoreViewT& comp)
         : value_{ value }
         , comp_{ comp }
@@ -373,15 +396,24 @@ private:
 template<class Real, std::size_t VD = 3, class Policy = DefaultPolicyT<Real>>
 class Plane {
 public:
+    /// @brief Operations of the policy on one stored element.
     using OpsT    = detail::PolicyOps<Real, Policy>;
+    /// @brief Element type stored in each lane of the plane.
     using StoreT  = typename OpsT::StoreT;
+    /// @brief Static properties (concurrent safety, companion lane) of the policy.
     using TraitsT = PolicyTraits<Policy>;
+    /// @brief Owning array type that holds the VD lanes of the values, and separately of the companion.
     using ArrayT  = Array<StoreT, VD>;
+    /// @brief Non-owning view of this plane, the form a kernel takes.
     using ViewT   = PlaneView<Real, VD, Policy>;
+    /// @brief The accumulation policy of this plane.
     using PolicyT = Policy;
 
+    /// @brief Components per sample.
     static constexpr std::size_t VecDims   = VD;
+    /// @brief Whether adds from concurrent threads to one sample are safe under the policy.
     static constexpr bool concurrentSafe   = TraitsT::concurrentSafe;
+    /// @brief Whether the plane keeps a companion lane for the rounding residual.
     static constexpr bool hasCompanionLane = TraitsT::hasCompanionLane;
 
     /// @brief Allocate a plane for `n` samples. Storage is UNINITIALIZED
@@ -476,9 +508,11 @@ public:
 
     /// @brief The underlying value-lane `Array` (allocation, upload/download).
     [[nodiscard]] ArrayT& valueArray() { return value_; }
+    /// @brief Const overload: the value-lane `Array`.
     [[nodiscard]] const ArrayT& valueArray() const { return value_; }
     /// @brief The underlying companion-lane `Array`; 0 samples unless `hasCompanionLane`.
     [[nodiscard]] ArrayT& compArray() { return comp_; }
+    /// @brief Const overload: the companion-lane `Array`.
     [[nodiscard]] const ArrayT& compArray() const { return comp_; }
 
 private:

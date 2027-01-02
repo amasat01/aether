@@ -7,10 +7,13 @@
 # per-harness, not per-package: this file carries no FATAL_ERROR build-flag
 # gate.
 
+# The exported target links OpenMP::OpenMP_CXX, so the consumer must have found OpenMP.
+include(CMakeFindDependencyMacro)
+find_dependency(OpenMP)
+
 # A CUDA-mode install hands the CUDA headers to C++ consumers through
 # CUDA::toolkit, so that target must exist before the exported one is read.
 if (NOT @AETHER_CPP_MODE@)
-  include(CMakeFindDependencyMacro)
   find_dependency(CUDAToolkit)
 endif()
 

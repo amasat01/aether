@@ -64,19 +64,29 @@ AETHER_DEVICEHOST() AETHER_FORCEINLINE() constexpr decltype(auto) at(X&& x, Ks..
     }
 }
 
-/** @brief `acc = T(x0); acc = R(T(x_k), acc)`, k ascending: `GenericReduce`'s order. */
+/** @brief Component `k` (row-major flat position) of one sample of `a`, whatever its rank. */
+template<class A, std::size_t... Axes>
+AETHER_DEVICEHOST() AETHER_FORCEINLINE() constexpr decltype(auto) atFlat(
+    const A& a, std::size_t k, std::index_sequence<Axes...>)
+{
+    using X = ext_t<A>;
+    return at(a, ((k / aether::detail::staticNumel<X, Axes + 1>()) % X::static_extent(Axes))...);
+}
+
+/** @brief `acc = T(x0); acc = R(T(x_k), acc)`, k ascending over every component: `GenericReduce`'s order. */
 template<class R, class T, class Out, class A>
 AETHER_DEVICEHOST() constexpr Out reduce(const A& a)
 {
-    static_assert(ext_t<A>::Rank == 1, "rt: only rank-1 operands are supported");
-    constexpr std::size_t N = ext_t<A>::static_extent(0);
-    Out acc = T{}(toWorkingValue(at(a, std::size_t{ 0 })));
+    static_assert(ext_t<A>::Rank >= 1, "rt: a rank-0 operand has no components");
+    constexpr std::size_t N = aether::detail::staticNumel<ext_t<A>>();
+    constexpr auto axes = std::make_index_sequence<ext_t<A>::Rank>{};
+    Out acc = T{}(toWorkingValue(atFlat(a, std::size_t{ 0 }, axes)));
     if constexpr (N > 1) {
-        acc = R{}(T{}(toWorkingValue(at(a, std::size_t{ 1 }))), acc);
+        acc = R{}(T{}(toWorkingValue(atFlat(a, std::size_t{ 1 }, axes))), acc);
     }
     AETHER_NO_UNROLL()
     for (std::size_t k = 2; k < N; ++k) {
-        acc = R{}(T{}(toWorkingValue(at(a, k))), acc);
+        acc = R{}(T{}(toWorkingValue(atFlat(a, k, axes))), acc);
     }
     return acc;
 }
@@ -87,6 +97,108 @@ AETHER_DEVICEHOST() constexpr working_type_t<elem_t<A>> squaredNormW(const A& a)
     using W = working_type_t<elem_t<A>>;
     return reduce<aether::detail::SumOp<W>, aether::detail::SquareOp<W>, W>(a);
 }
+
+/** @brief What `at` gives for one element of `X` read by a cursor of `Mode` (a vector's element, or a matrix's). */
+template<class X, int Mode>
+struct SlotOf {
+    using type = decltype(at(std::declval<X&>(), std::size_t{ }));
+};
+template<class X>
+struct SlotOf<X, 1> {
+    using type = decltype(at(std::declval<X&>(), std::size_t{ }, std::size_t{ }));
+};
+template<class X>
+struct SlotOf<X, 2> : SlotOf<X, 1> { };
+
+/**
+ * @brief The slots of an operand walked from one to the next: the position of each is found once, then a step adds the
+ *        distance between neighbours that the operand's own addresses show, instead of forming the address of each element
+ *        from its row, column and sample stride. An operand whose elements are not slots (a read-only view that loads
+ *        through the data cache) is indexed element by element as before. Mode 0 is a vector, 1 the elements of a row of a
+ *        matrix, 2 those of a column. `Steps` false indexes every operand.
+ */
+template<class X, int Mode, bool Steps = true>
+class Cursor {
+    using Slot                    = typename SlotOf<X, Mode>::type;
+    static constexpr bool direct_ = Steps && std::is_lvalue_reference_v<Slot>;
+
+public:
+    /** @brief The distances between neighbouring slots of `x`: along its first axis and along its second. */
+    class Pitch {
+    public:
+        AETHER_DEVICEHOST() constexpr explicit Pitch(X& x)
+        {
+            if constexpr (direct_) {
+                if constexpr (Mode == 0) {
+                    constexpr std::size_t N = ext_t<X>::static_extent(0);
+                    along_                  = N > 1 ? &at(x, std::size_t{ 1 }) - &at(x, std::size_t{ 0 }) : 0;
+                } else {
+                    constexpr std::size_t R = ext_t<X>::static_extent(0);
+                    constexpr std::size_t C = ext_t<X>::static_extent(1);
+                    down_                   = R > 1 ? &at(x, std::size_t{ 1 }, std::size_t{ 0 }) - &at(x, std::size_t{ 0 }, std::size_t{ 0 }) : 0;
+                    along_                  = C > 1 ? &at(x, std::size_t{ 0 }, std::size_t{ 1 }) - &at(x, std::size_t{ 0 }, std::size_t{ 0 }) : 0;
+                }
+            }
+        }
+
+    private:
+        friend class Cursor;
+        std::ptrdiff_t down_  = 0;
+        std::ptrdiff_t along_ = 0;
+    };
+
+    /** @brief The cursor at the first slot of the vector `x`, or of row `fixed` (Mode 1) or column `fixed` (Mode 2) of `x`. */
+    AETHER_DEVICEHOST() constexpr Cursor(X& x, const Pitch& pitch, std::size_t fixed = 0)
+    {
+        if constexpr (direct_) {
+            if constexpr (Mode == 0) {
+                p_ = &at(x, std::size_t{ 0 });
+                s_ = pitch.along_;
+            } else if constexpr (Mode == 1) {
+                p_ = &at(x, std::size_t{ 0 }, std::size_t{ 0 }) + static_cast<std::ptrdiff_t>(fixed) * pitch.down_;
+                s_ = pitch.along_;
+            } else {
+                p_ = &at(x, std::size_t{ 0 }, std::size_t{ 0 }) + static_cast<std::ptrdiff_t>(fixed) * pitch.along_;
+                s_ = pitch.down_;
+            }
+        } else {
+            x_     = &x;
+            fixed_ = fixed;
+        }
+    }
+
+    /** @brief The slot under the cursor. */
+    AETHER_DEVICEHOST() AETHER_FORCEINLINE() constexpr Slot get() const
+    {
+        if constexpr (direct_) {
+            return *p_;
+        } else if constexpr (Mode == 0) {
+            return at(*x_, k_);
+        } else if constexpr (Mode == 1) {
+            return at(*x_, fixed_, k_);
+        } else {
+            return at(*x_, k_, fixed_);
+        }
+    }
+
+    /** @brief The cursor at the next slot. */
+    AETHER_DEVICEHOST() AETHER_FORCEINLINE() constexpr void next()
+    {
+        if constexpr (direct_) {
+            p_ += s_;
+        } else {
+            ++k_;
+        }
+    }
+
+private:
+    using Ptr = std::remove_reference_t<Slot>*;
+    Ptr p_ = nullptr;
+    std::ptrdiff_t s_ = 0;
+    X* x_ = nullptr;
+    std::size_t fixed_ = 0;
+    std::size_t k_ = 0;
+};
 
 /**
  * @brief `out (=|+=|-=) m * v`, rows ascending, `acc = m(r,0)*v(0); acc = m(r,k)*v(k) + acc`.
@@ -104,22 +216,49 @@ AETHER_DEVICEHOST() constexpr void matVec(Out&& out, const M& m, const V& v)
     using W                    = working_type_t<elem_t<M>>;
     constexpr std::size_t Rows = ext_t<M>::static_extent(0);
     constexpr std::size_t K    = ext_t<M>::static_extent(1);
+    using MatrixCursor = Cursor<const std::remove_reference_t<M>, 1>;
+    using VectorCursor = Cursor<const std::remove_reference_t<V>, 0>;
+    const typename MatrixCursor::Pitch mPitch(m);
+    const typename VectorCursor::Pitch vPitch(v);
     AETHER_NO_UNROLL()
     for (std::size_t r = 0; r < Rows; ++r) {
-        W acc = toWorkingValue(at(m, r, std::size_t{ 0 })) * toWorkingValue(at(v, std::size_t{ 0 }));
-        if constexpr (K > 1 && Registers) {
-            acc = toWorkingValue(at(m, r, std::size_t{ 1 })) * toWorkingValue(at(v, std::size_t{ 1 })) + acc;
-        } else if constexpr (K > 1) {
-            acc = toWorkingValue(at(m, r, std::size_t{ 1 })) * toWorkingValue(at(v, std::size_t{ 1 }))
-                + toWorkingValue(at(m, r, std::size_t{ 0 })) * toWorkingValue(at(v, std::size_t{ 0 }));
+        MatrixCursor mc(m, mPitch, r);
+        VectorCursor vc(v, vPitch);
+        const W m0 = toWorkingValue(mc.get());
+        const W v0 = toWorkingValue(vc.get());
+        W acc      = m0 * v0;
+        if constexpr (K > 1) {
+            mc.next();
+            vc.next();
+            const W m1 = toWorkingValue(mc.get());
+            const W v1 = toWorkingValue(vc.get());
+            if constexpr (Registers) {
+                acc = m1 * v1 + acc;
+            } else {
+                // the first pair is read again: over a named pair a device compiler shares its product with `acc` above and
+                // contracts the other product of this sum than the static form does
+                acc = m1 * v1 + toWorkingValue(at(m, r, std::size_t{ 0 })) * toWorkingValue(at(v, std::size_t{ 0 }));
+            }
         }
-        AETHER_NO_UNROLL()
+        // the k loop is left to the compiler: a device keeps fewer registers with it unrolled than with the row loop's copies
         for (std::size_t k = 2; k < K; ++k) {
-            acc = toWorkingValue(at(m, r, k)) * toWorkingValue(at(v, k)) + acc;
+            mc.next();
+            vc.next();
+            acc = toWorkingValue(mc.get()) * toWorkingValue(vc.get()) + acc;
         }
         aether::detail::storeWorking<Op>(at(out, r), acc);
     }
 }
+
+/**
+ * @brief Whether `matMat` steps pointers: in code compiled for a device only. A host compiler computes several columns at once
+ *        when it sees them side by side, which a distance known at run time hides from it.
+ */
+#if defined(AETHER_DEVICE_COMPILE)
+inline constexpr bool matmat_steps_v = true;
+#else
+inline constexpr bool matmat_steps_v = false;
+#endif
 
 /** @brief `out (=|+=|-=) l * r`, (row, col) row-major, `acc = l(i,0)*r(0,j); acc = l(i,k)*r(k,j) + acc`. */
 template<AssignOp Op, class Out, class L, class R>
@@ -134,24 +273,46 @@ AETHER_DEVICEHOST() constexpr void matMat(Out&& out, const L& l, const R& r)
     constexpr std::size_t Rows = ext_t<L>::static_extent(0);
     constexpr std::size_t K    = ext_t<L>::static_extent(1);
     constexpr std::size_t Cols = ext_t<R>::static_extent(1);
+    using LeftCursor  = Cursor<const std::remove_reference_t<L>, 1, matmat_steps_v>;
+    using RightCursor = Cursor<const std::remove_reference_t<R>, 2, matmat_steps_v>;
+    using OutCursor   = Cursor<std::remove_reference_t<Out>, 1, matmat_steps_v>;
+    const typename LeftCursor::Pitch lPitch(l);
+    const typename RightCursor::Pitch rPitch(r);
+    const typename OutCursor::Pitch oPitch(out);
     AETHER_NO_UNROLL()
     for (std::size_t i = 0; i < Rows; ++i) {
+        OutCursor oc(out, oPitch, i);
+        // the inner marker keeps the product's accumulators from multiplying with an unrolled j loop; measured on a device, removing it
+        // is mixed (some products gain, some lose), so it stays
         AETHER_NO_UNROLL()
         for (std::size_t j = 0; j < Cols; ++j) {
-            W acc = toWorkingValue(at(l, i, std::size_t{ 0 })) * toWorkingValue(at(r, std::size_t{ 0 }, j));
-            if constexpr (K > 1 && Op == AssignOp::Set) {
-                // The static `=` folds register caches of l and r (Product.h's fused path).
-                acc = toWorkingValue(at(l, i, std::size_t{ 1 })) * toWorkingValue(at(r, std::size_t{ 1 }, j)) + acc;
-            } else if constexpr (K > 1) {
-                // The static `+=`/`-=` folds the views themselves (`MatMatDot`, one expression).
-                acc = toWorkingValue(at(l, i, std::size_t{ 1 })) * toWorkingValue(at(r, std::size_t{ 1 }, j))
-                    + toWorkingValue(at(l, i, std::size_t{ 0 })) * toWorkingValue(at(r, std::size_t{ 0 }, j));
+            LeftCursor lc(l, lPitch, i);
+            RightCursor rc(r, rPitch, j);
+            const W l0 = toWorkingValue(lc.get());
+            const W r0 = toWorkingValue(rc.get());
+            W acc      = l0 * r0;
+            if constexpr (K > 1) {
+                lc.next();
+                rc.next();
+                const W l1 = toWorkingValue(lc.get());
+                const W r1 = toWorkingValue(rc.get());
+                if constexpr (Op == AssignOp::Set) {
+                    // The static `=` folds register caches of l and r (Product.h's fused path).
+                    acc = l1 * r1 + acc;
+                } else {
+                    // The static `+=`/`-=` folds the views themselves (`MatMatDot`, one expression); the first pair is read
+                    // again, as in `matVec`.
+                    acc = l1 * r1 + toWorkingValue(at(l, i, std::size_t{ 0 })) * toWorkingValue(at(r, std::size_t{ 0 }, j));
+                }
             }
             AETHER_NO_UNROLL()
             for (std::size_t k = 2; k < K; ++k) {
-                acc = toWorkingValue(at(l, i, k)) * toWorkingValue(at(r, k, j)) + acc;
+                lc.next();
+                rc.next();
+                acc = toWorkingValue(lc.get()) * toWorkingValue(rc.get()) + acc;
             }
-            aether::detail::storeWorking<Op>(at(out, i, j), acc);
+            aether::detail::storeWorking<Op>(oc.get(), acc);
+            oc.next();
         }
     }
 }
@@ -165,15 +326,19 @@ AETHER_DEVICEHOST() constexpr void matMat(Out&& out, const L& l, const R& r)
 template<class X>
 class Transposed {
 public:
+    /** @brief Element type of the transposed operand. */
     using element_type    = typename std::remove_cvref_t<X>::element_type;
+    /** @brief Element extents of the transpose: the two extents of the operand swapped. */
     using element_extents = extents<detail::ext_t<X>::static_extent(1), detail::ext_t<X>::static_extent(0)>;
 
+    /** @brief Wraps `x`, which must be of rank 2 or it does not compile; `x` is referenced, not copied. */
     AETHER_DEVICEHOST() constexpr explicit Transposed(const X& x)
         : x_(x)
     {
         static_assert(detail::ext_t<X>::Rank == 2, "rt::transposed: only rank-2 operands are supported");
     }
 
+    /** @brief The element at row `r` and column `c`: the operand's element at row `c` and column `r`. */
     AETHER_DEVICEHOST() constexpr decltype(auto) at(std::size_t r, std::size_t c) const
     {
         return detail::at(x_, c, r);
@@ -213,7 +378,6 @@ AETHER_DEVICEHOST() constexpr void store(Out&& out, const X& x)
         constexpr std::size_t C = detail::ext_t<X>::static_extent(1);
         AETHER_NO_UNROLL()
         for (std::size_t i = 0; i < R; ++i) {
-            AETHER_NO_UNROLL()
             for (std::size_t j = 0; j < C; ++j) {
                 at(out, i, j) = at(x, i, j);
             }

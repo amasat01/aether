@@ -32,9 +32,12 @@ namespace aether {
 namespace simd {
 namespace pm {
 
-inline constexpr double kPiHi = 3.141592653589793, kPiLo = 1.2246467991473532e-16;
-inline constexpr double kPio2Hi = 1.5707963267948966, kPio2Lo = 6.123233995736766e-17;
-inline constexpr double kPio4Hi = 0.7853981633974483, kPio4Lo = 3.061616997868383e-17;
+/// @brief High part of pi as doubles; their sum carries more precision than one double.
+inline constexpr double kPiHi = 3.141592653589793, kPiLo = 1.2246467991473532e-16; ///< Low part of pi as doubles; their sum carries more precision than one double.
+/// @brief High part of pi/2 as doubles; their sum carries more precision than one double.
+inline constexpr double kPio2Hi = 1.5707963267948966, kPio2Lo = 6.123233995736766e-17; ///< Low part of pi/2 as doubles; their sum carries more precision than one double.
+/// @brief High part of pi/4 as doubles; their sum carries more precision than one double.
+inline constexpr double kPio4Hi = 0.7853981633974483, kPio4Lo = 3.061616997868383e-17; ///< Low part of pi/4 as doubles; their sum carries more precision than one double.
 
 /// atan(u) = u + u z A(z), z = u^2 <= tan(pi/8)^2.
 inline constexpr double kAtanA[] = {
@@ -78,6 +81,8 @@ AETHER_PM_INLINE void atanDD(D th, D tl, D& ah, D& al)
     fastTwoSum(s, se + ((p + baseLo) + (ul - ul * z)), ah, al);
 }
 
+/// Arctangent of `x` per lane, in radians, in [-pi/2, pi/2]; NaN lanes stay
+/// NaN.
 template<class D>
 AETHER_PM_INLINE D vatan(D x)
 {
@@ -86,6 +91,8 @@ AETHER_PM_INLINE D vatan(D x)
     return select(isnan(x), x, copysign(ah + al, x));
 }
 
+/// Arctangent of `y / x` per lane using the signs of both to pick the quadrant,
+/// in radians, like `std::atan2`.
 template<class D>
 AETHER_PM_INLINE D vatan2(D y, D x)
 {
@@ -126,6 +133,7 @@ AETHER_PM_INLINE void asinOfSqrt(D z, D& ah, D& al)
     fastTwoSum(sh, sl + p, ah, al);
 }
 
+/// Arcsine of `x` per lane, in radians.
 template<class D>
 AETHER_PM_INLINE D vasin(D x)
 {
@@ -142,6 +150,7 @@ AETHER_PM_INLINE D vasin(D x)
     return select(isnan(x), x, copysign(r, x));
 }
 
+/// Arccosine of `x` per lane, in radians.
 template<class D>
 AETHER_PM_INLINE D vacos(D x)
 {

@@ -124,16 +124,19 @@ struct Ff1 {
         return Ff1{ a.v / b.v };
     }
 
+    /// @brief `a = a + b`; returns `a`.
     friend AETHER_DEVICEHOST() AETHER_FORCEINLINE() Ff1& operator+=(Ff1& a, Ff1 b)
     {
         a = a + b;
         return a;
     }
+    /// @brief `a = a - b`; returns `a`.
     friend AETHER_DEVICEHOST() AETHER_FORCEINLINE() Ff1& operator-=(Ff1& a, Ff1 b)
     {
         a = a - b;
         return a;
     }
+    /// @brief `a = a * b`; returns `a`.
     friend AETHER_DEVICEHOST() AETHER_FORCEINLINE() Ff1& operator*=(Ff1& a, Ff1 b)
     {
         a = a * b;
@@ -141,27 +144,35 @@ struct Ff1 {
     }
 
     // ── Cross-rung operator wall: no cross-rung operators, ever ─────────────
+    /// @brief Deleted: an `Ff1` plus an operand of the family `Ff1WallFamily` names does not compile.
     template<typename O>
         requires Ff1WallFamily<O>
     friend Ff1 operator+(Ff1, const O&) = delete;
+    /// @brief Deleted: an operand of the family `Ff1WallFamily` names plus an `Ff1` does not compile.
     template<typename O>
         requires Ff1WallFamily<O>
     friend Ff1 operator+(const O&, Ff1) = delete;
+    /// @brief Deleted: an `Ff1` minus an operand of the family `Ff1WallFamily` names does not compile.
     template<typename O>
         requires Ff1WallFamily<O>
     friend Ff1 operator-(Ff1, const O&) = delete;
+    /// @brief Deleted: an operand of the family `Ff1WallFamily` names minus an `Ff1` does not compile.
     template<typename O>
         requires Ff1WallFamily<O>
     friend Ff1 operator-(const O&, Ff1) = delete;
+    /// @brief Deleted: an `Ff1` times an operand of the family `Ff1WallFamily` names does not compile.
     template<typename O>
         requires Ff1WallFamily<O>
     friend Ff1 operator*(Ff1, const O&) = delete;
+    /// @brief Deleted: an operand of the family `Ff1WallFamily` names times an `Ff1` does not compile.
     template<typename O>
         requires Ff1WallFamily<O>
     friend Ff1 operator*(const O&, Ff1) = delete;
+    /// @brief Deleted: an `Ff1` divided by an operand of the family `Ff1WallFamily` names does not compile.
     template<typename O>
         requires Ff1WallFamily<O>
     friend Ff1 operator/(Ff1, const O&) = delete;
+    /// @brief Deleted: an operand of the family `Ff1WallFamily` names divided by an `Ff1` does not compile.
     template<typename O>
         requires Ff1WallFamily<O>
     friend Ff1 operator/(const O&, Ff1) = delete;
@@ -190,6 +201,7 @@ template<typename T>
 concept IsFf1 = std::same_as<std::remove_cvref_t<T>, Ff1>;
 } // namespace ff1_wall_detail
 
+/// @brief Deleted: a fused multiply-add whose arguments mix `Ff1` with the family `Ff1WallFamily` names does not compile.
 template<typename A, typename B, typename C>
     requires(
         (ff1_wall_detail::IsFf1<A> || Ff1WallFamily<A>)
@@ -251,8 +263,10 @@ static_assert(WorkingCarrier<Ff1>, "Ff1 must conform to the WorkingCarrier conce
 
 /// @brief Ff1 running-sum accumulator lane (1-slot state).
 struct Ff1Accum {
+    /// @brief The running sum; starts at zero.
     Ff1 s{ 0.0f };
 
+    /// @brief Makes an empty accumulator with sum zero.
     Ff1Accum() = default;
 
     /// @brief Add an Ff1 term.
@@ -278,9 +292,12 @@ struct Ff1Accum {
 /// @brief N independent Ff1Accum lanes (drop-in sibling of Ff2AccumVec<N>).
 template<int N>
 struct Ff1AccumVec {
+    /// @brief The `N` independent accumulator lanes.
     Ff1Accum lanes[N];
 
+    /// @brief Accumulator of lane `i`, for writing; `i` must be in `[0, N)`.
     [[nodiscard]] AETHER_DEVICEHOST() AETHER_FORCEINLINE() Ff1Accum& lane(int i) { return lanes[i]; }
+    /// @brief Accumulator of lane `i`, for reading; `i` must be in `[0, N)`.
     [[nodiscard]] AETHER_DEVICEHOST() AETHER_FORCEINLINE() const Ff1Accum& lane(int i) const
     {
         return lanes[i];
@@ -301,7 +318,7 @@ private:
     }
 
 public:
-    /// @brief Add a vector expression term across all N lanes, in lane order.
+    /// @brief Add a vector expression term across all N lanes, lane by lane.
     template<class E>
     AETHER_DEVICEHOST() AETHER_FORCEINLINE() void addTerm(const Expression<E, Ff1>& term)
     {
@@ -313,7 +330,7 @@ public:
             static_cast<const E&>(term), std::make_index_sequence<static_cast<std::size_t>(N)>{});
     }
 
-    /// @brief Subtract a vector expression term across all N lanes, in lane order.
+    /// @brief Subtract a vector expression term across all N lanes, lane by lane.
     template<class E>
     AETHER_DEVICEHOST() AETHER_FORCEINLINE() void subTerm(const Expression<E, Ff1>& term)
     {

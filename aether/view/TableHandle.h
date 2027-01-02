@@ -89,6 +89,7 @@ class TableHandle;
 template<class T>
 class TableHandle<T, Plain> {
 public:
+    /** @brief Scalar element type of the table. */
     using element_type = T;
     /** @brief The wrapped read-only batched-scalar view type. */
     using view_type = View<T, extents<dyn>, layout_right, false, true>;
@@ -96,6 +97,7 @@ public:
     // No AETHER_DEVICEHOST() here — see aether::View's default ctor note
     // (a `= default` special member is automatically host+device eligible
     // under nvcc; an explicit annotation on it warns #20012-D as redundant).
+    /** @brief Makes a handle over a default-constructed view. */
     constexpr TableHandle() = default;
 
     /**
@@ -143,6 +145,7 @@ private:
 template<class T>
 class TableHandle<T, Texture> {
 public:
+    /** @brief Scalar element type of the table. */
     using element_type = T;
 
     /** @brief Default-constructed: unbound (`valid() == false`), `data()`

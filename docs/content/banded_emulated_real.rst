@@ -18,9 +18,8 @@ steep fraction of the FP32 rate. ``aether::banded::Band`` delivers
 double-class accuracy out of FP32 arithmetic and a handful of integer
 operations, so a kernel that needs it can have it on hardware that cannot
 spell ``double`` quickly. That is a portability statement, not a
-performance one — this page makes no speed claim (a texture-related
-benchmark exists elsewhere in this tree, but nothing certifies a number
-for the banded path yet, so none is quoted here).
+performance one — this page makes no speed claim (nothing certifies a
+number for the banded path yet, so none is quoted here).
 
 Three types, three jobs
 ----------------------------
@@ -62,60 +61,52 @@ assignment terminal — never once per node in the middle of a chain.
 Certified operations
 --------------------------
 
-Landed today, all reachable as members of ``aether::banded::BandedReal``'s
-namespace-scope operator set or ``aether::banded::detail::``'s free
-functions: ``add``, ``sub``, ``mul``, ``div`` and unary negate (the
-certified arithmetic core); the four exact sign/order operations
-``abs``, ``copysign``, ``fmax``, ``fmin``; the transcendentals ``exp``,
-``log`` and ``pow`` (``pow`` built as ``exp(y * log x)``); and the root
-family ``sqrt``, ``rsqrt``, ``rsqrtCube``, ``cbrt`` and ``hypot``. Every
-one of these is what ``aether::math``'s facade routes a banded operand
-through, so — inside the domain each op is certified over — the SAME
-call spelling used for a native ``float``/``double`` (``aether::math::
-abs``, ``aether::math::pow``, ...) works over ``Band``/``BandedReal``
-operands too.
+The arithmetic core is the operator set of ``BandedReal`` and ``Band``:
+``+``, ``-``, ``*``, ``/`` and unary negate. Every function below is called
+through ``aether::math``, with the same spelling used for a native
+``float``/``double``, and takes a ``Band`` or a ``BandedReal`` operand:
 
-What is still queued
---------------------------
+- sign and order, exact: ``abs``, ``copysign``, ``fmax``, ``fmin``, ``min``,
+  ``fdim``;
+- rounding: ``floor``, ``ceil``, ``trunc``, ``round``, ``fmod``;
+- exponential and logarithm: ``exp``, ``exp2``, ``expm1``, ``log``, ``log2``,
+  ``log10``, ``log1p``, ``pow`` (built as ``exp(y * log x)``);
+- roots: ``sqrt``, ``rsqrt``, ``rsqrtCube``, ``cbrt``, ``hypot``;
+- trigonometric: ``sin``, ``cos``, ``tan``, ``asin``, ``acos``, ``atan``,
+  ``atan2``, and ``sincos``;
+- hyperbolic: ``sinh``, ``cosh``, ``tanh``, ``asinh``, ``acosh``, ``atanh``;
+- ``fma``.
 
-The remaining transcendental family — trigonometric and inverse
-trigonometric functions, rounding — plus new hyperbolic/exp2-log2
-constructions and the expression-template/consumer integration work, are
-explicitly queued behind the rest of this codebase's work, with no date
-attached. This page describes what is landed today; it makes no promise
-about when the rest arrives.
+Each one is certified over its own domain.
 
 A runnable example
 -------------------
 
-Constructing two ``Band`` values from stored codec words and checking the
-certified arithmetic core plus the sign/order facade ops against a
-committed reference:
-
-.. aether-example:: tests/test_BandGolden.cpp:91-102
+Two stored values, the arithmetic core, and the sign and order functions of
+the facade, with a ``double`` read back out at the end:
 
 .. code-block:: cpp
 
-       for (std::size_t i = 0; i < golden::kBandChainRowCount; ++i) {
-           const golden::BandChainRow& r = golden::kBandChainRows[i];
-           const Band a = static_cast<Band>(BandedReal::fromBits(r.aWord));
-           const Band b = static_cast<Band>(BandedReal::fromBits(r.bWord));
-           expectLimbs("add", i, bd::add(a, b), r.add);
-           expectLimbs("sub", i, bd::sub(a, b), r.sub);
-           expectLimbs("mul", i, bd::mul(a, b), r.mul);
-           expectLimbs("div", i, bd::div(a, b), r.div);
-           expectLimbs("chain", i, bd::div(bd::mul(bd::sub(a, b), a), b), r.chain);
-           expectLimbs("facade", i,
-               bd::copysign(bd::fmax(bd::abs(a), bd::abs(b)), b), r.facade);
-       }
+   #include <aether/aether.h>
+   #include <aether/banded/banded.h>
 
-.. aether-example-end::
+   using aether::banded::BandedReal;
 
-``bd`` here is ``aether::banded::detail``. Everyday code more often starts
-from a plain ``double`` — ``aether::banded::BandedReal::fromDouble(x)`` —
-rather than from a raw stored word the way this cross-checked test does;
-see the umbrella header's own worked example
-(``aether/banded/banded.h``) for that shorter path.
+   int main() {
+       const BandedReal a = BandedReal::fromDouble(1.0);
+       const BandedReal b = BandedReal::fromDouble(-3.0);
+       const BandedReal c = BandedReal::fromDouble(0.7);
+       const BandedReal d = BandedReal::fromDouble(1.9);
+
+       BandedReal chain = (a - b) * c / d;   // packs once, at the assignment
+       BandedReal facade = aether::math::copysign(
+           aether::math::fmax(aether::math::abs(a), aether::math::abs(b)), b);
+       return (chain.toDouble() > 1.4 && facade.toDouble() == -3.0) ? 0 : 1;
+   }
+
+Everyday code starts from a plain ``double``, as here; see the umbrella
+header's own worked example (``aether/banded/banded.h``) for the same path
+in the header.
 
 Worked example
 --------------

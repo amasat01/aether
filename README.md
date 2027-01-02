@@ -12,21 +12,21 @@ CPU threads (OpenMP), and <code>a + b + c</code> becomes one loop with no tempor
   <a href="https://github.com/amasat01/aether/actions/workflows/ci.yml"><img src="https://github.com/amasat01/aether/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://amasat01.github.io/aether/"><img src="https://github.com/amasat01/aether/actions/workflows/docs.yml/badge.svg" alt="Docs"></a>
   <a href="https://github.com/amasat01/aether/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License"></a>
-  <a href="https://pypi.org/project/aether-dsc/"><img src="https://img.shields.io/pypi/v/aether-dsc.svg" alt="PyPI"></a>
   <a href="https://doi.org/10.5281/zenodo.23250238"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.23250238.svg" alt="DOI"></a>
 </p>
 
 <p align="center">
   <a href="https://amasat01.github.io/"><b>The RAPTOR family</b></a><br>
   <a href="https://amasat01.github.io/hawk/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/amasat01/aether/main/docs/_static/ecosystem/ecosystem_card_hawk_aether_dark.svg"><img src="https://raw.githubusercontent.com/amasat01/aether/main/docs/_static/ecosystem/ecosystem_card_hawk_aether_light.svg" alt="hawk" width="430"></picture></a>
-  <a href="https://amasat01.github.io/eagle/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/amasat01/aether/main/docs/_static/ecosystem/ecosystem_card_eagle_aether_dark.svg"><img src="https://raw.githubusercontent.com/amasat01/aether/main/docs/_static/ecosystem/ecosystem_card_eagle_aether_light.svg" alt="eagle" width="430"></picture></a><br>
-  <a href="https://amasat01.github.io/aether/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/amasat01/aether/main/docs/_static/ecosystem/ecosystem_card_aether_aether_dark.svg"><img src="https://raw.githubusercontent.com/amasat01/aether/main/docs/_static/ecosystem/ecosystem_card_aether_aether_light.svg" alt="aether" width="430"></picture></a>
+  <a href="https://amasat01.github.io/aerie/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/amasat01/aether/main/docs/_static/ecosystem/ecosystem_card_aerie_aether_dark.svg"><img src="https://raw.githubusercontent.com/amasat01/aether/main/docs/_static/ecosystem/ecosystem_card_aerie_aether_light.svg" alt="aerie" width="430"></picture></a><br>
+  <a href="https://amasat01.github.io/eagle/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/amasat01/aether/main/docs/_static/ecosystem/ecosystem_card_eagle_aether_dark.svg"><img src="https://raw.githubusercontent.com/amasat01/aether/main/docs/_static/ecosystem/ecosystem_card_eagle_aether_light.svg" alt="eagle" width="430"></picture></a>
+  <a href="https://amasat01.github.io/aether/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/amasat01/aether/main/docs/_static/ecosystem/ecosystem_card_aether_aether_dark.svg"><img src="https://raw.githubusercontent.com/amasat01/aether/main/docs/_static/ecosystem/ecosystem_card_aether_aether_light.svg" alt="aether" width="430"></picture></a><br>
   <a href="https://amasat01.github.io/raptor/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/amasat01/aether/main/docs/_static/ecosystem/ecosystem_card_raptor_aether_dark.svg"><img src="https://raw.githubusercontent.com/amasat01/aether/main/docs/_static/ecosystem/ecosystem_card_raptor_aether_light.svg" alt="raptor" width="430"></picture></a>
 </p>
 
 aether is the numerics core of the [RAPTOR family](https://amasat01.github.io/): the array layout and dual-mode
 evaluator that keep the family's kernels efficient on the GPU and portable to CPU threads. See
-[where RAPTOR fits](https://amasat01.github.io/where_raptor_fits.html) for the full four-part story.
+[where RAPTOR fits](https://amasat01.github.io/where_raptor_fits.html) for the full story.
 
 | **0** | **1** | **GPU + CPU** |
 |:---:|:---:|:---:|
@@ -48,17 +48,22 @@ int main() {
 }
 ```
 
-Compile it as it is, pointing `-I` at this repository (or at the install prefix's `include`):
+Compile it as it is. The headers need two inputs besides their own folder: the generated `raptor_facts.h` (this
+repository keeps the ones its tests run under in `tests/facts/cpu`) and `raptor_integers.h` (in `rs/core/include` of the
+raptor checkout). An installed tree carries both in its `include` folder.
 
 ```bash
-# CPU (OpenMP threads), no CUDA toolchain needed
-g++ -std=c++23 -DAETHER_CPP_MODE=1 -fopenmp -I/path/to/aether hello.cpp -o hello
+# CPU (OpenMP threads), no CUDA toolchain needed; from a source checkout
+g++ -std=c++23 -DAETHER_CPP_MODE=1 -fopenmp -I/path/to/aether -I/path/to/aether/tests/facts/cpu \
+    -I/path/to/raptor/rs/core/include -include raptor_facts.h hello.cpp -o hello
+# the same against an installed tree
+g++ -std=c++23 -DAETHER_CPP_MODE=1 -fopenmp -I${PREFIX}/include -include raptor_facts.h hello.cpp -o hello
 # CUDA (name the file hello.cu; nvcc 12.6 takes at most -std=c++20; pick your GPU's architecture)
-nvcc -std=c++20 -arch=sm_80 -I/path/to/aether hello.cu -o hello
+nvcc -std=c++20 -arch=sm_80 -DAETHER_HAS_CUDA=1 -I${PREFIX}/include --pre-include raptor_facts.h hello.cu -o hello
 ```
 
-No separate install step beyond the below: it is header-only, so a consumer just `#include`s it and links nothing
-extra. See the
+No separate install step beyond the below: it is header-only, so a consumer just `#include`s it and links no aether
+library. See the
 [Quickstart](https://amasat01.github.io/aether/content/quickstart.html).
 
 <details>
@@ -67,12 +72,13 @@ extra. See the
 `PREFIX` is the install directory (inside a conda environment, use `${CONDA_PREFIX}`):
 
 ```bash
-cmake -DCMAKE_PREFIX_PATH=${PREFIX} -DAETHER_BUILD_TESTS=ON -B build .   # CUDA mode
+cmake -DCMAKE_PREFIX_PATH=${PREFIX} -DAETHER_FACTS_DIR=$PWD/tests/facts/cuda \
+      -DAETHER_INTEGERS_DIR=/path/to/raptor/rs/core/include -DAETHER_BUILD_TESTS=ON -B build .   # CUDA mode
 cmake --build build
 cmake --install build --prefix ${PREFIX}
 ```
 
-A CPU-only build (no CUDA toolchain needed) adds `-DAETHER_CPP_MODE=ON`; see
+A CPU-only build (no CUDA toolchain needed) adds `-DAETHER_CPP_MODE=ON` and takes `-DAETHER_FACTS_DIR=$PWD/tests/facts/cpu`; see
 [Installation](https://amasat01.github.io/aether/content/installation.html) for requirements, the CPU-only
 invocation, and the verification one-liner.
 
@@ -85,12 +91,7 @@ Host (pure C++) execution runs on x86-64 and aarch64 Linux; the CPUs measured ar
 (`AETHER_HOST_VECTOR_MATH`) is for GCC on x86-64 only. Loops that call an aether math function under a condition run scalar on GCC 13.1-13.3 and 14.1-14.2, which if-convert such a call wrongly when masked vector variants exist (fixed in GCC 13.4 and 14.3); `-DAETHER_HVM_MASKED=0` or `=1` overrides the automatic rule. This repository's CI builds and tests the CPU mode (GCC 12, 13 and 14
 on the host leg); the CUDA builds are exercised through eagle and hawk, which compile against aether. CUDA 12.6 or newer is required for device builds.
 
-`aether-dsc` on PyPI is the sealed header payload that hawk compiles against. It is installed with hawk
-automatically (`pip install raptor-hawk`); it is not something C++ users install. aether itself is used through
-CMake, as above. From a clone, seal the payload first, then install it (Python 3.9 or newer):
-`pip install cuda-bindings nvidia-cuda-nvrtc-cu12 nvidia-cuda-cccl-cu12`, then
-`cd aether/dsc && python -m aether_dsc.seal` (it needs an eagle checkout next to this one), then `pip install ./aether/dsc`. Without the seal step the install
-succeeds but carries no payload, and hawk then cannot find `aether/aether.h`; for everyday use `pip install aether-dsc` instead.
+Python users use hawk; the headers ship inside the backend libraries. aether itself is used through CMake, as above.
 </details>
 
 ---
@@ -98,6 +99,7 @@ succeeds but carries no payload, and hawk then cannot find `aether/aether.h`; fo
   <img src="https://raw.githubusercontent.com/amasat01/raptor/main/docs/_static/brand/wide_family_raptor.svg" height="28" alt="">
   <b>hawk</b> write it ·
   <b>eagle</b> run it ·
+  <b>aerie</b> the backend libraries ·
   <b>aether</b> the numerics core (this repo) ·
   <b>raptor</b> the shared contracts —
   <a href="https://amasat01.github.io/">the RAPTOR family</a>

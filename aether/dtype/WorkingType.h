@@ -69,9 +69,12 @@ namespace aether {
  */
 template<class T>
 struct WorkingType {
+    /** @brief The type arithmetic works in for `T`; `T` itself unless a specialization says otherwise. */
     using type = T;
 
+    /** @brief Converts `v` to the working type; the identity here. */
     [[nodiscard]] static AETHER_DEVICEHOST() AETHER_FORCEINLINE() constexpr type toWorking(const T& v) { return v; }
+    /** @brief Converts the working value `v` back to `T`; the identity here. */
     [[nodiscard]] static AETHER_DEVICEHOST() AETHER_FORCEINLINE() constexpr T fromWorking(const type& v) { return v; }
 };
 

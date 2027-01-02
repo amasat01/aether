@@ -67,6 +67,7 @@ struct SampleIndex {
 
     /** @brief Public data members (POD layout). */
     offset_t globalIdx_;
+    /** @brief The block-local index used for work (shared) memory arrays; the value `work()` returns. */
     offset_t workIdx_;
 };
 
@@ -80,7 +81,9 @@ struct PacketIndex {
     /** @brief Number of SIMD lanes. */
     static constexpr std::size_t width = Width;
 
+    /** @brief Index of the first sample of the packet. */
     std::size_t base_;
+    /** @brief Number of active lanes of the packet; `Width` for a full packet. */
     std::size_t active_;
 
     /** @brief A full packet (all lanes active). */

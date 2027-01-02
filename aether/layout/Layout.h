@@ -37,21 +37,26 @@ namespace aether {
  *        Default layout for `View` and `Array`.
  */
 struct layout_right {
+    /** @brief Maps an index to an offset with the rightmost index varying fastest. */
     template<class Extents>
     class mapping {
     public:
+        /** @brief The extents type the mapping covers. */
         using extents_type = Extents;
 
         // No AETHER_DEVICEHOST() here: a `= default` special member on its
         // first declaration is automatically host+device eligible under
         // nvcc, which warns (#20012-D) that an explicit annotation is
         // redundant (see aether/device/Device.h's own note).
+        /** @brief Makes a mapping with value-initialized extents. */
         constexpr mapping() = default;
+        /** @brief Makes a row-major mapping over `ext`. */
         AETHER_DEVICEHOST() constexpr explicit mapping(const Extents& ext)
             : extents_(ext)
         {
         }
 
+        /** @brief The extents of the mapping. */
         AETHER_DEVICEHOST() constexpr const Extents& extents() const { return extents_; }
 
         /** @brief Row-major fold: `((idx0)*extent(1) + idx1)*extent(2) + idx2 ...`,
@@ -98,14 +103,19 @@ struct layout_right {
  *        strides)`.
  */
 struct layout_stride {
+    /** @brief Maps an index to an offset through one stride per dimension. */
     template<class Extents>
     class mapping {
     public:
+        /** @brief The extents type the mapping covers. */
         using extents_type = Extents;
+        /** @brief Number of dimensions. */
         static constexpr std::size_t Rank = Extents::Rank;
 
         // No AETHER_DEVICEHOST() here — see the note on layout_right::mapping()'s default ctor above.
+        /** @brief Makes a mapping with value-initialized extents and strides. */
         constexpr mapping() = default;
+        /** @brief Makes a mapping over `ext` whose step along dimension `i` is `strides[i]`, in elements. */
         AETHER_DEVICEHOST() constexpr mapping(
             const Extents& ext, const detail::Carray<std::size_t, Rank>& strides)
             : extents_(ext)
@@ -113,7 +123,9 @@ struct layout_stride {
         {
         }
 
+        /** @brief The extents of the mapping. */
         AETHER_DEVICEHOST() constexpr const Extents& extents() const { return extents_; }
+        /** @brief Step in elements along dimension `i`; `i` must be below `Rank`. */
         AETHER_DEVICEHOST() constexpr std::size_t stride(std::size_t i) const { return strides_[i]; }
 
         /** @brief `dot(idxs, strides)`, in `offset_t` (same narrow chain

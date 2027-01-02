@@ -6,15 +6,17 @@
 /**
  * @file Common.h
  * @brief Shared constants and helpers of `aether::linalg`: the size limit,
- *        the working epsilon, the symmetrising read and the operand access.
+ *        the working epsilon, the symmetrising read, the operand access and
+ *        the status of a factorisation.
  *
  * An operand is a raw row-major pointer or a per-sample operand: a proxy
  * `view[i]` of a plane, or an `Item`. A proxy is read and written element by
- * element through `rt::detail::at` (`aether/expr/Rt.h`), so a lane never
+ * element through `rt::detail::at` (`aether/expr/Rt.h`), so a sample never
  * copies a plane it only reads.
  */
 
 #include <cstddef>
+#include <cstdint>
 #include <type_traits>
 
 #include "aether/expr/Rt.h"
@@ -23,8 +25,13 @@
 namespace aether {
 namespace linalg {
 
-/** @brief Largest supported dimension; `eigh`'s sweep table ends here. */
-inline constexpr std::size_t max_dim = 32;
+#ifndef RAPTOR_LINALG_MAX_DIM
+#error "aether/linalg: include the raptor wing's generated header (raptor_facts.h) before any aether linalg or geometry header"
+#endif
+
+/** @brief Largest supported dimension; `eigh`'s sweep table ends here. Its one home is the raptor wing (RAPTOR_LINALG_MAX_DIM, from the
+ *  wing's generated header). */
+inline constexpr std::size_t max_dim = RAPTOR_LINALG_MAX_DIM;
 
 namespace detail {
 
@@ -35,6 +42,11 @@ inline constexpr bool supported_v = (std::is_same_v<T, float> || std::is_same_v<
 /** @brief Machine epsilon (spacing of 1), spelled out so device code needs no `<limits>`. */
 template<class T>
 inline constexpr T epsilon_v = static_cast<T>(std::is_same_v<T, float> ? 1.1920928955078125e-07 : 2.220446049250313e-16);
+
+/** @brief The array type `T[Count]`. A default template argument uses this name, because nvcc 12.9 aborts on an array type
+ *         written there with a bound computed from the template's own parameters. */
+template<class T, std::size_t Count>
+using array_t = T[Count];
 
 /** @brief `P` is a per-sample operand (`view[i]` or an `Item`): it names its element type and extents. */
 template<class P>
@@ -86,6 +98,21 @@ AETHER_DEVICEHOST() AETHER_FORCEINLINE() value_t<A> symAt(const A& a, std::size_
     return T(0.5) * elemAt<N>(a, i, j) + T(0.5) * elemAt<N>(a, j, i);
 }
 
+/** @brief `F` is a factorisation of the library: its INT32 part `ints` holds `F::ints_count` elements, the status last. */
+template<class F>
+concept factorisation = requires(const F& f) {
+    std::remove_cvref_t<F>::ints_count;
+    f.ints;
+};
+
+/** @brief The status of `f`, the last element of its INT32 part, as the routines write it. */
+template<class F>
+    requires factorisation<F>
+AETHER_DEVICEHOST() AETHER_FORCEINLINE() decltype(auto) infoAt(F& f)
+{
+    return elemAt<1>(f.ints, std::remove_cvref_t<F>::ints_count - 1, 0);
+}
+
 /** @brief `x[0 .. n) = 0`. */
 template<class T>
 AETHER_DEVICEHOST() AETHER_FORCEINLINE() void zeroFill(T* x, std::size_t n)
@@ -97,5 +124,14 @@ AETHER_DEVICEHOST() AETHER_FORCEINLINE() void zeroFill(T* x, std::size_t n)
 }
 
 } // namespace detail
+
+/** @brief The status of the factorisation `f`: 0 on success; what else it means is stated by each factorisation's result. */
+template<class F>
+    requires detail::factorisation<F>
+AETHER_DEVICEHOST() AETHER_FORCEINLINE() std::int32_t info(const F& f)
+{
+    return detail::infoAt(f);
+}
+
 } // namespace linalg
 } // namespace aether

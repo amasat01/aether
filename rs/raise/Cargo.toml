@@ -1,0 +1,23 @@
+[package]
+name = "aether_raise"
+version = "0.1.0"
+edition = "2021"
+description = "Raise driver: rewrites a project's kernel sources, builds them against the trace arm and writes the IR"
+
+[[bin]]
+name = "raise"
+path = "src/main.rs"
+
+[dependencies]
+aether_reader = { path = "../reader" }
+
+[lints.rust]
+missing_docs = "warn"
+
+# The round trip of the logical joins writes the raised program back through the author writer, whose IR core and wing
+# analyses resolve against the raptor crates in the test binary.
+[dev-dependencies]
+aether_writers = { path = "../writers" }
+raptor_door = { path = "../../../raptor/rs/door" }
+raptor_ir = { path = "../../../raptor/rs/ir" }
+raptor_wings = { path = "../../../raptor/rs/wings" }

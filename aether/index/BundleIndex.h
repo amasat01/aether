@@ -96,6 +96,7 @@ struct BundleIndex {
     /** @brief Per-lane active mask for a bundle straddling the end of an
      *         `n`-sample array (PacketMask-style `firstN`). */
     struct Mask {
+        /** @brief Number of leading lanes of the bundle that lie within the array; the other lanes are inactive. */
         offset_t active_;
 
         /** @brief `true` when lane `k` is within bounds. */

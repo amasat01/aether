@@ -74,6 +74,7 @@ class Item : public Expression<Item<T, Es...>, T> {
     static_assert(((Es != dyn) && ...), "Item: every extent must be static (dyn is not allowed)");
 
 public:
+    /** @brief Scalar element type of the item. */
     using element_type = T;
     /** @brief An `Item`'s own shape is its element shape. */
     using element_extents = extents<Es...>;
@@ -86,6 +87,7 @@ public:
     static constexpr std::size_t Size = (Es * ... * std::size_t{ 1 });
 
     // No AETHER_DEVICEHOST() here — see the note on aether::View's default ctor.
+    /** @brief Makes an item whose elements are all zero (value-initialized). */
     constexpr Item() = default;
 
     /**
@@ -231,6 +233,7 @@ public:
         static_assert(sizeof...(Idxs) == Rank, "Item::operator(): wrong number of indices");
         return data_[offset_(static_cast<std::size_t>(idxs)...)];
     }
+    /** @brief Const overload: read-only access to the element at the given indices; the index count must equal `Rank`. */
     template<class... Idxs>
     AETHER_DEVICEHOST() constexpr const T& operator()(Idxs... idxs) const
     {
@@ -245,6 +248,7 @@ public:
         static_assert(sizeof...(Is) == Rank, "Item::get<Is...>(): wrong number of indices");
         return data_[offset_(Is...)];
     }
+    /** @brief Const overload: read-only access to the element at the compile-time indices `Is...`; their count must equal `Rank`. */
     template<std::size_t... Is>
     AETHER_DEVICEHOST() constexpr const T& get() const
     {
@@ -252,8 +256,11 @@ public:
         return data_[offset_(Is...)];
     }
 
+    /** @brief Pointer to the first element of the contiguous storage. */
     AETHER_DEVICEHOST() constexpr T* data() { return data_.data(); }
+    /** @brief Const overload: read-only pointer to the first element of the contiguous storage. */
     AETHER_DEVICEHOST() constexpr const T* data() const { return data_.data(); }
+    /** @brief Number of elements, the product of the extents `Es...`. */
     AETHER_DEVICEHOST() static constexpr std::size_t size() { return Size; }
 
 private:
@@ -274,5 +281,44 @@ private:
 
     detail::Carray<T, Size> data_{};
 };
+
+/**
+ * @brief The `ItemT` whose elements lie at `data`, contiguous and row-major,
+ *        read where they are.
+ *
+ * Nothing is copied: an item read through a kernel's plane takes no register
+ * and no stack, whatever its size, where an `Item` of its own holds every
+ * element. The caller keeps the memory alive and unwritten while the reference
+ * is read.
+ */
+template<class ItemT>
+AETHER_DEVICEHOST() AETHER_FORCEINLINE() const ItemT& itemAt(
+    const typename ItemT::element_type* data)
+{
+    static_assert(std::is_standard_layout_v<ItemT>
+            && sizeof(ItemT)
+                == ItemT::Size * sizeof(typename ItemT::element_type),
+        "itemAt: an Item is its elements and nothing else");
+    return *reinterpret_cast<const ItemT*>(data);
+}
+
+/**
+ * @brief The `ItemT` whose elements lie at `data`, contiguous and row-major,
+ *        written and read where they are.
+ *
+ * The writable form of the read above: a library call, a store or a loop
+ * writes the item's elements straight into the caller's memory, which no
+ * other reference reads while it is written.
+ */
+template<class ItemT>
+AETHER_DEVICEHOST() AETHER_FORCEINLINE() ItemT& itemAt(
+    typename ItemT::element_type* data)
+{
+    static_assert(std::is_standard_layout_v<ItemT>
+            && sizeof(ItemT)
+                == ItemT::Size * sizeof(typename ItemT::element_type),
+        "itemAt: an Item is its elements and nothing else");
+    return *reinterpret_cast<ItemT*>(data);
+}
 
 } // namespace aether

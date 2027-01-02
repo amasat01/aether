@@ -67,14 +67,17 @@ namespace interop {
  */
 class DLPackOwner {
 public:
+    /** @brief Makes a token that owns nothing; `owns()` is false. */
     DLPackOwner() = default;
 
+    /** @brief Takes ownership of the legacy tensor `t`; its deleter runs once, on `release()` or destruction. */
     static DLPackOwner fromLegacy(DLManagedTensor* t)
     {
         DLPackOwner o;
         o.legacy_ = t;
         return o;
     }
+    /** @brief Takes ownership of the versioned tensor `t`; its deleter runs once, on `release()` or destruction. */
     static DLPackOwner fromVersioned(DLManagedTensorVersioned* t)
     {
         DLPackOwner o;
@@ -82,14 +85,18 @@ public:
         return o;
     }
 
+    /** @brief Deleted: a token is the sole owner of its tensor, so it cannot be copied; move it instead. */
     DLPackOwner(const DLPackOwner&) = delete;
+    /** @brief Deleted: a token is the sole owner of its tensor, so it cannot be copy-assigned; move-assign it instead. */
     DLPackOwner& operator=(const DLPackOwner&) = delete;
 
+    /** @brief Takes the tensor of `other`, which then owns nothing. */
     DLPackOwner(DLPackOwner&& other) noexcept
         : legacy_(std::exchange(other.legacy_, nullptr))
         , versioned_(std::exchange(other.versioned_, nullptr))
     {
     }
+    /** @brief Releases the tensor it holds, then takes the tensor of `other`, which then owns nothing. */
     DLPackOwner& operator=(DLPackOwner&& other) noexcept
     {
         if (this == &other)
@@ -100,6 +107,7 @@ public:
         return *this;
     }
 
+    /** @brief Releases the tensor, if the token still owns one. */
     ~DLPackOwner() { release(); }
 
     /** @brief Invoke the producer's deleter now — idempotent (a no-op once
@@ -132,7 +140,9 @@ private:
 /** @brief Result of a DLPack import: the zero-copy `RuntimeView` plus
  *         the `DLPackOwner` whose lifetime must dominate the view's use. */
 struct DLPackImport {
+    /** @brief Zero-copy view of the imported tensor; valid only while `owner` is alive. */
     RuntimeView view;
+    /** @brief Token whose lifetime must outlast every use of `view`. */
     DLPackOwner owner;
 };
 

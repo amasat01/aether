@@ -108,6 +108,7 @@ struct alignas(8) BandCell8 {
     {
         return a.w == b.w;
     }
+    /// @brief True when the packed words differ (the negation of `==`).
     [[nodiscard]] friend AETHER_DEVICEHOST() AETHER_FORCEINLINE() bool operator!=(
         BandCell8 a, BandCell8 b)
     {
@@ -128,7 +129,7 @@ struct alignas(8) BandCell8 {
 };
 
 static_assert(sizeof(BandCell8) == 8,
-    "BandCell8 must be exactly one 64-bit memory transaction — the whole point "
+    "BandCell8 must be exactly one 64-bit memory transaction -- the whole point "
     "of the type is that it costs what a double costs");
 static_assert(alignof(BandCell8) == 8,
     "BandCell8 must be naturally aligned for a single 64-bit access");
@@ -227,7 +228,7 @@ inline constexpr std::uint32_t kBandCell8SpecialTag = 0x7F800000u
 
 static_assert(kBandCell8SpecialTag == kBandCell8SpecialMask,
     "the reserved region is the TOP of the upward tag's exponent range, so the "
-    "identifying bits and the mask coincide — if they stop coinciding, "
+    "identifying bits and the mask coincide -- if they stop coinciding, "
     "kBandCell8SpecialExt moved and cell8IsSpecial needs re-deriving");
 
 /// @brief The three canonical special words. The NaN takes the top significand

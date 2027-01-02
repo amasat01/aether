@@ -53,3 +53,9 @@ Multi-device residency
 .. doxygenclass:: aether::StreamTransport
    :project: aether
    :members:
+
+.. doxygenfunction:: aether::partition_view
+   :project: aether
+
+.. doxygenfunction:: aether::peerRoute
+   :project: aether

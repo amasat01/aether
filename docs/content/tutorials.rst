@@ -26,7 +26,7 @@ Device code
 Math that runs on both machines, your own device function, and a new function added to aether.
 
 3 — :doc:`Device math <tutorials/03_device_math>`
-   Call ``aether::math::erf``, ``sincos``, ``hypot`` the same way from
+   Call ``aether::math::sincos`` and ``erfc`` the same way from
    host code or a GPU kernel.
 
 4 — :doc:`Your own device function and kernel <tutorials/04_your_own_device_function>`

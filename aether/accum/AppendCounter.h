@@ -40,8 +40,10 @@ inline constexpr offset_t npos = offset_max;
  */
 class AppendCounterView {
 public:
+    /** @brief Makes a view with no counter, capacity 0 and no overflow flag; it must be assigned before use. */
     AppendCounterView() = default;
 
+    /** @brief Makes a view over `counter` with the bound `capacity` and the `overflow` flag; nothing is copied or owned. */
     AETHER_DEVICEHOST() constexpr AppendCounterView(std::uint32_t* counter, std::size_t capacity, DeviceFlagView overflow)
         : counter_(counter)
         , capacity_(capacity)
@@ -91,6 +93,7 @@ private:
  */
 class AppendCounter {
 public:
+    /** @brief Allocates the slot counter for `capacity` slots and resets it to zero. */
     explicit AppendCounter(std::size_t capacity)
         : capacity_(capacity)
 #ifdef AETHER_HAS_CUDA

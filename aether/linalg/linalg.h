@@ -5,10 +5,10 @@
 
 /**
  * @file linalg.h
- * @brief Umbrella header for `aether::linalg`: per-lane dense linear algebra
+ * @brief Umbrella header for `aether::linalg`: per-sample dense linear algebra
  *        on small static matrices, identical on host and device.
  *
- * One lane owns its matrices: row-major `N x N` arrays, `float` or `double`,
+ * One sample owns its matrices: row-major `N x N` arrays, `float` or `double`,
  * `1 <= N <= 32`, no allocation and no data-dependent control flow beyond the
  * factorisation's own pivot search. Plain `a * b + c` arithmetic in a fixed
  * order, with no compensation inside a factorisation, so a target that does
@@ -29,7 +29,7 @@
  * copied whole, and a right-hand side is solved one column at a time. Every
  * loop is kept rolled, so the working set sits in local memory at any size.
  *
- * Matrices too large for one lane (`N` up to 4096) are worked on by a team of
+ * Matrices too large for one thread (`N` up to 4096) are worked on by a team of
  * threads in caller-provided scratch: `aether/linalg/team.h`.
  *
  * Failure policy: a failed factorisation reports `info > 0` and every solve,

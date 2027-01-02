@@ -21,7 +21,7 @@
  *
  * THE FULL SET (with the headers included at the end of this file):
  * `abs`, `sign`, `copysign`, `clip`, `isnan`, `isinf`, `isfinite`, `fma`,
- * `fmax`, `fmin`, `min`, `pow`, `sqrt` (here); `exp`, `exp2`, `exp10`,
+ * `fmax`, `fmin`, `min`, `maximum`, `minimum`, `pow`, `sqrt` (here); `exp`, `exp2`, `exp10`,
  * `expm1`, `log`, `log2`, `log10`, `log1p` (`explog.h`); `rsqrt`, `cbrt`,
  * `hypot` (`root.h`); `sin`, `cos`, `sincos` (here), `tan`, `tanh`
  * (`trig.h`); `sinh`, `cosh`, `asinh`, `acosh`, `atanh` (`hyperbolic.h`);
@@ -112,6 +112,34 @@ AETHER_MATH_BINARY_BAND_ORDERED(fmin, fmin)
 /** @brief …on an integer type: the exact integer minimum. */
 AETHER_MATH_BINARY_INT(fmin, <)
 
+/**
+ * @brief The larger of `a` and `b`, keeping a missing value: NaN when either
+ *        operand is NaN (numpy's `maximum`; `fmax` ignores a NaN operand
+ *        instead), else the larger. For `+0` against `-0` either zero may be
+ *        returned, as `fmax` may. One compare and one select, identical on
+ *        host and device; the operands are taken by value, so a nested call
+ *        names no term of its operands.
+ */
+template<class T>
+AETHER_DEVICEHOST() AETHER_FORCEINLINE() T maximum(T a, T b)
+{
+    static_assert(std::is_same_v<T, float> || std::is_same_v<T, double>, "aether::math::maximum: T must be float or double");
+    return !(a < b) && b == b ? a : b;
+}
+
+/**
+ * @brief The smaller of `a` and `b`, keeping a missing value: NaN when either
+ *        operand is NaN (numpy's `minimum`; `fmin` ignores a NaN operand
+ *        instead), else the smaller. For `+0` against `-0` either zero may be
+ *        returned, as `fmin` may. @see maximum.
+ */
+template<class T>
+AETHER_DEVICEHOST() AETHER_FORCEINLINE() T minimum(T a, T b)
+{
+    static_assert(std::is_same_v<T, float> || std::is_same_v<T, double>, "aether::math::minimum: T must be float or double");
+    return !(a > b) && b == b ? a : b;
+}
+
 /** @brief Minimum of two values — alias entry point
  *         alongside `fmax`/`fmin`; same dispatch as `fmin`. */
 AETHER_MATH_BINARY(min, fminf, ::fmin, AETHER_MATH_HOST_ROUTE(fmin, a, b))
@@ -127,6 +155,17 @@ AETHER_MATH_BINARY(pow, powf, ::pow, AETHER_MATH_HOST_ROUTE(pow, a, b))
  *         ported `exp`/`log`, certified over `banded::detail::bandPowAdmits`.
  *         @see `banded::detail::BandedFacade::pow`. */
 AETHER_MATH_BINARY_BAND(pow, pow)
+/** @brief `a` raised to an integer power `n`: exactly `pow(a, T(n))`, so it rounds as that call does (a power by
+ *         repeated multiplication would round differently and would not agree with the traced `pow` of a real
+ *         exponent). `n == 0` gives 1 for every `a`, NaN included; a negative `n` gives the reciprocal power, so a
+ *         zero base gives an infinity signed by `a` for an odd `n`; a negative base keeps its sign for an odd `n`.
+ *         The loop index of a counted loop is the usual exponent. */
+template<class T, class I>
+    requires(std::is_floating_point_v<T> && std::is_integral_v<I>)
+AETHER_DEVICEHOST() AETHER_FORCEINLINE() T pow(T a, I n)
+{
+    return pow(a, static_cast<T>(n));
+}
 
 /** @brief Square root. */
 AETHER_MATH_UNARY(sqrt, sqrtf, ::sqrt, AETHER_MATH_HOST_ROUTE(sqrt, x))

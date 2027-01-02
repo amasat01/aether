@@ -1,0 +1,17 @@
+[package]
+name = "writer_c"
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+
+# The wing depends on the writer core, the contract the core reads, raptor's door crate and its codec (the digest its report states).
+[dependencies]
+aether_contract = { path = "../contract" }
+aether_writers = { path = "../writers" }
+codec = { path = "../../../raptor/rs/codec" }
+raptor_door = { path = "../../../raptor/rs/door" }
+
+# The wing's tests link the IR core and the wing analyses the door declares.
+[dev-dependencies]
+raptor_ir = { path = "../../../raptor/rs/ir" }
+raptor_wings = { path = "../../../raptor/rs/wings" }

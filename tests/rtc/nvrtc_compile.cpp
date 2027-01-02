@@ -4,13 +4,14 @@
 
 #include <cstdio>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 
 int main(int argc, char** argv)
 {
-    if (argc != 5) {
-        std::fprintf(stderr, "usage: %s <source> <aether root> <shims dir> <cccl include>\n", argv[0]);
+    if (argc != 6) {
+        std::fprintf(stderr, "usage: %s <source> <aether root> <shims dir> <integers dir> <cccl include>\n", argv[0]);
         return 2;
     }
     std::ifstream in(argv[1]);
@@ -23,13 +24,14 @@ int main(int argc, char** argv)
     const std::string src = ss.str();
     const std::string incAether = std::string("-I") + argv[2];
     const std::string incShims  = std::string("-I") + argv[3];
-    const std::string incCccl   = std::string("-I") + argv[4];
+    const std::string incInts   = std::string("-I") + argv[4];
+    const std::string incCccl   = std::string("-I") + argv[5];
     const char* opts[]          = { "-std=c++20", "-default-device", "--gpu-architecture=compute_61",
-        incAether.c_str(), incShims.c_str(), incCccl.c_str() };
+        incAether.c_str(), incShims.c_str(), incInts.c_str(), incCccl.c_str() };
     nvrtcProgram prog;
     if (nvrtcCreateProgram(&prog, src.c_str(), "row.cu", 0, nullptr, nullptr) != NVRTC_SUCCESS)
         return 2;
-    const nvrtcResult rc = nvrtcCompileProgram(prog, 6, opts);
+    const nvrtcResult rc = nvrtcCompileProgram(prog, static_cast<int>(std::size(opts)), opts);
     std::size_t n = 0;
     nvrtcGetProgramLogSize(prog, &n);
     std::string log(n, '\0');
